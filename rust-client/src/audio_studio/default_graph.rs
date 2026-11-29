@@ -13,8 +13,8 @@ pub fn default_graph() -> AudioGraph {
         node(
             "recognition-system-audio",
             "Recognition system audio",
-            40.0,
-            40.0,
+            316.0,
+            36.0,
             AudioNodeKind::SystemAudio {
                 capture: SystemAudioCapture::Endpoint {
                     device_id: None,
@@ -22,29 +22,29 @@ pub fn default_graph() -> AudioGraph {
                 },
             },
         ),
-        gain_node("gain-rec-sys", "Sys Gain", 340.0, 55.0),
+        gain_node("gain-rec-sys", "Sys Gain", 564.0, 66.0),
         node(
             "asr-input-mixer",
             "Recognition inputs",
-            480.0,
-            120.0,
+            656.0,
+            84.0,
             AudioNodeKind::Mixer,
         ),
-        node("asr", "ASR", 820.0, 120.0, AudioNodeKind::AsrTap),
+        node("asr", "ASR", 912.0, 102.0, AudioNodeKind::AsrTap),
         node(
             "microphone",
             "Microphone",
-            40.0,
-            290.0,
+            316.0,
+            204.0,
             AudioNodeKind::Microphone { device_id: None },
         ),
-        gain_node("gain-mic-asr", "Mic Gain", 340.0, 190.0),
-        gain_node("gain-mic-game", "Mic Gain", 340.0, 310.0),
+        gain_node("gain-mic-asr", "Mic Gain", 564.0, 168.0),
+        gain_node("gain-mic-game", "Mic Gain", 564.0, 248.0),
         node(
             "bgm",
             "BGM / application audio",
-            40.0,
-            520.0,
+            316.0,
+            344.0,
             AudioNodeKind::SystemAudio {
                 capture: SystemAudioCapture::Application {
                     application: None,
@@ -52,21 +52,21 @@ pub fn default_graph() -> AudioGraph {
                 },
             },
         ),
-        gain_node("gain-bgm-game", "BGM Gain", 340.0, 530.0),
-        node("tts", "TTS", 40.0, 790.0, AudioNodeKind::TextToSpeech),
-        gain_node("gain-tts-game", "TTS Gain", 340.0, 710.0),
+        gain_node("gain-bgm-game", "BGM Gain", 564.0, 368.0),
+        node("tts", "TTS", 316.0, 504.0, AudioNodeKind::TextToSpeech),
+        gain_node("gain-tts-game", "TTS Gain", 564.0, 468.0),
         node(
             "game-mixer",
             "Voice + BGM + TTS",
-            480.0,
-            360.0,
+            656.0,
+            296.0,
             AudioNodeKind::Mixer,
         ),
         node(
             "game-limiter",
             "Virtual microphone limiter",
-            872.0,
-            360.0,
+            912.0,
+            328.0,
             AudioNodeKind::Processing {
                 processor: AudioProcessor::Limiter { ceiling_db: -1.0 },
             },
@@ -74,8 +74,8 @@ pub fn default_graph() -> AudioGraph {
         node(
             "game-microphone",
             "App microphone output",
-            1264.0,
-            330.0,
+            1168.0,
+            326.0,
             AudioNodeKind::GameMicrophoneOutput {
                 device_id: None,
                 voicemeeter_bus: None,
@@ -85,8 +85,8 @@ pub fn default_graph() -> AudioGraph {
         node(
             "tts-monitor",
             "TTS monitor output",
-            480.0,
-            790.0,
+            656.0,
+            516.0,
             AudioNodeKind::MonitorOutput { device_id: None },
         ),
     ];

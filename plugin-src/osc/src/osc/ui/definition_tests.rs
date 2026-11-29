@@ -23,7 +23,7 @@ fn frame(
     preview: &ChatboxPreview,
     events: Vec<egui::Event>,
 ) -> Vec<(String, egui::Rect)> {
-    let output = ctx.run_ui(
+    let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -36,6 +36,7 @@ fn frame(
             render(ui, settings, preview, UiLanguage::English, true);
         },
     );
+    output.textures_delta.clear();
     let mut text = Vec::new();
     for shape in &output.shapes {
         text_shapes(&shape.shape, &mut text);

@@ -126,6 +126,14 @@ fn execute_action(db: &Connection, action: &Action) -> rusqlite::Result<Output> 
                 params![folder, source, source_lang],
             )?;
         }
+        Action::RemoveWords { folder, words } => {
+            let mut stmt = db.prepare_cached(
+                "DELETE FROM vocabulary WHERE folder_id=?1 AND source=?2 AND source_lang=?3",
+            )?;
+            for (source, source_lang) in words {
+                stmt.execute(params![folder, source, source_lang])?;
+            }
+        }
         Action::Add { folder, entry } => {
             insert_entry(db, *folder, entry)?;
             return execute_action(db, &Action::Folders(entry.clone()));
@@ -203,10 +211,30 @@ fn execute_action(db: &Connection, action: &Action) -> rusqlite::Result<Output> 
             db.execute("DELETE FROM vocabulary_folders WHERE id=?1", [id])?;
         }
         Action::DeleteFolder(_) => {}
+        Action::Export { folder } => {
+            let entries = db
+                .prepare_cached(
+                    "SELECT source,translated,source_lang,target_lang FROM vocabulary
+                     WHERE folder_id=?1 ORDER BY saved_at DESC,id DESC",
+                )?
+                .query_map([folder], |row| {
+                    Ok(Entry {
+                        source: row.get(0)?,
+                        translated: row.get(1)?,
+                        source_lang: row.get(2)?,
+                        target_lang: row.get(3)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            return Ok(Output::Exported(entries));
+        }
     }
     if matches!(
         action,
-        Action::Update { .. } | Action::Remove(_) | Action::RemoveWord { .. }
+        Action::Update { .. }
+            | Action::Remove(_)
+            | Action::RemoveWord { .. }
+            | Action::RemoveWords { .. }
     ) {
         db.execute("DELETE FROM vocabulary_examples AS e WHERE NOT EXISTS(SELECT 1 FROM vocabulary v
             WHERE v.source=e.source AND v.source_lang=e.source_lang AND v.target_lang=e.target_lang AND v.translated=e.translated)", [])?;

@@ -1,6 +1,6 @@
 use crate::{
     media::{
-        controller::{MediaController, SubtitleField},
+        controller::{MediaController, SubtitleField, SubtitleFilter},
         i18n::tr,
         subtitles::SubtitleCue,
     },
@@ -56,16 +56,13 @@ pub(super) fn render_subtitles_card(
         && controller
             .last_manual_scroll
             .is_none_or(|time| time.elapsed().as_secs() >= 5);
-    let mut target = ScrollTarget::None;
+    let mut target_cue_index = None;
     if follow && current != controller.last_auto_scrolled_cue_id {
-        if let Some(index) = controller
+        target_cue_index = controller
             .subtitles
             .cues()
             .iter()
-            .position(|cue| Some(&cue.id) == current.as_ref())
-        {
-            target = ScrollTarget::Row(index);
-        }
+            .position(|cue| Some(&cue.id) == current.as_ref());
         controller.last_auto_scrolled_cue_id = current.clone();
     }
     super::detail::files::subtitle_header(controller, language, ui);
@@ -161,13 +158,93 @@ pub(super) fn render_subtitles_card(
         controller.last_manual_scroll = Some(std::time::Instant::now());
         controller.last_auto_scrolled_cue_id = Some(id);
         if controller.subtitle_edit.is_none() {
-            target = ScrollTarget::Row(*index);
+            target_cue_index = Some(*index);
         }
     }
     let char_limit = task.map_or_else(
         super::super::subtitles::default_subtitle_char_limit,
         |task| task.subtitle_char_limit,
     );
+    let untranslated_count = subtitles
+        .cues()
+        .iter()
+        .filter(|cue| {
+            cue.translated_text
+                .as_deref()
+                .is_none_or(|text| text.trim().is_empty())
+        })
+        .count();
+    let too_long_count = subtitles
+        .cues()
+        .iter()
+        .filter(|cue| cue.character_count() > char_limit)
+        .count();
+    let show_search_bar = subtitles.count() >= 4 || !controller.subtitle_search.is_empty();
+    let show_filter_chips = untranslated_count > 0
+        || too_long_count > 0
+        || controller.subtitle_filter != SubtitleFilter::All;
+    if show_search_bar || show_filter_chips {
+        crate::ui::layout::flow_row(ui, |ui| {
+            if show_search_bar {
+                let search_width = if show_filter_chips {
+                    (ui.available_width() - 210.0).clamp(140.0, 280.0)
+                } else {
+                    ui.available_width()
+                };
+                ui.allocate_ui_with_layout(
+                    egui::vec2(search_width, ui.spacing().interact_size.y),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        let hint = tr(language, "Search subtitles");
+                        if components::labeled_search_bar(
+                            ui,
+                            &mut controller.subtitle_search,
+                            hint,
+                            hint,
+                            tr(language, "Clear search"),
+                        ) {
+                            controller.last_manual_scroll = Some(std::time::Instant::now());
+                        }
+                    },
+                );
+            }
+            if show_filter_chips {
+                for (filter, label) in [
+                    (SubtitleFilter::All, tr(language, "All").to_owned()),
+                    (
+                        SubtitleFilter::Untranslated,
+                        format!("{} ({untranslated_count})", tr(language, "Untranslated")),
+                    ),
+                    (
+                        SubtitleFilter::TooLong,
+                        format!("{} ({too_long_count})", tr(language, "Too long")),
+                    ),
+                ] {
+                    if (filter == SubtitleFilter::Untranslated
+                        && untranslated_count == 0
+                        && controller.subtitle_filter != SubtitleFilter::Untranslated)
+                        || (filter == SubtitleFilter::TooLong
+                            && too_long_count == 0
+                            && controller.subtitle_filter != SubtitleFilter::TooLong)
+                    {
+                        continue;
+                    }
+                    if components::selectable_value(
+                        ui,
+                        &mut controller.subtitle_filter,
+                        filter,
+                        label,
+                    )
+                    .clicked()
+                    {
+                        controller.last_manual_scroll = Some(std::time::Instant::now());
+                    }
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+    let playback_time_ms = can_play.then(|| controller.get_time_ms().max(0));
     let editing_index = controller
         .subtitle_edit
         .as_ref()
@@ -187,7 +264,67 @@ pub(super) fn render_subtitles_card(
             .as_ref()
             .is_some_and(|draft| draft.focus.is_some())
     {
-        target = ScrollTarget::Row(index);
+        target_cue_index = Some(index);
+    }
+    let query_lower = controller.subtitle_search.trim().to_lowercase();
+    let matches_cue = |index: usize, cue: &SubtitleCue, filter: SubtitleFilter, query: &str| {
+        if editing_index == Some(index) {
+            return true;
+        }
+        let filter_ok = match filter {
+            SubtitleFilter::All => true,
+            SubtitleFilter::Untranslated => cue
+                .translated_text
+                .as_deref()
+                .is_none_or(|text| text.trim().is_empty()),
+            SubtitleFilter::TooLong => cue.character_count() > char_limit,
+        };
+        filter_ok
+            && (query.is_empty()
+                || cue.original_text.to_lowercase().contains(query)
+                || cue
+                    .translated_text
+                    .as_deref()
+                    .is_some_and(|text| text.to_lowercase().contains(query)))
+    };
+    if let Some(selected) = target_cue_index
+        && matches!(timeline_action, Some(super::timeline::Action::Select(_)))
+        && !matches_cue(
+            selected,
+            &subtitles.cues()[selected],
+            controller.subtitle_filter,
+            &query_lower,
+        )
+    {
+        controller.subtitle_filter = SubtitleFilter::All;
+        controller.subtitle_search.clear();
+    }
+    let query_lower = controller.subtitle_search.trim().to_lowercase();
+    let active_filter = controller.subtitle_filter;
+    let filtered_indices: Vec<usize> = subtitles
+        .cues()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, cue)| {
+            matches_cue(index, cue, active_filter, &query_lower).then_some(index)
+        })
+        .collect();
+    let target = target_cue_index
+        .and_then(|cue_index| filtered_indices.binary_search(&cue_index).ok())
+        .map_or(ScrollTarget::None, ScrollTarget::Row);
+    if filtered_indices.is_empty() {
+        ui.data_mut(|data| data.remove::<Measurements<usize>>(measurements_id));
+        ui.weak(tr(language, "No matching subtitles"));
+        if let Some(task) = task {
+            ui_director::egui::feedback::record(ui, super::subtitles_target(&task.id), list_rect);
+        }
+        if let Some(action) = timeline_action {
+            action.apply(controller);
+        }
+        if let Some((time, play)) = seek {
+            controller.seek_to(time, play);
+        }
+        return;
     }
     let can_edit = idle && controller.subtitle_edit.is_none() && preview.is_none();
     let edit_hint = tr(
@@ -202,7 +339,14 @@ pub(super) fn render_subtitles_card(
             "Double-click to edit."
         },
     );
+    let time_hint = if can_edit && can_play {
+        tr(language, "Click to jump. Double-click to edit.")
+    } else {
+        edit_hint
+    };
     let mut edit = None;
+    let mut retranslate_cue = None;
+    let mut merge_next = None;
     let mut delete = None;
     let mut voice_action = None;
     let can_generate = can_synthesize && can_edit && controller.speech_edit.is_none();
@@ -211,6 +355,11 @@ pub(super) fn render_subtitles_card(
     let task_id = controller.active_task_id.as_deref();
     let voice_library = &controller.voice_library;
     let draft = &mut controller.subtitle_edit;
+    let filter_salt = match active_filter {
+        SubtitleFilter::All => 0_u8,
+        SubtitleFilter::Untranslated => 1,
+        SubtitleFilter::TooLong => 2,
+    };
     let revision = egui::IdSalt::new((
         task_id,
         subtitles.revision(),
@@ -218,6 +367,9 @@ pub(super) fn render_subtitles_card(
         editing_index,
         edit_height.to_bits(),
         show_speech,
+        filter_salt,
+        &query_lower,
+        (active_filter == SubtitleFilter::TooLong).then_some(char_limit),
     ));
     let mut measurements = ui
         .data_mut(|data| data.remove_temp::<Measurements<usize>>(measurements_id))
@@ -240,18 +392,19 @@ pub(super) fn render_subtitles_card(
                 revision,
                 language,
                 || {
-                    subtitles
-                        .cues()
+                    filtered_indices
                         .iter()
-                        .enumerate()
-                        .map(|(index, cue)| MeasuredRow {
-                            id: super::subtitle_target(task_id.unwrap_or_default(), &cue.id),
-                            signature: egui::IdSalt::new((
-                                &cue.original_text,
-                                &cue.translated_text,
-                                (editing_index == Some(index)).then_some(edit_height.to_bits()),
-                            )),
-                            entry: index,
+                        .map(|&index| {
+                            let cue = &subtitles.cues()[index];
+                            MeasuredRow {
+                                id: super::subtitle_target(task_id.unwrap_or_default(), &cue.id),
+                                signature: egui::IdSalt::new((
+                                    &cue.original_text,
+                                    &cue.translated_text,
+                                    (editing_index == Some(index)).then_some(edit_height.to_bits()),
+                                )),
+                                entry: index,
+                            }
                         })
                         .collect()
                 },
@@ -282,10 +435,12 @@ pub(super) fn render_subtitles_card(
                 .as_ref()
                 .filter(|draft| draft.cue.id == cue.id)
                 .map_or(subtitles.effective_end_at(index), |draft| draft.cue.end_ms);
+            let char_count = displayed_cue.character_count();
+            let over_limit = char_count > char_limit;
             let border =
                 if task.is_some_and(|task| scope.is_some_and(|scope| scope.contains(task, cue))) {
                     crate::ui::theme::primary()
-                } else if displayed_cue.character_count() > char_limit {
+                } else if over_limit {
                     crate::ui::theme::danger()
                 } else {
                     crate::ui::theme::border().gamma_multiply(0.55)
@@ -297,6 +452,8 @@ pub(super) fn render_subtitles_card(
                     edit_action = super::subtitle_edit::render(
                         draft.as_mut().unwrap(),
                         edit_bounds.clone().unwrap(),
+                        char_limit,
+                        playback_time_ms,
                         language,
                         edit_height,
                         can_synthesize,
@@ -332,18 +489,31 @@ pub(super) fn render_subtitles_card(
                         } else {
                             crate::ui::theme::text_weak()
                         };
-                        let response = ui
-                            .add(
-                                egui::Label::new(
-                                    egui::RichText::new(super::format_cue_time(time)).color(color),
-                                )
-                                .selectable(!can_edit)
-                                .sense(egui::Sense::click()),
+                        let mut response = ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(super::format_cue_time(time)).color(color),
                             )
-                            .on_hover_text(edit_hint);
+                            .selectable(!can_edit && !can_play)
+                            .sense(egui::Sense::click()),
+                        );
+                        if can_play || can_edit {
+                            response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        }
+                        let response = response.on_hover_text(time_hint);
                         if can_edit && response.double_clicked() {
                             edit = Some((cue.id.clone(), field));
+                        } else if can_play && response.clicked() {
+                            seek = Some((cue.start_ms, false));
                         }
+                    }
+                    if over_limit {
+                        ui.label(
+                            egui::RichText::new(format!("{char_count}/{char_limit}"))
+                                .monospace()
+                                .size(11.5)
+                                .color(crate::ui::theme::danger()),
+                        )
+                        .on_hover_text(tr(language, "Subtitle character limit"));
                     }
                     if wrap_actions {
                         ui.end_row();
@@ -357,6 +527,19 @@ pub(super) fn render_subtitles_card(
                                 .clone(),
                         );
                     }
+                    let retranslate_btn = ui
+                        .add_enabled_ui(can_edit && !cue.original_text.trim().is_empty(), |ui| {
+                            components::icon_button(
+                                ui,
+                                tr(language, "Retranslate original"),
+                                xrtranslate_client_core::ui::icon!("translation.svg"),
+                            )
+                        })
+                        .inner
+                        .on_disabled_hover_text(edit_hint);
+                    if retranslate_btn.clicked() {
+                        retranslate_cue = Some(cue.id.clone());
+                    }
                     let button = ui
                         .add_enabled_ui(can_edit, |ui| {
                             components::edit_button(ui, tr(language, "Edit subtitle"))
@@ -365,6 +548,21 @@ pub(super) fn render_subtitles_card(
                         .on_disabled_hover_text(edit_hint);
                     if button.clicked() {
                         edit = Some((cue.id.clone(), SubtitleField::Original));
+                    }
+                    if index + 1 < subtitles.count() {
+                        let merge_btn = ui
+                            .add_enabled_ui(can_edit, |ui| {
+                                components::icon_button(
+                                    ui,
+                                    tr(language, "Merge with next"),
+                                    xrtranslate_client_core::ui::icon!("panels-top-bottom.svg"),
+                                )
+                            })
+                            .inner
+                            .on_disabled_hover_text(edit_hint);
+                        if merge_btn.clicked() {
+                            merge_next = Some((cue.id.clone(), subtitles.cues()[index + 1].id.clone()));
+                        }
                     }
                     let button = ui
                         .add_enabled_ui(can_edit, |ui| {
@@ -475,11 +673,15 @@ pub(super) fn render_subtitles_card(
     {
         let (source, target) = (source.id.clone(), target.id.clone());
         controller.merge_subtitles(&source, &target);
+    } else if let Some((source, target)) = merge_next {
+        controller.merge_subtitles(&source, &target);
     }
     if let Some((time, play)) = seek {
         controller.seek_to(time, play);
     }
-    if let Some((id, field)) = edit {
+    if let Some(id) = retranslate_cue {
+        controller.begin_retranslate_subtitle(&id);
+    } else if let Some((id, field)) = edit {
         controller.begin_subtitle_edit(&id, field);
     }
     match edit_action {
@@ -501,28 +703,41 @@ pub(super) fn render_subtitles_card(
                 controller.start_cue_speech(cue);
             }
         }
-        super::subtitle_edit::EditAction::Cancel => controller.subtitle_edit = None,
+        super::subtitle_edit::EditAction::Split => {
+            controller.split_edited_subtitle();
+        }
+        super::subtitle_edit::EditAction::Cancel => controller.cancel_subtitle_edit(),
         super::subtitle_edit::EditAction::None => {}
     }
 }
 
 fn prepare_cue_text(ui: &egui::Ui, cue: &SubtitleCue) -> (f32, CueText) {
     let margins = components::card_margins(ui.ctx());
-    let layout = |text: &str| {
-        ui.painter().layout(
-            text.to_owned(),
-            egui::FontId::proportional(14.0),
-            crate::ui::theme::text_strong(),
-            (ui.available_width() - margins.x).max(20.0),
-        )
-    };
-    let original = layout(&cue.original_text);
-    let translated = cue
+    let wrap_width = (ui.available_width() - margins.x).max(20.0);
+    let translated_str = cue
         .translated_text
         .as_deref()
         .map(str::trim)
-        .filter(|text| !text.is_empty() && *text != cue.original_text.trim())
-        .map(layout);
+        .filter(|text| !text.is_empty() && *text != cue.original_text.trim());
+    let has_bilingual = translated_str.is_some();
+    let original = ui.painter().layout(
+        cue.original_text.clone(),
+        egui::FontId::proportional(if has_bilingual { 13.0 } else { 14.0 }),
+        if has_bilingual {
+            crate::ui::theme::text_normal()
+        } else {
+            crate::ui::theme::text_strong()
+        },
+        wrap_width,
+    );
+    let translated = translated_str.map(|text| {
+        ui.painter().layout(
+            text.to_owned(),
+            egui::FontId::proportional(14.5),
+            crate::ui::theme::text_strong(),
+            wrap_width,
+        )
+    });
     let header_height = ui.spacing().interact_size.y.max(32.0);
     let wrapped_actions = if ui.available_width() - margins.x < SINGLE_LINE_HEADER_WIDTH {
         header_height + ui.spacing().item_spacing.y
@@ -675,5 +890,70 @@ mod tests {
             ),
             "keep the change visible without forcing navigation"
         );
+    }
+
+    #[test]
+    fn search_and_issue_filters_narrow_visible_rows_without_mutating_timeline() {
+        let storage = tempfile::tempdir().unwrap();
+        let mut controller = MediaController::open(storage.path().into(), None);
+        controller.backend = None;
+        controller.storage_dir = storage.path().to_owned();
+        controller.store.tasks.clear();
+        let mut task = MediaTask::new(
+            "Filter test".into(),
+            MediaSource::LocalFile("test.srt".into()),
+            "en".into(),
+            "zh".into(),
+            SubtitleMode::None,
+            Default::default(),
+        );
+        task.subtitle_char_limit = 25;
+        controller.active_task_id = Some(task.id.clone());
+        controller.store.add_or_update(task);
+        let mut timeline = SubtitleTimeline::parse(
+            "1\n00:00:01,000 --> 00:00:03,000\nShort line.\n\n2\n00:00:04,000 --> 00:00:08,000\nAn intentionally overlong subtitle line for filtering.\n",
+        )
+        .unwrap();
+        timeline.set_translation("srt_0", "短句。".into(), "en", "zh");
+        controller.subtitles = timeline;
+        let ctx = egui::Context::default();
+        let has_danger_border = |controller: &mut MediaController| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    render_subtitles_card(
+                        controller,
+                        crate::i18n::UiLanguage::English,
+                        false,
+                        false,
+                        false,
+                        ui,
+                    )
+                },
+            );
+            output.textures_delta.clear();
+            output.shapes.iter().any(|shape| {
+                matches!(
+                    &shape.shape,
+                    egui::Shape::Rect(rect) if rect.stroke.color == crate::ui::theme::danger()
+                )
+            })
+        };
+
+        assert!(has_danger_border(&mut controller));
+        controller.subtitle_search = "短句".into();
+        assert!(!has_danger_border(&mut controller));
+        controller.subtitle_search.clear();
+        controller.subtitle_filter = SubtitleFilter::TooLong;
+        assert!(has_danger_border(&mut controller));
+        controller.subtitle_search = "nonexistent phrase".into();
+        assert!(!has_danger_border(&mut controller));
+        assert_eq!(controller.subtitles.count(), 2);
     }
 }

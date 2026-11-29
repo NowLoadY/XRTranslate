@@ -15,7 +15,7 @@ log = { version = "0.4", optional = true }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 semver = "1"
-egui = { version = "0.37", features = ["serde"], optional = true }
+egui = { version = "0.37", features = ["serde", "monochrome_emoji_fonts"], optional = true }
 ui-director = { path = "../ui-director", features = ["egui"], optional = true }
 base64 = { version = "0.22", optional = true }
 flate2 = { version = "1", optional = true }

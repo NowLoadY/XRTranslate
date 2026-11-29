@@ -2,7 +2,42 @@ use super::{Action, Archive, Capabilities, Page, UiLanguage, components, egui, t
 use xrtranslate_client_core::{bookmarks::import_rows, file_dialog::FileDialog};
 use xrtranslate_engine::language::{LANGUAGES, SupportedLanguage};
 
+pub(super) struct AddDraft {
+    pub folder: i64,
+    pub source: String,
+    pub translated: String,
+    pub languages: [SupportedLanguage; 2],
+    pub focused: bool,
+}
+
+impl AddDraft {
+    pub(super) fn new(folder: i64, cap: &Capabilities) -> Self {
+        let [source, target] = default_languages(&cap.source_language, &cap.target_language);
+        Self {
+            folder,
+            source: String::new(),
+            translated: String::new(),
+            languages: [source, target],
+            focused: false,
+        }
+    }
+}
+
+fn default_languages(source_language: &str, target_language: &str) -> [SupportedLanguage; 2] {
+    let en = SupportedLanguage::parse("en").unwrap();
+    let zh = SupportedLanguage::parse("zh").unwrap();
+    let target = target_language
+        .split(',')
+        .find_map(SupportedLanguage::parse)
+        .unwrap_or(en);
+    let source = SupportedLanguage::parse(source_language)
+        .filter(|lang| lang.base_code() != target.base_code())
+        .unwrap_or(if target == en { zh } else { en });
+    [source, target]
+}
+
 pub(super) struct Draft {
+    folder: i64,
     text: String,
     languages: [SupportedLanguage; 2],
     count: usize,
@@ -10,20 +45,11 @@ pub(super) struct Draft {
 }
 
 impl Draft {
-    pub(super) fn new(cap: &Capabilities) -> Self {
-        let en = SupportedLanguage::parse("en").unwrap();
-        let zh = SupportedLanguage::parse("zh").unwrap();
-        let target = cap
-            .target_language
-            .split(',')
-            .find_map(SupportedLanguage::parse)
-            .unwrap_or(en);
-        let source = SupportedLanguage::parse(&cap.source_language)
-            .filter(|lang| lang.base_code() != target.base_code())
-            .unwrap_or(if target == en { zh } else { en });
+    pub(super) fn new(folder: i64, cap: &Capabilities) -> Self {
         Self {
+            folder,
             text: String::new(),
-            languages: [source, target],
+            languages: default_languages(&cap.source_language, &cap.target_language),
             count: 0,
             invalid_line: None,
         }
@@ -55,77 +81,61 @@ impl Page {
         };
         let busy = self.pending.is_some();
         let mut submit = false;
+        let mut cancel = false;
         let ready = std::cell::Cell::new(false);
-        let close = crate::ui::modal::dialog(
+        let close = crate::ui::modal::dialog_with_width(
             ctx,
             egui::Id::unique("wordbook_import"),
             language,
             tr(language, "Import words"),
+            440.0,
             |ui| {
-                if let Some(folder) = self.folders.iter().find(|f| f.id == self.folder) {
-                    ui.strong(folder.label(language));
-                }
+                let mut file_loaded = false;
                 ui.add_enabled_ui(!busy, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        for (index, label) in ["Source language", "Target language"]
-                            .into_iter()
-                            .enumerate()
-                        {
-                            ui.label(tr(language, label));
-                            let name =
-                                crate::language_label(language, draft.languages[index].code());
-                            components::combobox_ui(
+                        if self.folders.len() > 1 {
+                            wordbook_picker(
                                 ui,
-                                ("wordbook_import_lang", index),
-                                name,
-                                |ui| {
-                                    for &lang in LANGUAGES {
-                                        if lang.base_code()
-                                            != draft.languages[1 - index].base_code()
-                                        {
-                                            components::selectable_value(
-                                                ui,
-                                                &mut draft.languages[index],
-                                                lang,
-                                                crate::language_label(language, lang.code()),
-                                            );
-                                        }
-                                    }
-                                },
+                                "wordbook_import_folder",
+                                &mut draft.folder,
+                                &self.folders,
+                                language,
                             );
                         }
+                        let pick =
+                            components::secondary_button(ui, tr(language, "Open TXT or TSV…"))
+                                .clicked();
+                        if let Some(path) = FileDialog::new()
+                            .add_filter("TXT / TSV", &["txt", "tsv"])
+                            .pick_file(ctx, "wordbook_import_file", pick)
+                        {
+                            match std::fs::read_to_string(path) {
+                                Ok(text) => {
+                                    draft.text = text;
+                                    file_loaded = true;
+                                }
+                                Err(error) => self.error = Some(error.to_string()),
+                            }
+                        }
                     });
-                    ui.label(tr(
-                        language,
-                        "One word per line. A second column can contain a translation.",
-                    ));
-                    let response = ui.add(
+                    ui.add_space(6.0);
+                    language_pair_picker(ui, "wordbook_import_lang", &mut draft.languages, language);
+                    let response = components::text_edit_ui(
+                        ui,
+                        "wordbook_import_text",
                         egui::TextEdit::multiline(&mut draft.text)
-                            .desired_rows(6)
+                            .desired_rows(7)
                             .desired_width(ui.available_width())
                             .hint_text(tr(language, "Word [Tab] Translation")),
                     );
-                    let mut changed = ui_director::egui::text_response(
+                    let changed = ui_director::egui::text_response(
                         ui,
                         tr(language, "Import words"),
                         &mut draft.text,
                         response,
                     )
-                    .changed();
-                    let pick = components::secondary_button(ui, tr(language, "Open TXT or TSV…"))
-                        .clicked();
-                    if let Some(path) = FileDialog::new()
-                        .add_filter("TXT / TSV", &["txt", "tsv"])
-                        .pick_file(ctx, "wordbook_import_file", pick)
-                    {
-                        match std::fs::read_to_string(path) {
-                            Ok(text) => {
-                                draft.text = text;
-                                changed = true;
-                            }
-                            Err(error) => self.error = Some(error.to_string()),
-                        }
-                    }
+                    .changed()
+                        || file_loaded;
                     if changed {
                         draft.preview();
                     }
@@ -135,7 +145,8 @@ impl Page {
                             format!("{} {line}", tr(language, "Check line")),
                         );
                     } else if draft.count > 0 {
-                        ui.weak(format!("{} {}", draft.count, tr(language, "terms")));
+                        ui.add_space(4.0);
+                        ui.weak(format!("+{} {}", draft.count, tr(language, "terms")));
                     }
                     if let Some(error) = &self.error {
                         ui.colored_label(ui.visuals().error_fg_color, error);
@@ -144,18 +155,25 @@ impl Page {
                 });
             },
             |ui| {
-                submit = components::primary_button_enabled(
-                    ui,
-                    tr(language, "Import words"),
-                    !busy && ready.get(),
-                )
-                .clicked();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    submit = components::primary_button_enabled(
+                        ui,
+                        tr(language, "Import words"),
+                        !busy && ready.get(),
+                    )
+                    .clicked();
+                    cancel =
+                        components::secondary_button_enabled(ui, tr(language, "Cancel"), !busy)
+                            .clicked();
+                });
             },
         );
+        let close = close || cancel;
         if submit {
+            self.folder = draft.folder;
             self.request(
                 Action::Import {
-                    folder: self.folder,
+                    folder: draft.folder,
                     source_lang: draft.languages[0].code().into(),
                     target_lang: draft.languages[1].code().into(),
                     text: draft.text.clone(),
@@ -167,5 +185,201 @@ impl Page {
         if !close || self.pending.is_some() {
             self.import = Some(draft);
         }
+    }
+
+    pub(super) fn show_add_word(
+        &mut self,
+        ctx: &egui::Context,
+        archive: &Archive,
+        language: UiLanguage,
+    ) {
+        let Some(mut draft) = self.add_word.take() else {
+            return;
+        };
+        let busy = self.pending.is_some();
+        let submit = std::cell::Cell::new(false);
+        let mut cancel = false;
+        let ready = std::cell::Cell::new(false);
+        let close = crate::ui::modal::dialog_with_width(
+            ctx,
+            egui::Id::unique("wordbook_add_word"),
+            language,
+            tr(language, "Add word"),
+            420.0,
+            |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    if self.folders.len() > 1 {
+                        wordbook_picker(
+                            ui,
+                            "wordbook_add_folder",
+                            &mut draft.folder,
+                            &self.folders,
+                            language,
+                        );
+                        ui.add_space(6.0);
+                    }
+                    language_pair_picker(ui, "wordbook_add_lang", &mut draft.languages, language);
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(tr(language, "Word or short phrase"))
+                            .size(12.5)
+                            .color(crate::ui::theme::text_normal()),
+                    );
+                    let source_resp =
+                        components::input_field(ui, &mut draft.source, tr(language, "Word or short phrase"));
+                    if !draft.focused {
+                        source_resp.request_focus();
+                        draft.focused = true;
+                    }
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(tr(language, "Optional translation"))
+                            .size(12.5)
+                            .color(crate::ui::theme::text_normal()),
+                    );
+                    components::text_edit_ui(
+                        ui,
+                        "wordbook_add_translation",
+                        egui::TextEdit::multiline(&mut draft.translated)
+                            .desired_rows(2)
+                            .desired_width(ui.available_width())
+                            .hint_text(tr(language, "Optional translation")),
+                    );
+                    let trimmed = draft.source.trim();
+                    let valid = xrtranslate_client_core::bookmarks::can_save(trimmed);
+                    if !trimmed.is_empty() && !valid {
+                        ui.add_space(4.0);
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            tr(language, "Vocabulary is available for words and short phrases."),
+                        );
+                    }
+                    if let Some(error) = &self.error {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    }
+                    ready.set(valid);
+                    if valid
+                        && !egui::Popup::is_any_open(ui.ctx())
+                        && ui.input_mut(|input| {
+                            (source_resp.has_focus()
+                                && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+                                || input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
+                        })
+                    {
+                        submit.set(true);
+                    }
+                });
+            },
+            |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if components::primary_button_enabled(
+                        ui,
+                        tr(language, "Save"),
+                        !busy && ready.get(),
+                    )
+                    .clicked()
+                    {
+                        submit.set(true);
+                    }
+                    cancel =
+                        components::secondary_button_enabled(ui, tr(language, "Cancel"), !busy)
+                            .clicked();
+                });
+            },
+        );
+        let close = close || cancel;
+        if submit.get() {
+            self.folder = draft.folder;
+            let entry = crate::archive::vocabulary::Entry {
+                source: draft.source.trim().to_owned(),
+                translated: draft.translated.trim().to_owned(),
+                source_lang: draft.languages[0].code().to_owned(),
+                target_lang: draft.languages[1].code().to_owned(),
+            };
+            self.request(
+                Action::Add {
+                    folder: draft.folder,
+                    entry,
+                },
+                archive,
+                ctx,
+            );
+        }
+        if !close || self.pending.is_some() {
+            self.add_word = Some(draft);
+        }
+    }
+}
+
+fn wordbook_picker(
+    ui: &mut egui::Ui,
+    id: &'static str,
+    selected: &mut i64,
+    folders: &[crate::archive::vocabulary::Folder],
+    language: UiLanguage,
+) {
+    let label = folders
+        .iter()
+        .find(|f| f.id == *selected)
+        .map(|f| f.label(language))
+        .unwrap_or_else(|| tr(language, "Default wordbook"));
+    components::combobox_ui(ui, id, label, |ui| {
+        for folder in folders {
+            components::selectable_value(ui, selected, folder.id, folder.label(language));
+        }
+    });
+}
+
+fn language_pair_picker(
+    ui: &mut egui::Ui,
+    id_prefix: &'static str,
+    languages: &mut [SupportedLanguage; 2],
+    ui_language: UiLanguage,
+) {
+    ui.horizontal_wrapped(|ui| {
+        for index in 0..2 {
+            if index == 1
+                && ui
+                    .push_id((id_prefix, "swap"), |ui| {
+                        components::swap_capsule_button(ui, true).clicked()
+                    })
+                    .inner
+            {
+                languages.swap(0, 1);
+            }
+            let name = crate::language_label(ui_language, languages[index].code());
+            components::combobox_ui(ui, (id_prefix, index), name, |ui| {
+                for &lang in LANGUAGES {
+                    if lang.base_code() != languages[1 - index].base_code() {
+                        components::selectable_value(
+                            ui,
+                            &mut languages[index],
+                            lang,
+                            crate::language_label(ui_language, lang.code()),
+                        );
+                    }
+                }
+            });
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_draft_picks_distinct_source_and_target_languages_from_host_capabilities() {
+        let [source, target] = default_languages("auto", "zh");
+        assert_eq!(source.code(), "en");
+        assert_eq!(target.code(), "zh");
+
+        let [source, target] = default_languages("ja", "zh,en");
+        assert_eq!(source.code(), "ja");
+        assert_eq!(target.code(), "zh");
+
+        let [source, target] = default_languages("en", "en");
+        assert_eq!(source.code(), "zh");
+        assert_eq!(target.code(), "en");
     }
 }

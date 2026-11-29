@@ -40,24 +40,27 @@ pub fn show(
         return false;
     }
     let hovered = ui.rect_contains_pointer(space);
-    let hover = AnimationSystem::hover(ui.ctx(), id.with("hover"), hovered);
+    let hover = AnimationSystem::hover(ui.ctx(), id.with("hover"), hovered && enabled);
     let chosen = AnimationSystem::selection(ui.ctx(), id.with("selected"), selected);
     let rect = space
         .shrink2(Vec2::new(0.0, 8.0))
         .translate(Vec2::new(0.0, -4.0 * hover));
+    let stroke_color = Color32::from_gray(207)
+        .lerp_to_gamma(theme::primary().gamma_multiply(0.45), hover * 0.6)
+        .lerp_to_gamma(theme::primary(), chosen);
     ui.painter().add(
         egui::Frame::new()
-            .fill(Color32::from_rgba_unmultiplied(242, 242, 242, 225))
-            .stroke(Stroke::new(
-                1.0,
-                Color32::from_gray(207).lerp_to_gamma(Color32::from_gray(129), chosen),
-            ))
+            .fill(
+                Color32::from_rgba_unmultiplied(244, 245, 246, 228)
+                    .lerp_to_gamma(Color32::from_rgba_unmultiplied(248, 250, 255, 242), chosen),
+            )
+            .stroke(Stroke::new(1.0 + 0.5 * chosen, stroke_color))
             .corner_radius(CornerRadius::same(22))
             .shadow(egui::Shadow {
                 offset: [0, 7 + (hover * 2.0) as i8],
                 blur: 24,
                 spread: 0,
-                color: Color32::from_black_alpha(18 + (hover * 4.0) as u8),
+                color: Color32::from_black_alpha(18 + (hover * 6.0) as u8),
             })
             .paint(rect),
     );
@@ -89,7 +92,7 @@ pub fn show(
     }
     if selected {
         let badge = Pos2::new(rect.right() - 28.0, center.y);
-        painter.circle_filled(badge, 10.0, Color32::from_gray(103));
+        painter.circle_filled(badge, 10.5, theme::primary());
         painter.text(
             badge,
             Align2::CENTER_CENTER,
@@ -112,6 +115,20 @@ pub fn show(
         theme::text_strong(),
     );
 
+    let header_rect = Rect::from_min_max(
+        rect.min,
+        Pos2::new(rect.right(), rect.top() + 76.0),
+    );
+    let header_response = ui.interact(
+        header_rect,
+        id.with("header_select"),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+
     let text_rect = Rect::from_min_max(
         Pos2::new(rect.left() + 22.0, rect.top() + 82.0),
         Pos2::new(rect.right() - 22.0, rect.bottom() - 57.0),
@@ -127,8 +144,8 @@ pub fn show(
 
     // Keep the reading area independent from selection, including touch/drag scrolling.
     let footer = Rect::from_min_max(
-        Pos2::new(rect.left() + 12.0, rect.bottom() - 46.0),
-        rect.right_bottom() - Vec2::new(12.0, 8.0),
+        Pos2::new(rect.left() + 14.0, rect.bottom() - 46.0),
+        rect.right_bottom() - Vec2::new(14.0, 10.0),
     );
     let response = ui.interact(
         footer,
@@ -141,33 +158,50 @@ pub fn show(
     );
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, &name));
+    let pill_fill = if selected {
+        theme::primary().gamma_multiply(0.10)
+    } else if hover > 0.01 && enabled {
+        theme::primary().gamma_multiply(0.06 * hover)
+    } else {
+        Color32::from_black_alpha(6)
+    };
+    painter.rect_filled(footer, 12.0, pill_fill);
+    let action_color = if selected {
+        theme::primary_dark()
+    } else if hover > 0.25 && enabled {
+        theme::primary()
+    } else {
+        Color32::from_gray(84)
+    };
     painter.text(
-        Pos2::new(rect.left() + 22.0, footer.center().y),
+        Pos2::new(footer.left() + 14.0, footer.center().y),
         Align2::LEFT_CENTER,
         action,
-        FontId::proportional(12.0),
-        Color32::from_gray(84),
+        FontId::proportional(12.5),
+        action_color,
     );
     if !selected && enabled {
         painter.text(
-            Pos2::new(rect.right() - 26.0 + hover * 2.0, footer.center().y),
+            Pos2::new(footer.right() - 16.0 + hover * 2.5, footer.center().y),
             Align2::CENTER_CENTER,
             "→",
-            FontId::proportional(17.0),
-            Color32::from_gray(103),
+            FontId::proportional(16.0),
+            action_color,
         );
     }
     if response.has_focus() {
         painter.rect_stroke(
             footer,
-            10.0,
-            Stroke::new(1.0, Color32::from_gray(129)),
+            12.0,
+            Stroke::new(1.2, theme::primary()),
             egui::StrokeKind::Inside,
         );
     }
     let automated = ui_director::egui::record_button(ui, id, name, enabled, footer);
-    let clicked = enabled && (response.clicked() || automated);
+    let _ = ui_director::egui::Control::button(action).response(ui, response.clone());
+    let clicked = enabled && (response.clicked() || header_response.clicked() || automated);
     if enabled {
+        header_response.on_hover_cursor(egui::CursorIcon::PointingHand);
         response.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
     clicked

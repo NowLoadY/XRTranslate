@@ -167,6 +167,9 @@ impl QuickTranslate {
             .map(|view| view.source.clone())
             .unwrap_or_default()
     }
+    pub fn copy_text(&mut self, text: &str) -> Result<(), String> {
+        self.clipboard.write(text)
+    }
     pub fn begin(&mut self, source: String) -> String {
         let id = uuid::Uuid::new_v4().to_string();
         self.operation = Some(id.clone());

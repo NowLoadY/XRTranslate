@@ -170,8 +170,15 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.hyperlink_color = primary_dark();
 
     visuals.slider_trailing_fill = true;
-    visuals.menu_corner_radius = CornerRadius::same(WIDGET_RADIUS);
-    visuals.popup_shadow = egui::Shadow::NONE;
+    visuals.window_corner_radius = container_radius(6);
+    visuals.window_stroke = border_stroke;
+    visuals.menu_corner_radius = CornerRadius::same(12);
+    visuals.popup_shadow = egui::Shadow {
+        offset: [0, 6],
+        blur: 20,
+        spread: 0,
+        color: Color32::from_black_alpha(22),
+    };
     visuals.window_shadow = egui::Shadow::NONE;
 
     ctx.set_visuals(visuals.clone());

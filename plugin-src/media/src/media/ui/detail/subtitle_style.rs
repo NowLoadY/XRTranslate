@@ -16,25 +16,36 @@ pub(super) fn render(
     } else {
         theme::text_strong()
     };
-    let response = ui.add_sized([18.0, 36.0], egui::Button::new("").frame(false));
+    let response = ui
+        .add_sized([22.0, 36.0], egui::Button::new("").frame(false))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     let response =
         ui_director::egui::button_response(ui, response.id, label, ui.is_enabled(), response);
     let response = components::playback_tooltip(response, label, overlay);
+    if response.hovered() || response.has_focus() {
+        let hover_fill = if overlay {
+            egui::Color32::from_white_alpha(28)
+        } else {
+            theme::surface_control_hover()
+        };
+        ui.painter()
+            .rect_filled(response.rect.shrink2(egui::vec2(1.0, 4.0)), 6.0, hover_fill);
+    }
     let center = response.rect.center();
     let arrow_y = if overlay { -1.5 } else { 1.5 };
     ui.painter().add(egui::Shape::line(
         vec![
-            center + egui::vec2(-3.0, arrow_y),
+            center + egui::vec2(-3.5, arrow_y),
             center + egui::vec2(0.0, -arrow_y),
-            center + egui::vec2(3.0, arrow_y),
+            center + egui::vec2(3.5, arrow_y),
         ],
-        egui::Stroke::new(1.2, tint),
+        egui::Stroke::new(1.3, tint),
     ));
     let mut changed = false;
     components::playback_popup(&response, overlay)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            ui.set_width(180.0);
+            ui.set_width(196.0);
             let Some(task) = controller
                 .active_task_id
                 .as_deref()
@@ -43,6 +54,25 @@ pub(super) fn render(
                 return;
             };
             let style = &mut task.subtitle_style;
+            let default_style = crate::media::subtitles::SubtitleStyle::default();
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("{:.0} px", style.size))
+                        .monospace()
+                        .size(12.0)
+                        .color(theme::text_weak()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if *style != default_style
+                        && components::reset_button(ui, "subtitle_style")
+                            .on_hover_text(tr(language, "Reset style"))
+                            .clicked()
+                    {
+                        *style = default_style;
+                        changed = true;
+                    }
+                });
+            });
             ui.horizontal(|ui| {
                 for (text, delta, hint) in [
                     ("a", -2.0, "Smaller subtitles"),
@@ -60,7 +90,7 @@ pub(super) fn render(
                         } else {
                             20.0
                         }))
-                        .min_size(egui::vec2(86.0, 36.0)),
+                        .min_size(egui::vec2(92.0, 36.0)),
                     );
                     let button = ui_director::egui::button_response(
                         ui,

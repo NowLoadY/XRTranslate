@@ -19,7 +19,9 @@ pub(in crate::media::ui) fn subtitle_header(
 ) {
     let mut import = false;
     let mut attach = false;
+    let mut insert = false;
     let available = controller.can_change_files();
+    let can_edit = controller.can_edit_subtitles();
     let standalone = controller.is_subtitle_task();
     ui.horizontal(|ui| {
         ui.strong(tr(language, "Subtitles"));
@@ -42,8 +44,20 @@ pub(in crate::media::ui) fn subtitle_header(
                     .clicked();
                 }
             });
+            ui.add_enabled_ui(can_edit, |ui| {
+                insert = components::round_icon_button(
+                    ui,
+                    tr(language, "Add subtitle"),
+                    xrtranslate_client_core::ui::icon!("plus.svg"),
+                    28.0,
+                )
+                .clicked();
+            });
         });
     });
+    if insert {
+        controller.insert_subtitle();
+    }
     let key = controller.active_task_id.clone().unwrap_or_default();
     let subtitle = FileDialog::new()
         .add_filter("Subtitles", SUBTITLE_EXTENSIONS)
@@ -99,41 +113,40 @@ pub(super) fn confirm_change(
         change,
         SubtitleChange::Action(MediaAction::TranslateSubtitles { .. })
     );
-    let mut accept = false;
-    let mut cancel = false;
-    let response = egui::Modal::new(egui::Id::unique("media_replace_subtitles")).show(ctx, |ui| {
-        ui.set_max_width(360.0);
-        ui.heading(tr(
-            language,
-            if translations {
-                "Replace translations?"
-            } else {
-                "Replace existing subtitles?"
-            },
-        ));
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            cancel = components::secondary_button(ui, tr(language, "Cancel")).clicked();
-            accept = components::primary_button(
-                ui,
-                tr(
-                    language,
-                    if translations {
-                        "Retranslate all"
-                    } else {
-                        "Replace"
-                    },
-                ),
-            )
-            .clicked();
-        });
-    });
-    if accept {
-        if let Some(change) = controller.pending_subtitle_change.take() {
-            return controller.apply_subtitle_change(change);
+    let title = tr(
+        language,
+        if translations {
+            "Replace translations?"
+        } else {
+            "Replace existing subtitles?"
+        },
+    );
+    let confirm_label = tr(
+        language,
+        if translations {
+            "Retranslate all"
+        } else {
+            "Replace"
+        },
+    );
+    match crate::ui::modal::confirm(
+        ctx,
+        egui::Id::unique("media_replace_subtitles"),
+        language,
+        title,
+        "",
+        confirm_label,
+        true,
+    ) {
+        Some(true) => {
+            if let Some(change) = controller.pending_subtitle_change.take() {
+                return controller.apply_subtitle_change(change);
+            }
         }
-    } else if cancel || response.should_close() {
-        controller.pending_subtitle_change = None;
+        Some(false) => {
+            controller.pending_subtitle_change = None;
+        }
+        None => {}
     }
     MediaAction::None
 }

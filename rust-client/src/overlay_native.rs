@@ -77,7 +77,7 @@ pub fn run_native_overlay() -> eframe::Result<()> {
                 }
                 log::info!("Floating window software renderer: {}", renderer.name);
             }
-            avatar::install(
+            avatar::install_lightweight(
                 &graphics.device,
                 graphics.target_format,
                 &mut graphics.renderer.write(),
@@ -114,7 +114,7 @@ pub fn run_native_overlay() -> eframe::Result<()> {
                 (work.right() - size.width as f32 - 36.0).max(work.left()) as i32,
                 (work.top() + 36.0) as i32,
             ));
-            let (sender, receiver) = mpsc::sync_channel(2);
+            let (sender, receiver) = mpsc::channel();
             let ctx = context.egui_ctx.clone();
             std::thread::spawn(move || {
                 for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -219,6 +219,7 @@ struct ResultWindow {
     pending: Option<(OverlayRegion, Instant)>,
     reported: Option<OverlayRegion>,
     changing: bool,
+    copied: Option<(usize, Instant)>,
     stacking: WindowStacking,
 }
 
@@ -293,11 +294,12 @@ impl OverlayWindow {
             .interact(
                 rect,
                 ui.make_persistent_id("overlay_opacity"),
-                egui::Sense::hover(),
+                egui::Sense::click_and_drag(),
             )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(tr(
                 self.language,
-                "Scroll to adjust floating window background opacity",
+                "Scroll, drag, or click to adjust floating window background opacity",
             ));
         dial.widget_info(|| {
             egui::WidgetInfo::slider(
@@ -306,7 +308,29 @@ impl OverlayWindow {
                 tr(self.language, "Background opacity"),
             )
         });
-        if dial.hovered() {
+        let mut target_opacity = None;
+        if dial.dragged() {
+            let delta = dial.drag_delta();
+            self.wheel_remainder += (delta.x - delta.y) * 0.6;
+            let whole = self.wheel_remainder.trunc();
+            self.wheel_remainder -= whole;
+            target_opacity = Some(OverlayOpacity::from(
+                (f32::from(self.opacity.percent()) + whole).clamp(10.0, 100.0) as u8,
+            ));
+        } else if dial.clicked() {
+            self.wheel_remainder = 0.0;
+            let current = self.opacity.percent();
+            let preset = if current >= 88 {
+                75
+            } else if current >= 63 {
+                50
+            } else if current >= 38 {
+                25
+            } else {
+                100
+            };
+            target_opacity = Some(OverlayOpacity::from(preset));
+        } else if dial.hovered() {
             let steps = ui.input(|input| {
                 input
                     .events
@@ -327,29 +351,48 @@ impl OverlayWindow {
             self.wheel_remainder += steps;
             let whole = self.wheel_remainder.trunc();
             self.wheel_remainder -= whole;
-            let next = OverlayOpacity::from((f32::from(self.opacity.percent()) + whole) as u8);
-            if self.opacity != next {
-                self.set_opacity(ui.ctx(), next);
-                send_event(OverlayEvent::Opacity(next));
-            }
+            target_opacity = Some(OverlayOpacity::from(
+                (f32::from(self.opacity.percent()) + whole).clamp(10.0, 100.0) as u8,
+            ));
         } else {
             self.wheel_remainder = 0.0;
         }
-        let ink = if dial.hovered() {
+        if let Some(next) = target_opacity
+            && self.opacity != next
+        {
+            self.set_opacity(ui.ctx(), next);
+            send_event(OverlayEvent::Opacity(next));
+        }
+        let active_hover = dial.hovered() || dial.dragged();
+        let ink = if active_hover {
             theme::text_strong()
         } else {
             theme::text_normal()
         };
         let center = dial.rect.center();
+        let radius = 12.5_f32;
         ui.painter()
-            .circle_filled(center, 12.5, theme::control_backing(ui.ctx()));
+            .circle_filled(center, radius, theme::control_backing(ui.ctx()));
         ui.painter()
-            .circle_stroke(center, 12.5, Stroke::new(1.2, ink.gamma_multiply(0.7)));
+            .circle_stroke(center, radius, Stroke::new(1.1, ink.gamma_multiply(0.24)));
+        let fraction = (f32::from(self.opacity.percent()) / 100.0).clamp(0.0, 1.0);
+        let arc_segments = 24usize;
+        let arc_points: Vec<_> = (0..=arc_segments)
+            .map(|step| {
+                let angle = -std::f32::consts::FRAC_PI_2
+                    + std::f32::consts::TAU * fraction * (step as f32 / arc_segments as f32);
+                center + egui::vec2(angle.cos(), angle.sin()) * radius
+            })
+            .collect();
+        ui.painter().add(egui::Shape::line(
+            arc_points,
+            Stroke::new(if active_hover { 1.9 } else { 1.5 }, ink.gamma_multiply(0.85)),
+        ));
         ui.painter().text(
             center,
             egui::Align2::CENTER_CENTER,
             self.opacity.percent(),
-            egui::FontId::proportional(11.0),
+            egui::FontId::proportional(10.5),
             ink,
         );
     }
@@ -369,7 +412,9 @@ impl OverlayWindow {
                 Vec2::splat(components::INPUT_TOGGLE_SIZE + 14.0),
                 egui::Sense::click_and_drag(),
             );
-            let response = response.on_hover_cursor(egui::CursorIcon::Grab);
+            let response = response
+                .on_hover_cursor(egui::CursorIcon::Grab)
+                .on_hover_text(tr(self.language, "Expand floating bar"));
             response
                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "XRTranslate"));
             if !self.companion.visible() {
@@ -379,6 +424,18 @@ impl OverlayWindow {
                     logo.width() * 0.5,
                     theme::content_backdrop(true).gamma_multiply(theme::backdrop_opacity(ui.ctx())),
                 );
+                if self.controls.translation_enabled {
+                    let ring_color = if self.subtitles.vad_active {
+                        Color32::from_rgb(16, 185, 129)
+                    } else {
+                        theme::primary()
+                    };
+                    ui.painter().circle_stroke(
+                        logo.center(),
+                        logo.width() * 0.5,
+                        Stroke::new(2.0, ring_color),
+                    );
+                }
                 egui::Image::new(egui::include_image!(
                     "../resources/branding/xrtranslate-logo.png"
                 ))
@@ -402,6 +459,8 @@ impl OverlayWindow {
                     egui::vec2(ui.available_width(), components::INPUT_TOGGLE_SIZE),
                     egui::Sense::hover(),
                 );
+                // Register background drag before child buttons so empty header space drags naturally.
+                let bar_drag = ui.interact(bar, ui.make_persistent_id("drag_bar_bg"), egui::Sense::drag());
                 let slot = |x| {
                     Rect::from_center_size(
                         egui::pos2(x, bar.center().y),
@@ -420,7 +479,7 @@ impl OverlayWindow {
                     7,
                     theme::control_backing(ui.ctx()),
                 );
-                if drag.hovered() || drag.dragged() {
+                if drag.hovered() || drag.dragged() || bar_drag.dragged() {
                     ui.painter().rect_filled(
                         drag.rect.shrink2(egui::vec2(1.0, 2.0)),
                         8,
@@ -436,7 +495,7 @@ impl OverlayWindow {
                         );
                     }
                 }
-                if drag.drag_started() {
+                if drag.drag_started() || bar_drag.drag_started() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
                 let collapse_rect = Rect::from_min_size(
@@ -445,18 +504,21 @@ impl OverlayWindow {
                 );
                 ui.painter()
                     .rect_filled(collapse_rect, 10, theme::control_backing(ui.ctx()));
-                let collapse = ui.put(
-                    collapse_rect,
-                    egui::Button::new(
-                        egui::Image::new(egui::include_image!(
-                            "../../crates/xrtranslate-client-core/resources/icons/chevron-left.svg"
-                        ))
-                        .fit_to_exact_size(Vec2::splat(16.0))
-                        .tint(theme::text_weak()),
+                let collapse = ui
+                    .put(
+                        collapse_rect,
+                        egui::Button::new(
+                            egui::Image::new(egui::include_image!(
+                                "../../crates/xrtranslate-client-core/resources/icons/chevron-left.svg"
+                            ))
+                            .fit_to_exact_size(Vec2::splat(16.0))
+                            .tint(theme::text_weak()),
+                        )
+                        .min_size(egui::vec2(24.0, bar.height()))
+                        .corner_radius(10),
                     )
-                    .min_size(egui::vec2(24.0, bar.height()))
-                    .corner_radius(10),
-                );
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(tr(self.language, "Collapse floating bar"));
                 if collapse.clicked() {
                     self.collapsed = true;
                     send_event(OverlayEvent::CompanionDetached(true));
@@ -626,9 +688,16 @@ impl OverlayWindow {
             .rect
     }
 
-    fn result(&mut self, ctx: &egui::Context, frame: &eframe::Frame, anchor: Rect) {
+    fn result(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        anchor: Rect,
+        position: winit::dpi::PhysicalPosition<i32>,
+    ) {
         let ocr_enabled = self.controls.ocr_enabled == Some(true);
         let ocr = self.ocr.as_ref().filter(|_| ocr_enabled);
+        let ocr_busy = ocr.is_some_and(|ocr| ocr.busy);
         let waiting = self.controls.microphone_enabled == Some(true)
             || self.controls.system_audio_enabled == Some(true);
         // Keep the viewport alive between recognition passes, including empty
@@ -644,18 +713,16 @@ impl OverlayWindow {
         let Some(window) = frame.winit_window() else {
             return;
         };
-        let Ok(position) = window.inner_position() else {
-            return;
-        };
         let scale = ctx.pixels_per_point();
-        let work = (self.input.work_area(window) / scale).shrink(8.0);
-        let anchor = anchor.translate(egui::vec2(position.x as f32, position.y as f32) / scale);
-        let default = beside(anchor, work, |_| 240.0).unwrap_or_else(|| {
-            let size = egui::vec2(320.0_f32.min(work.width()), 240.0_f32.min(work.height()));
-            fit_rect(size, anchor.center(), work)
-        }) * scale;
+        let desired = self.result.geometry.unwrap_or_else(|| {
+            let work = (self.input.work_area(window) / scale).shrink(8.0);
+            let anchor = anchor.translate(egui::vec2(position.x as f32, position.y as f32) / scale);
+            beside(anchor, work, |_| 240.0).unwrap_or_else(|| {
+                let size = egui::vec2(320.0_f32.min(work.width()), 240.0_f32.min(work.height()));
+                fit_rect(size, anchor.center(), work)
+            }) * scale
+        });
         let result = &mut self.result;
-        let desired = result.geometry.unwrap_or(default);
         let subtitles = &self.subtitles;
         let language = self.language;
         let mut close_requested = false;
@@ -741,8 +808,16 @@ impl OverlayWindow {
                             .min_scrolled_height(0.0)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                result_contents(ui, language, subtitles, ocr, waiting);
+                                result_contents(
+                                    ui,
+                                    language,
+                                    subtitles,
+                                    ocr,
+                                    waiting,
+                                    &mut result.copied,
+                                );
                             });
+                        let bounds = ui.max_rect().expand(10.0);
                         let corner = Rect::from_min_size(
                             ui.max_rect().right_bottom() - Vec2::splat(12.0),
                             Vec2::splat(12.0),
@@ -755,8 +830,61 @@ impl OverlayWindow {
                             [corner.left_bottom(), corner.right_top()],
                             Stroke::new(1.5, theme::text_weak()),
                         );
-                        if resize(ui, corner, egui::viewport::ResizeDirection::SouthEast) {
-                            result.moving();
+                        use egui::viewport::ResizeDirection::*;
+                        let edge = 5.0;
+                        let corner_sz = Vec2::splat(12.0);
+                        for (zone, dir) in [
+                            (
+                                Rect::from_min_max(
+                                    bounds.left_top() + egui::vec2(12.0, 0.0),
+                                    egui::pos2(bounds.right() - 12.0, bounds.top() + edge),
+                                ),
+                                North,
+                            ),
+                            (
+                                Rect::from_min_max(
+                                    egui::pos2(bounds.left() + 12.0, bounds.bottom() - edge),
+                                    bounds.right_bottom() - egui::vec2(12.0, 0.0),
+                                ),
+                                South,
+                            ),
+                            (
+                                Rect::from_min_max(
+                                    bounds.left_top() + egui::vec2(0.0, 12.0),
+                                    egui::pos2(bounds.left() + edge, bounds.bottom() - 12.0),
+                                ),
+                                West,
+                            ),
+                            (
+                                Rect::from_min_max(
+                                    egui::pos2(bounds.right() - edge, bounds.top() + 12.0),
+                                    bounds.right_bottom() - egui::vec2(0.0, 12.0),
+                                ),
+                                East,
+                            ),
+                            (Rect::from_min_size(bounds.left_top(), corner_sz), NorthWest),
+                            (
+                                Rect::from_min_size(
+                                    bounds.right_top() - egui::vec2(12.0, 0.0),
+                                    corner_sz,
+                                ),
+                                NorthEast,
+                            ),
+                            (
+                                Rect::from_min_size(
+                                    bounds.left_bottom() - egui::vec2(0.0, 12.0),
+                                    corner_sz,
+                                ),
+                                SouthWest,
+                            ),
+                            (
+                                Rect::from_min_size(bounds.right_bottom() - corner_sz, corner_sz),
+                                SouthEast,
+                            ),
+                        ] {
+                            if resize(ui, zone, dir) {
+                                result.moving();
+                            }
                         }
                     });
                 if result.shown
@@ -770,7 +898,9 @@ impl OverlayWindow {
         if close_requested {
             self.close(ctx);
         }
-        ctx.request_repaint_after(Duration::from_millis(100));
+        if self.result.changing || self.result.copied.is_some() || ocr_busy {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
     }
 }
 
@@ -841,11 +971,10 @@ impl eframe::App for OverlayWindow {
         let Some(window) = frame.winit_window() else {
             return;
         };
+        let position = window.inner_position().ok();
+        let scale = ui.ctx().pixels_per_point();
         let bubble = if collapsed {
-            let pointer = self
-                .input
-                .pointer_position(window, ui.ctx().pixels_per_point());
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            let pointer = position.and_then(|origin| self.input.pointer_position_at(origin, scale));
             self.companion.paint(ui, header_rect, pointer)
         } else {
             None
@@ -878,7 +1007,7 @@ impl eframe::App for OverlayWindow {
         });
         if self
             .input
-            .update(&regions, ui.ctx().pixels_per_point())
+            .update(&regions, scale)
             .is_err()
         {
             self.close(ui.ctx());
@@ -889,10 +1018,9 @@ impl eframe::App for OverlayWindow {
             self.shown = true;
         }
         self.stacking.update(ui.ctx());
-        let Ok(position) = window.inner_position() else {
+        let Some(position) = position.or_else(|| window.inner_position().ok()) else {
             return;
         };
-        let scale = ui.ctx().pixels_per_point();
         let origin = egui::vec2(position.x as f32, position.y as f32);
         let bounds = regions
             .iter()
@@ -926,7 +1054,7 @@ impl eframe::App for OverlayWindow {
         } else {
             self.recognition.hide();
         }
-        self.result(ui.ctx(), frame, anchor);
+        self.result(ui.ctx(), frame, anchor, position);
     }
 }
 
@@ -936,32 +1064,63 @@ fn result_contents(
     subtitles: &OverlayState,
     ocr: Option<&OcrOverlayState>,
     waiting: bool,
+    copied: &mut Option<(usize, Instant)>,
 ) {
+    if copied
+        .as_ref()
+        .is_some_and(|(_, at)| at.elapsed() >= Duration::from_millis(900))
+    {
+        *copied = None;
+    }
     let size = subtitles.font_size.clamp(10, 32) as f32;
     if let Some(status) = ocr.and_then(|ocr| ocr.status.as_ref()) {
         ui.label(RichText::new(status).color(theme::text_weak()));
         ui.add_space(GAP);
     }
-    for entry in &subtitles.visible_entries {
-        card(
+    for (index, entry) in subtitles.visible_entries.iter().enumerate() {
+        let just_copied = copied.is_some_and(|(idx, _)| idx == index);
+        if card(
             ui,
+            index,
+            language,
             &entry.source,
             &entry.translated,
             size,
             entry.vad_active,
             entry.live,
-        );
+            !entry.translated.trim().is_empty(),
+            just_copied,
+        ) {
+            ui.ctx().copy_text(entry.translated.clone());
+            send_event(OverlayEvent::CopyText(entry.translated.clone()));
+            *copied = Some((index, Instant::now()));
+        }
         ui.add_space(GAP);
     }
     if let Some(partial) = &subtitles.partial_text {
-        card(ui, "", partial, size, subtitles.vad_active, true);
+        card(
+            ui,
+            usize::MAX - 1,
+            language,
+            "",
+            partial,
+            size,
+            subtitles.vad_active,
+            true,
+            false,
+            false,
+        );
     } else if waiting && subtitles.visible_entries.is_empty() {
         card(
             ui,
+            usize::MAX,
+            language,
             "",
             tr(language, "Waiting for speech"),
             size,
             subtitles.vad_active,
+            false,
+            false,
             false,
         );
     }
@@ -1055,22 +1214,31 @@ fn paint_wave_pen(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
 
 fn card(
     ui: &mut egui::Ui,
+    index: usize,
+    language: UiLanguage,
     source: &str,
     translated: &str,
     size: f32,
     active: bool,
     live: bool,
-) -> Rect {
-    let border = if active {
+    copyable: bool,
+    just_copied: bool,
+) -> bool {
+    let border = if just_copied {
+        theme::primary()
+    } else if active {
         theme::text_strong()
     } else if live {
         theme::text_normal()
     } else {
         theme::border()
     };
-    panel(10)
+    let inner = panel(10)
         .fill(Color32::TRANSPARENT)
-        .stroke(Stroke::new(1.0, border.gamma_multiply(0.35)))
+        .stroke(Stroke::new(
+            if just_copied { 1.4 } else { 1.0 },
+            border.gamma_multiply(if just_copied { 0.85 } else { 0.35 }),
+        ))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if !source.is_empty() {
@@ -1087,10 +1255,46 @@ fn card(
                         .color(theme::text_strong()),
                 );
             }
-        })
-        .response
-        .rect
-        .intersect(ui.clip_rect())
+        });
+    if !copyable {
+        return false;
+    }
+    let rect = inner.response.rect.intersect(ui.clip_rect());
+    let response = ui
+        .interact(
+            rect,
+            ui.make_persistent_id(("floating_card_copy", index)),
+            egui::Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tr(
+            language,
+            if just_copied {
+                "Copied"
+            } else {
+                "Click to copy translation"
+            },
+        ));
+    if response.hovered() && !just_copied {
+        ui.painter().rect_stroke(
+            inner.response.rect,
+            CORNER,
+            Stroke::new(1.0, theme::text_normal().gamma_multiply(0.45)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if just_copied {
+        let badge = Rect::from_center_size(
+            egui::pos2(inner.response.rect.right() - 14.0, inner.response.rect.top() + 14.0),
+            Vec2::splat(14.0),
+        );
+        egui::Image::new(egui::include_image!(
+            "../../crates/xrtranslate-client-core/resources/icons/check.svg"
+        ))
+        .tint(theme::primary())
+        .paint_at(ui, badge);
+    }
+    response.clicked()
 }
 
 fn resize(ui: &mut egui::Ui, rect: Rect, direction: egui::viewport::ResizeDirection) -> bool {

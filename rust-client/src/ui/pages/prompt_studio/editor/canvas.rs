@@ -1247,6 +1247,14 @@ fn render_nodes(
                 .collect::<Vec<_>>();
             controller.begin_node_drag(node.id.clone(), positions);
             controller.drag_start_profile = Some(profile.clone());
+            if let Some(initial) = ui.input(|i| {
+                i.pointer
+                    .press_origin()
+                    .zip(i.pointer.latest_pos())
+                    .map(|(start, now)| now - start)
+            }) {
+                controller.update_node_drag(initial - response.drag_delta());
+            }
         }
         if editable
             && response.dragged()
@@ -1279,7 +1287,7 @@ fn render_nodes(
             && response.drag_stopped()
             && controller.drag_node.as_deref() == Some(node.id.as_str())
         {
-            let movements = controller.finish_node_drag(Some(16.0));
+            let movements = controller.finish_node_drag(Some(1.0));
             for movement in movements {
                 if let Some(target) = profile
                     .graph

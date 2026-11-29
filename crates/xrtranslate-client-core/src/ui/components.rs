@@ -1402,14 +1402,20 @@ pub fn labeled_search_bar(
 
     let content_height = (ui.spacing().interact_size.y - frame.total_margin().sum().y)
         .max(ui.text_style_height(&egui::TextStyle::Body));
+    let was_focused = ui.memory(|m| m.data.get_temp::<bool>(id.with("focused")).unwrap_or(false));
     let inner_resp = frame.show(ui, |ui| {
         ui.spacing_mut().interact_size.y = content_height;
         ui.horizontal(|ui| {
             let icon_size = Vec2::splat(16.0);
+            let icon_tint = if was_focused {
+                theme::primary()
+            } else {
+                ui.visuals().weak_text_color()
+            };
             ui.add(
                 egui::Image::new(egui::include_image!("../../resources/icons/search.svg"))
                     .fit_to_exact_size(icon_size)
-                    .tint(ui.visuals().weak_text_color()),
+                    .tint(icon_tint),
             );
             let clear_width = if has_query {
                 24.0 + ui.spacing().item_spacing.x
@@ -1436,10 +1442,12 @@ pub fn labeled_search_bar(
                 let clear_icon = egui::Image::new(crate::ui::icon!("x.svg"))
                     .fit_to_exact_size(icon_size)
                     .tint(ui.visuals().text_color());
-                let clear = ui.add_sized(
-                    [24.0, content_height],
-                    egui::Button::image(clear_icon).frame(false),
-                );
+                let clear = ui
+                    .add_sized(
+                        [24.0, content_height],
+                        egui::Button::image(clear_icon).frame(false),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 clear.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), clear_label)
                 });
@@ -1462,6 +1470,7 @@ pub fn labeled_search_bar(
     let has_focus = inner_resp.inner.has_focus();
     let hovered = inner_resp.response.hovered() || inner_resp.inner.hovered();
     ui.memory_mut(|m| {
+        m.data.insert_temp(id.with("focused"), has_focus);
         m.data
             .insert_temp(id.with("hover_state"), hovered || has_focus);
     });
@@ -1584,15 +1593,13 @@ pub(crate) fn error_actions_with_log(
     let report = report.0.lock();
     let response = copy_button(ui, crate::i18n::tr(language, "Copy"));
     egui::Popup::from_toggle_button_response(&response).show(|ui| {
-        if ui.button(crate::i18n::tr(language, "Copy error")).clicked() {
+        ui.set_min_width(148.0);
+        if selectable_label(ui, false, crate::i18n::tr(language, "Copy error")).clicked() {
             ui.ctx().copy_text(details.to_owned());
             ui.close();
         }
         ui.add_enabled_ui(!report.collecting, |ui| {
-            if ui
-                .button(crate::i18n::tr(language, "Copy full log"))
-                .clicked()
-            {
+            if selectable_label(ui, false, crate::i18n::tr(language, "Copy full log")).clicked() {
                 ui.ctx().copy_text(report.text.clone());
                 ui.close();
             }
@@ -1601,10 +1608,31 @@ pub(crate) fn error_actions_with_log(
             ui.spinner();
         }
     });
-    ui.hyperlink_to(
-        crate::i18n::tr(language, "GitHub Issues"),
-        &report.issue_url,
-    );
+    Frame::new()
+        .fill(theme::surface_control())
+        .stroke(Stroke::new(1.0, theme::border()))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 5))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.add(
+                    egui::Image::new(egui::include_image!("../../resources/icons/github.svg"))
+                        .fit_to_exact_size(Vec2::splat(13.0))
+                        .tint(theme::primary_dark()),
+                );
+                ui.hyperlink_to(
+                    egui::RichText::new(format!(
+                        "{} ↗",
+                        crate::i18n::tr(language, "GitHub Issues")
+                    ))
+                    .size(12.0)
+                    .strong()
+                    .color(theme::primary_dark()),
+                    &report.issue_url,
+                );
+            });
+        });
 }
 
 pub fn validation_notice(ui: &mut Ui, language: crate::i18n::UiLanguage, details: &str) {
@@ -2655,37 +2683,19 @@ pub fn number_input<T: egui::emath::Numeric>(
 }
 
 pub fn status_badge(ui: &mut Ui, status: &str, is_active: bool, is_error: bool) {
-    let (fg_color, dot) = if is_error {
-        (Color32::from_rgb(220, 38, 38), "● ")
+    let fg_color = if is_error {
+        Color32::from_rgb(220, 38, 38)
     } else if is_active {
-        (Color32::from_rgb(5, 150, 105), "● ")
+        theme::text_strong()
     } else {
-        (theme::primary_dark(), "")
+        theme::text_weak()
     };
-
-    let is_hand_drawn = theme::is_hand_drawn(ui.ctx());
-    if is_hand_drawn {
-        ui.label(
-            egui::RichText::new(format!("{dot}{status}"))
-                .color(fg_color)
-                .size(12.0)
-                .strong(),
-        );
-    } else {
-        Frame::new()
-            .fill(Color32::TRANSPARENT)
-            .corner_radius(CornerRadius::same(14))
-            .stroke(Stroke::new(1.0, fg_color))
-            .inner_margin(Margin::symmetric(12, 5))
-            .show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(format!("{dot}{status}"))
-                        .color(fg_color)
-                        .size(12.0)
-                        .strong(),
-                );
-            });
-    }
+    ui.label(
+        egui::RichText::new(status)
+            .color(fg_color)
+            .size(12.0)
+            .strong(),
+    );
 }
 
 pub struct SubNavItem<T: Copy + PartialEq> {

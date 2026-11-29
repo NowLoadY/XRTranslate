@@ -122,6 +122,35 @@ fn history_bubble(
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(1200));
     }
+    if response.hovered() || copied {
+        let badge_rect = egui::Rect::from_min_size(
+            egui::pos2(response.rect.right() - 22.0, response.rect.top() + 6.0),
+            egui::vec2(16.0, 16.0),
+        );
+        if response.rect.contains_rect(badge_rect) {
+            ui.painter().rect_filled(
+                badge_rect.expand(2.0),
+                5.0,
+                egui::Color32::from_white_alpha(if copied { 235 } else { 195 }),
+            );
+            let icon = if copied {
+                egui::include_image!(
+                    "../../../../../crates/xrtranslate-client-core/resources/icons/check.svg"
+                )
+            } else {
+                egui::include_image!(
+                    "../../../../../crates/xrtranslate-client-core/resources/icons/copy.svg"
+                )
+            };
+            egui::Image::new(icon)
+                .tint(if copied {
+                    crate::ui::theme::primary()
+                } else {
+                    crate::ui::theme::text_weak()
+                })
+                .paint_at(ui, badge_rect.shrink(1.5));
+        }
+    }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(crate::i18n::tr(
@@ -514,7 +543,7 @@ fn render_header(
     let count = history_segments(app).len() + usize::from(!app.partial_text.is_empty());
     let previous = app.history_display.mode;
     let mut toggle_fullscreen = false;
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new(format!(
                 "{} ({count})",
@@ -524,8 +553,20 @@ fn render_header(
             .color(crate::ui::theme::text_strong())
             .strong(),
         );
-        ui.add_space((ui.available_rect_before_wrap().width() - 120.0).max(0.0));
-        ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            toggle_fullscreen = toolbar_button(
+                ui,
+                crate::i18n::tr(
+                    app.ui_language,
+                    if openable { "Click to view full screen" } else { "Back" },
+                ),
+                if openable {
+                    egui::include_image!("../../../../../crates/xrtranslate-client-core/resources/icons/media-expand.svg")
+                } else {
+                    egui::include_image!("../../../../../crates/xrtranslate-client-core/resources/icons/media-collapse.svg")
+                },
+                false,
+            ).clicked();
             toolbar_group(ui, |ui| {
                 for (mode, label, icon) in [
                     (
@@ -554,19 +595,6 @@ fn render_header(
                     }
                 }
             });
-            toggle_fullscreen = toolbar_button(
-                ui,
-                crate::i18n::tr(
-                    app.ui_language,
-                    if openable { "Click to view full screen" } else { "Back" },
-                ),
-                if openable {
-                    egui::include_image!("../../../../../crates/xrtranslate-client-core/resources/icons/media-expand.svg")
-                } else {
-                    egui::include_image!("../../../../../crates/xrtranslate-client-core/resources/icons/media-collapse.svg")
-                },
-                false,
-            ).clicked();
         });
     });
     if app.history_display.mode != previous {

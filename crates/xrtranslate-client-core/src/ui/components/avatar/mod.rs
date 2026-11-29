@@ -26,7 +26,9 @@ pub use presentation::Presentation;
 pub use presentation::PresentationSampler;
 #[cfg(debug_assertions)]
 pub use render::export::render_views;
-pub use render::{install, surface_paint};
+pub use render::{
+    install, install_for_adapter, install_lightweight, is_software_adapter, surface_paint,
+};
 pub use render::stereo::StereoRenderer;
 pub use wardrobe::{Accessory, Appearance};
 

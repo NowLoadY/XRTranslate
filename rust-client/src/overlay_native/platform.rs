@@ -4,6 +4,17 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
 #[cfg(target_os = "linux")]
+fn software_threads() -> &'static str {
+    match std::thread::available_parallelism().map_or(4, usize::from) {
+        0..=4 => "4",
+        5 => "5",
+        6 => "6",
+        7 => "7",
+        _ => "8",
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn software_environment() -> std::io::Result<[(&'static str, &'static str); 5]> {
     let mesa = [
         "/usr/share/glvnd/egl_vendor.d/50_mesa.json",
@@ -37,7 +48,7 @@ fn software_environment() -> std::io::Result<[(&'static str, &'static str); 5]> 
         ("LIBGL_ALWAYS_SOFTWARE", "1"),
         ("__GLX_VENDOR_LIBRARY_NAME", "mesa"),
         ("GALLIUM_DRIVER", "llvmpipe"),
-        ("LP_NUM_THREADS", "2"),
+        ("LP_NUM_THREADS", software_threads()),
         ("__EGL_VENDOR_LIBRARY_FILENAMES", mesa),
     ])
 }
@@ -84,6 +95,7 @@ struct InputRect {
 pub(super) struct InputRegion {
     platform: Platform,
     rectangles: Vec<InputRect>,
+    cached_work_area: std::cell::Cell<Option<(std::time::Instant, Rect)>>,
 }
 
 impl InputRegion {
@@ -91,6 +103,7 @@ impl InputRegion {
         Ok(Self {
             platform: Platform::new(window)?,
             rectangles: Vec::new(),
+            cached_work_area: std::cell::Cell::new(None),
         })
     }
 
@@ -103,6 +116,7 @@ impl InputRegion {
         Ok(Self {
             platform,
             rectangles: Vec::new(),
+            cached_work_area: std::cell::Cell::new(None),
         })
     }
 
@@ -153,6 +167,14 @@ impl InputRegion {
 
     pub fn pointer_position(&self, window: &Window, scale: f32) -> Option<egui::Pos2> {
         let origin = window.inner_position().ok()?;
+        self.pointer_position_at(origin, scale)
+    }
+
+    pub fn pointer_position_at(
+        &self,
+        origin: winit::dpi::PhysicalPosition<i32>,
+        scale: f32,
+    ) -> Option<egui::Pos2> {
         self.platform.pointer_position().map(|point| {
             egui::pos2(
                 (point.x - origin.x as f32) / scale,
@@ -162,6 +184,12 @@ impl InputRegion {
     }
 
     pub fn work_area(&self, window: &Window) -> Rect {
+        let now = std::time::Instant::now();
+        if let Some((at, rect)) = self.cached_work_area.get()
+            && now.duration_since(at) < std::time::Duration::from_secs(2)
+        {
+            return rect;
+        }
         let monitor = window
             .current_monitor()
             .or_else(|| window.available_monitors().next());
@@ -178,11 +206,14 @@ impl InputRegion {
                 egui::Pos2::ZERO,
                 egui::vec2(1920.0, 1080.0),
             ));
-        self.platform
+        let resolved = self
+            .platform
             .work_area()
             .map(|work| monitor.intersect(work))
             .filter(Rect::is_positive)
-            .unwrap_or(monitor)
+            .unwrap_or(monitor);
+        self.cached_work_area.set(Some((now, resolved)));
+        resolved
     }
 }
 
@@ -191,10 +222,24 @@ struct Platform {
     connection: x11rb::rust_connection::RustConnection,
     window: u32,
     root: u32,
+    current_desktop_atom: u32,
+    workarea_atom: u32,
 }
 
 #[cfg(target_os = "linux")]
 impl Platform {
+    fn intern_workarea_atoms(connection: &x11rb::rust_connection::RustConnection) -> (u32, u32) {
+        use x11rb::protocol::xproto::ConnectionExt;
+        let intern = |name: &[u8]| {
+            connection
+                .intern_atom(false, name)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .map_or(0, |reply| reply.atom)
+        };
+        (intern(b"_NET_CURRENT_DESKTOP"), intern(b"_NET_WORKAREA"))
+    }
+
     fn pointer_position(&self) -> Option<egui::Pos2> {
         use x11rb::protocol::xproto::ConnectionExt;
         let pointer = self
@@ -221,10 +266,13 @@ impl Platform {
         };
         let (connection, screen) = x11rb::connect(None).map_err(|error| error.to_string())?;
         let root = connection.setup().roots[screen].root;
+        let (current_desktop_atom, workarea_atom) = Self::intern_workarea_atoms(&connection);
         Ok(Self {
             connection,
             window,
             root,
+            current_desktop_atom,
+            workarea_atom,
         })
     }
 
@@ -264,10 +312,14 @@ impl Platform {
                     .get_property(false, window, name, AtomEnum::ANY, 0, 256)?
                     .reply()?;
                 if title_bytes.value == title.as_bytes() {
+                    let (current_desktop_atom, workarea_atom) =
+                        Self::intern_workarea_atoms(&connection);
                     return Ok(Self {
                         connection,
                         window,
                         root,
+                        current_desktop_atom,
+                        workarea_atom,
                     });
                 }
             }
@@ -311,14 +363,10 @@ impl Platform {
 
     fn work_area(&self) -> Option<Rect> {
         use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
-        let read = |name: &[u8], offset: u32, count: u32| {
-            let atom = self
-                .connection
-                .intern_atom(true, name)
-                .ok()?
-                .reply()
-                .ok()?
-                .atom;
+        if self.current_desktop_atom == 0 || self.workarea_atom == 0 {
+            return None;
+        }
+        let read = |atom: u32, offset: u32, count: u32| {
             let reply = self
                 .connection
                 .get_property(false, self.root, atom, AtomEnum::CARDINAL, offset, count)
@@ -327,8 +375,8 @@ impl Platform {
                 .ok()?;
             Some(reply.value32()?.collect::<Vec<_>>())
         };
-        let desktop = read(b"_NET_CURRENT_DESKTOP", 0, 1)?.first().copied()?;
-        let work = read(b"_NET_WORKAREA", desktop * 4, 4)?;
+        let desktop = read(self.current_desktop_atom, 0, 1)?.first().copied()?;
+        let work = read(self.workarea_atom, desktop * 4, 4)?;
         let [x, y, width, height] = work.as_slice() else {
             return None;
         };

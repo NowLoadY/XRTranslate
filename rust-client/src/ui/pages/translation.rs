@@ -1,11 +1,76 @@
 use crate::CaptureSource;
 use crate::ui::components::{self, StatusIcon, danger_button};
 use eframe::egui;
+use std::time::{Duration, Instant};
 
 mod archive;
 pub(crate) mod history;
 pub(crate) mod presentation;
 use history::{render_fullscreen_history, render_history_feed};
+
+const MIC_SILENCE_THRESHOLD: f32 = 0.0018;
+const MIC_SILENCE_DELAY: Duration = Duration::from_secs(3);
+const MIC_SILENCE_HIGHLIGHT: egui::Color32 = egui::Color32::from_rgb(217, 119, 6);
+
+/// Detects when microphone capture stays silent after starting translation so
+/// the translation page can surface and highlight the microphone device selector.
+#[derive(Debug, Default)]
+pub(crate) struct MicrophoneSilenceMonitor {
+    monitoring_since: Option<Instant>,
+    heard_sound: bool,
+    alert_started_at: Option<Instant>,
+}
+
+impl MicrophoneSilenceMonitor {
+    pub(crate) fn reset(&mut self) {
+        self.monitoring_since = None;
+        self.heard_sound = false;
+        self.alert_started_at = None;
+    }
+
+    pub(crate) fn on_device_changed(&mut self) {
+        self.monitoring_since = None;
+        self.heard_sound = false;
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        now: Instant,
+        active: bool,
+        level: f32,
+        vad_active: bool,
+    ) -> Option<Duration> {
+        if !active {
+            self.reset();
+            return None;
+        }
+        if vad_active || level >= MIC_SILENCE_THRESHOLD {
+            self.heard_sound = true;
+            self.monitoring_since = None;
+            self.alert_started_at = None;
+            return None;
+        }
+        if self.heard_sound {
+            return None;
+        }
+        if self.alert_started_at.is_some() {
+            return Some(Duration::from_millis(100));
+        }
+        let since = *self.monitoring_since.get_or_insert(now);
+        let elapsed = now.saturating_duration_since(since);
+        if elapsed >= MIC_SILENCE_DELAY {
+            self.alert_started_at = Some(now);
+            Some(Duration::from_millis(100))
+        } else {
+            Some((MIC_SILENCE_DELAY - elapsed).min(Duration::from_millis(200)))
+        }
+    }
+
+    pub(crate) fn alert_age(&self, now: Instant) -> Option<f32> {
+        self.alert_started_at
+            .map(|started| now.saturating_duration_since(started).as_secs_f32())
+    }
+}
 
 pub fn render(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
     if app.history_archive.open {
@@ -76,7 +141,9 @@ fn render_content(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
                 StatusIcon::Idle
             };
             let status = crate::i18n::tr_dynamic(app.ui_language, &app.connection_status).into_owned();
-            components::status_icon(ui, icon, &status);
+            if !matches!(icon, StatusIcon::Idle) {
+                components::status_icon(ui, icon, &status);
+            }
             app.render_inference_mode_button(ui);
             if is_error {
                 ui.colored_label(crate::ui::theme::danger(), &status);
@@ -227,6 +294,11 @@ fn render_translation_controls(app: &mut crate::XRTranslateApp, ui: &mut egui::U
                 }
             }
         });
+        let mic_silence_age = app.microphone_silence.alert_age(Instant::now());
+        if !details.is_open() && mic_silence_age.is_some() {
+            ui.add_space(8.0);
+            render_capture_device_selector(app, ui, CaptureSource::Microphone, mic_silence_age);
+        }
         details.show_body_unindented(ui, |ui| {
             ui.add_space(14.0);
             crate::ui::layout::flow_row(ui, |ui| {
@@ -294,7 +366,12 @@ fn render_translation_controls(app: &mut crate::XRTranslateApp, ui: &mut egui::U
                 }
             });
             ui.add_space(8.0);
-            render_input_channels(app, ui, render_capture_device_selector);
+            render_input_channels(app, ui, |app, ui, source| {
+                let alert_age = (source == CaptureSource::Microphone)
+                    .then_some(mic_silence_age)
+                    .flatten();
+                render_capture_device_selector(app, ui, source, alert_age);
+            });
 
             ui.add_space(8.0);
             crate::ui::components::CollapsingHeader::new(crate::i18n::tr(
@@ -597,7 +674,7 @@ fn render_audio_level(app: &crate::XRTranslateApp, ui: &mut egui::Ui, source: Ca
 fn render_input_channels(
     app: &mut crate::XRTranslateApp,
     ui: &mut egui::Ui,
-    render: fn(&mut crate::XRTranslateApp, &mut egui::Ui, CaptureSource),
+    mut render: impl FnMut(&mut crate::XRTranslateApp, &mut egui::Ui, CaptureSource),
 ) {
     let sources = app.capture_source.routes();
     let columns = if crate::ui::layout::should_stack(ui.available_width(), sources.len(), 360.0) {
@@ -621,6 +698,7 @@ fn render_capture_device_selector(
     app: &mut crate::XRTranslateApp,
     ui: &mut egui::Ui,
     source: CaptureSource,
+    highlight_age: Option<f32>,
 ) {
     let microphone = source == CaptureSource::Microphone;
     ui.label(crate::i18n::tr(
@@ -648,6 +726,7 @@ fn render_capture_device_selector(
                 .iter()
                 .map(|device| (device.id.clone(), device.name.clone())),
         );
+        let combo_id = ui.make_persistent_id("mic_device_selector");
         if components::searchable_combobox(
             ui,
             "mic_device_selector",
@@ -656,6 +735,16 @@ fn render_capture_device_selector(
             &options,
         ) {
             app.switch_capture_device(source, previous_device);
+        }
+        if let Some(age) = highlight_age {
+            ui_director::egui::feedback::paint_control_guidance(
+                ui.painter(),
+                combo_id,
+                None,
+                MIC_SILENCE_HIGHLIGHT,
+                age,
+                true,
+            );
         }
     } else {
         render_system_audio_input_selector(app, ui, "loopback_device_selector");
@@ -739,5 +828,62 @@ fn render_system_audio_input_selector(
                 app.switch_capture_device(CaptureSource::SystemAudio, previous_device);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silence_monitor_triggers_after_grace_period_and_clears_on_sound() {
+        let mut monitor = MicrophoneSilenceMonitor::default();
+        let t0 = Instant::now();
+
+        assert!(monitor.update(t0, true, 0.0, false).is_some());
+        assert_eq!(monitor.alert_age(t0), None);
+
+        let t1 = t0 + Duration::from_secs(2);
+        assert!(monitor.update(t1, true, 0.0005, false).is_some());
+        assert_eq!(monitor.alert_age(t1), None);
+
+        let t2 = t0 + Duration::from_secs(3);
+        assert!(monitor.update(t2, true, 0.0, false).is_some());
+        assert!(monitor.alert_age(t2).is_some());
+
+        // Real microphone signal immediately clears the alert and proves mic works for this session
+        let t3 = t2 + Duration::from_millis(500);
+        assert_eq!(monitor.update(t3, true, 0.02, false), None);
+        assert_eq!(monitor.alert_age(t3), None);
+
+        // Staying quiet afterward while listening to others must never re-trigger the alert
+        let t4 = t3 + Duration::from_secs(30);
+        assert_eq!(monitor.update(t4, true, 0.0, false), None);
+        assert_eq!(monitor.alert_age(t4), None);
+    }
+
+    #[test]
+    fn switching_device_keeps_alert_open_until_new_microphone_hears_sound() {
+        let mut monitor = MicrophoneSilenceMonitor::default();
+        let t0 = Instant::now();
+        monitor.update(t0, true, 0.0, false);
+        let t1 = t0 + Duration::from_secs(3);
+        monitor.update(t1, true, 0.0, false);
+        assert!(monitor.alert_age(t1).is_some());
+
+        // Switching mic keeps the surfaced selector visible while testing the new device
+        monitor.on_device_changed();
+        let t2 = t1 + Duration::from_millis(200);
+        assert!(monitor.update(t2, true, 0.0, false).is_some());
+        assert!(monitor.alert_age(t2).is_some());
+
+        // Speaking into the new working mic dismisses it immediately
+        let t3 = t2 + Duration::from_millis(200);
+        assert_eq!(monitor.update(t3, true, 0.01, true), None);
+        assert_eq!(monitor.alert_age(t3), None);
+
+        // Stopping translation resets everything cleanly
+        monitor.update(t3 + Duration::from_secs(1), false, 0.0, false);
+        assert_eq!(monitor.alert_age(t3 + Duration::from_secs(1)), None);
     }
 }

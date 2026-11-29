@@ -92,6 +92,7 @@ struct Guide {
     last_wall: f64,
     paused: bool,
     background_tick: Option<std::time::Instant>,
+    last_background_pass: Option<u64>,
     language: UiLanguage,
     route: Route,
     cue: Cue,
@@ -132,6 +133,7 @@ impl Guide {
             last_wall: now,
             paused: true,
             background_tick: None,
+            last_background_pass: None,
             language,
             route: scene.route,
             cue: scene.cue,
@@ -891,12 +893,17 @@ pub(crate) fn show(ctx: &egui::Context, app: &mut crate::XRTranslateApp, layout:
 /// eframe's hidden-window logic hook runs without a paint pass. Keep the same
 /// Guide/mailbox alive using a monotonic clock rather than frozen egui input time.
 pub(crate) fn tick_background(ctx: &egui::Context, app: &mut crate::XRTranslateApp) {
+    let pass = ctx.cumulative_pass_nr();
     let desktop = desktop_active(app);
     let vr = surface_status(app);
     let scene = dialogue::Context::read(app, None);
     let mut state = ctx
         .data(|data| data.get_temp::<Guide>(state_id()))
         .unwrap_or_else(|| Guide::new(0.0, app.ui_language, Pos2::ZERO, &scene, false));
+    if state.last_background_pass == Some(pass) {
+        return;
+    }
+    state.last_background_pass = Some(pass);
     if super::tutorial::active(ctx) {
         app.companion_narration.stop();
         state.background_tick = None;
@@ -941,17 +948,22 @@ pub(crate) fn tick_background(ctx: &egui::Context, app: &mut crate::XRTranslateA
         .update(app, state.clock, vr.attention, false)
         .unwrap_or(Expression::Calm);
     let pose = state.pose(ctx, expression, Gaze::default());
-    // Background logic skips Pose's foreground repaint request. Keep gestures,
-    // blinks and speech smooth without polling a resting face at frame rate.
-    let repaint_after =
+    // Background logic skips Pose's foreground repaint request. Remote surfaces
+    // smoothly extrapolate at 60+ Hz between owner ticks, so resting heartbeats
+    // can stay calm instead of waking the overlay IPC pipe at frame rate.
+    let repaint_after = if !state.speech.finished(state.clock) {
+        Duration::from_millis(33)
+    } else if state.pending.is_some() {
         state
             .motion
             .repaint_after(state.clock)
-            .min(if state.speech.finished(state.clock) {
-                Duration::from_millis(33)
-            } else {
-                Duration::from_millis(16)
-            });
+            .min(Duration::from_millis(100))
+    } else {
+        state
+            .motion
+            .repaint_after(state.clock)
+            .min(Duration::from_millis(250))
+    };
     let presentation = Presentation {
         appearance: app.avatar_appearance.clone(),
         pose,
@@ -972,6 +984,10 @@ pub(crate) fn tick_background(ctx: &egui::Context, app: &mut crate::XRTranslateA
     present(app, presentation);
     ctx.data_mut(|data| data.insert_temp(state_id(), state));
     ctx.request_repaint_after(repaint_after);
+}
+
+pub(crate) fn detached(app: &crate::XRTranslateApp) -> bool {
+    desktop_active(app) || surface_status(app).present
 }
 
 fn desktop_active(app: &crate::XRTranslateApp) -> bool {

@@ -5,6 +5,7 @@
 pub enum Format {
     Json,
     Markdown,
+    Tsv,
     Srt,
     Vtt,
     Lrc,
@@ -18,6 +19,7 @@ impl Format {
         match self {
             Self::Json => "json",
             Self::Markdown => "md",
+            Self::Tsv => "tsv",
             Self::Srt => "srt",
             Self::Vtt => "vtt",
             Self::Lrc => "lrc",

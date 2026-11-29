@@ -77,12 +77,11 @@ fn cel_step(threshold: f32, value: f32, softness: f32) -> f32 {
     return smoothstep(threshold - width, threshold + width, value);
 }
 
-@fragment fn model_fragment(input: VertexOutput) -> @location(0) vec4<f32> {
-    let normal = normalize(input.normal);
+fn shade_surface(input: VertexOutput, normal: vec3<f32>, shadow: f32) -> vec4<f32> {
     let diffuse = dot(normal, normalize(vec3<f32>(-3.0, 5.0, 7.0)));
     let bands = 0.55 * cel_step(0.02, diffuse, input.material.z) + 0.45 * cel_step(0.60, diffuse, input.material.z);
     // Keep contact/cast shadows soft; only the broad diffuse light uses cel bands.
-    let lighting = bands * mix(0.30, 1.0, soft_shadow(input.world, normal));
+    let lighting = bands * mix(0.30, 1.0, shadow);
     let tone = 1.0 - input.material.x * (1.0 - lighting);
     var color = input.color.rgb;
     if input.material.w > 0.0 {
@@ -96,6 +95,17 @@ fn cel_step(threshold: f32, value: f32, softness: f32) -> f32 {
     let shade = pow(vec3<f32>(max(tone * input.surface.x, 0.01)),
         mix(vec3<f32>(1.0), vec3<f32>(0.80, 1.05, 1.55), input.surface.y));
     return vec4<f32>(color * shade, input.color.a);
+}
+
+@fragment fn model_fragment(input: VertexOutput) -> @location(0) vec4<f32> {
+    let normal = normalize(input.normal);
+    return shade_surface(input, normal, soft_shadow(input.world, normal));
+}
+
+@fragment fn model_fragment_fast(input: VertexOutput) -> @location(0) vec4<f32> {
+    let normal = normalize(input.normal);
+    let ambient = smoothstep(-0.65, 0.25, normal.y * 0.65 + normal.z * 0.35);
+    return shade_surface(input, normal, mix(0.68, 1.0, ambient));
 }
 
 // Back-facing expanded geometry provides a thin, material-colored cartoon contour.

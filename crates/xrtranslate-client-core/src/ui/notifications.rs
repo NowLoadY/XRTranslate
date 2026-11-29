@@ -15,6 +15,10 @@ pub fn error_text(error: &str, language: crate::i18n::UiLanguage) -> Cow<'_, str
     }
 }
 
+pub(crate) fn diagnostic_summary(error: &str, language: crate::i18n::UiLanguage) -> Option<&'static str> {
+    error_hint(error).map(|hint| crate::i18n::tr(language, hint))
+}
+
 fn error_hint(error: &str) -> Option<&'static str> {
     let text = error.to_ascii_lowercase();
     let contains = |patterns: &[&str]| patterns.iter().any(|pattern| text.contains(pattern));
@@ -81,6 +85,7 @@ fn error_hint(error: &str) -> Option<&'static str> {
 struct Notice {
     message: String,
     details: String,
+    is_error: bool,
 }
 
 impl Notice {
@@ -120,15 +125,19 @@ impl Notifications {
     }
 
     pub fn info(&self, message: impl Into<String>) {
-        self.push(message.into(), String::new(), log::Level::Info);
+        self.push(message.into(), String::new(), false, log::Level::Info);
     }
 
     pub fn error(&self, message: impl Into<String>, details: impl Into<String>) {
-        self.push(message.into(), details.into(), log::Level::Warn);
+        self.push(message.into(), details.into(), true, log::Level::Warn);
     }
 
-    fn push(&self, message: String, details: String, level: log::Level) {
-        let notice = Notice { message, details };
+    fn push(&self, message: String, details: String, is_error: bool, level: log::Level) {
+        let notice = Notice {
+            message,
+            details,
+            is_error,
+        };
         if notice.text().trim().is_empty() {
             return;
         }
@@ -178,36 +187,63 @@ impl Notifications {
         let max_width = (available.width() - 48.0).clamp(48.0, 720.0);
         let response = egui::Area::new(Id::unique("notification_pill"))
             .order(egui::Order::Tooltip)
-            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -24.0])
+            .anchor(
+                egui::Align2::CENTER_BOTTOM,
+                [0.0, -20.0 - 4.0 * opacity],
+            )
             .movable(false)
             .show(ctx, |ui| {
                 ui.set_opacity(opacity);
+                let text_color = super::theme::text_strong();
                 let mut job = egui::text::LayoutJob::simple(
                     text.to_string(),
-                    egui::FontId::proportional(14.0),
-                    Color32::BLACK,
-                    (max_width - 36.0).max(12.0),
+                    egui::FontId::proportional(13.5),
+                    text_color,
+                    (max_width - 48.0).max(12.0),
                 );
                 job.wrap.max_rows = 2;
                 job.wrap.break_anywhere = true;
                 let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-                let size = galley.size() + Vec2::new(36.0, 20.0);
+                let size = galley.size() + Vec2::new(48.0, 18.0);
                 let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+                let accent = if notice.is_error {
+                    Color32::from_rgb(220, 38, 38)
+                } else {
+                    super::theme::primary()
+                };
+                let stroke_color = if notice.is_error {
+                    accent.gamma_multiply(0.55)
+                } else {
+                    super::theme::border_strong().gamma_multiply(0.55)
+                };
                 ui.painter().add(
                     egui::Frame::new()
-                        .fill(Color32::WHITE)
-                        .stroke(Stroke::new(1.0, Color32::BLACK))
-                        .corner_radius((size.y / 2.0).min(28.0))
+                        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 248))
+                        .stroke(Stroke::new(1.0, stroke_color))
+                        .corner_radius(super::theme::container_radius(12))
                         .shadow(egui::Shadow {
-                            offset: [0, 4],
-                            blur: 16,
+                            offset: [0, 6],
+                            blur: 20,
                             spread: 0,
-                            color: Color32::from_black_alpha(40),
+                            color: Color32::from_black_alpha(28),
                         })
                         .paint(rect),
                 );
-                ui.painter()
-                    .galley(rect.min + Vec2::new(18.0, 10.0), galley, Color32::BLACK);
+                ui.painter().galley(
+                    egui::pos2(rect.left() + 15.0, rect.center().y - galley.size().y * 0.5),
+                    galley,
+                    text_color,
+                );
+                let close_alpha = if response.hovered() { 0.85 } else { 0.42 };
+                egui::Image::new(egui::include_image!("../../resources/icons/x.svg"))
+                    .tint(super::theme::text_weak().gamma_multiply(close_alpha))
+                    .paint_at(
+                        ui,
+                        egui::Rect::from_center_size(
+                            egui::pos2(rect.right() - 17.0, rect.center().y),
+                            Vec2::splat(13.0),
+                        ),
+                    );
                 ui_director::egui::record_output(
                     ui,
                     "Notification",

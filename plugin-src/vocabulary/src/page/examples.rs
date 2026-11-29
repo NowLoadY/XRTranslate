@@ -79,6 +79,7 @@ impl Requests {
     pub fn poll(
         &mut self,
         archive: &Archive,
+        ask: &mut crate::Inference,
         notifications: &Notifications,
         language: UiLanguage,
         ctx: &egui::Context,
@@ -115,11 +116,13 @@ impl Requests {
                                 {
                                     job.translation.example.back_translation.clear();
                                 }
-                                job.translation.example.sentence = text;
+                                job.translation.example.sentence = text.trim().to_owned();
                                 job.translation.example.sentence_lang =
                                     job.translation.entry.target_lang.clone();
                             }
-                            Step::Translation => job.translation.example.back_translation = text,
+                            Step::Translation => {
+                                job.translation.example.back_translation = text.trim().to_owned();
+                            }
                         }
                         job.pending = Pending::Save(archive.vocabulary(
                             Action::SaveExample {
@@ -135,6 +138,18 @@ impl Requests {
                     Err(_) => Some(Err("Ask request was interrupted".into())),
                 },
                 Pending::Save(reply) => match reply.try_recv() {
+                    Ok(Ok(_))
+                        if matches!(job.step, Step::Sentence)
+                            && job.translation.example.back_translation.is_empty() =>
+                    {
+                        if let Some(next_prompt) = prompt(&job.translation, Step::Translation) {
+                            job.step = Step::Translation;
+                            job.pending = Pending::Ask(ask.request(next_prompt, ctx));
+                            ctx.request_repaint();
+                            return true;
+                        }
+                        Some(Ok(()))
+                    }
                     Ok(result) => Some(result.map(|_| ())),
                     Err(crossbeam_channel::TryRecvError::Empty) => None,
                     Err(_) => Some(Err("Could not save the example".into())),

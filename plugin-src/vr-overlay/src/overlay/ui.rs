@@ -293,6 +293,98 @@ fn render_display_card(
         .id_salt("vr_opacity")
         .label_width(92.0)
         .show(ui);
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for (is_border, label_key, id_salt) in [
+                (false, "Background", "vr_swatch_bg"),
+                (true, "Border", "vr_swatch_border"),
+            ] {
+                let current = if is_border {
+                    settings.border_color
+                } else {
+                    settings.background_color
+                };
+                let swatch_fill = egui::Color32::from_rgba_unmultiplied(
+                    current[0],
+                    current[1],
+                    current[2],
+                    current[3].max(48),
+                );
+                let btn = egui::Frame::new()
+                    .fill(theme::surface_control())
+                    .stroke(egui::Stroke::new(1.0, theme::border()))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 5))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (dot_rect, _) =
+                                ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                            ui.painter().circle(
+                                dot_rect.center(),
+                                5.5,
+                                if is_border {
+                                    egui::Color32::TRANSPARENT
+                                } else {
+                                    swatch_fill
+                                },
+                                egui::Stroke::new(
+                                    if is_border { 2.0 } else { 1.0 },
+                                    if is_border {
+                                        swatch_fill
+                                    } else {
+                                        theme::border()
+                                    },
+                                ),
+                            );
+                            ui.label(
+                                egui::RichText::new(tr(label_key))
+                                    .size(12.5)
+                                    .color(theme::text_strong()),
+                            );
+                        });
+                    })
+                    .response
+                    .interact(egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let btn = ui_director::egui::Control::button(tr(label_key)).response(ui, btn);
+                egui::Popup::from_toggle_button_response(&btn)
+                    .id(ui.make_persistent_id(id_salt))
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        let color = if is_border {
+                            &mut settings.border_color
+                        } else {
+                            &mut settings.background_color
+                        };
+                        ui.horizontal(|ui| {
+                            ui.strong(tr(if is_border {
+                                "Caption border color"
+                            } else {
+                                "Caption background color"
+                            }));
+                            if crate::ui::components::reset_button(ui, id_salt).clicked() {
+                                *color = if is_border {
+                                    super::runtime::default_border_color()
+                                } else {
+                                    super::runtime::default_background_color()
+                                };
+                            }
+                        });
+                        let mut value = egui::ecolor::Hsva::from_srgba_unmultiplied(*color);
+                        if egui::color_picker::color_picker_hsva_2d(
+                            ui,
+                            &mut value,
+                            egui::color_picker::Alpha::OnlyBlend,
+                        ) {
+                            *color = value.to_srgba_unmultiplied();
+                        }
+                        if components::secondary_button(ui, tr("Transparent")).clicked() {
+                            color[3] = 0;
+                        }
+                    });
+            }
+        });
     });
 }
 
@@ -630,23 +722,23 @@ fn spatial_preview(
         }
     }
     let move_response = move_response.on_hover_text(tr("Click to change color; drag to move."));
-    let border = ui
+    let mut border = ui
         .data(|data| data.get_temp::<bool>(edge_id))
         .unwrap_or(false);
     egui::Popup::from_toggle_button_response(&move_response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            let color = if border {
-                &mut settings.border_color
-            } else {
-                &mut settings.background_color
-            };
             ui.horizontal(|ui| {
-                ui.label(tr(if border {
-                    "Caption border color"
+                if components::selectable_value(ui, &mut border, false, tr("Background")).changed()
+                    || components::selectable_value(ui, &mut border, true, tr("Border")).changed()
+                {
+                    ui.data_mut(|data| data.insert_temp(edge_id, border));
+                }
+                let color = if border {
+                    &mut settings.border_color
                 } else {
-                    "Caption background color"
-                }));
+                    &mut settings.background_color
+                };
                 if crate::ui::components::reset_button(ui, "vr_caption_color_reset").clicked() {
                     *color = if border {
                         super::runtime::default_border_color()
@@ -655,6 +747,11 @@ fn spatial_preview(
                     };
                 }
             });
+            let color = if border {
+                &mut settings.border_color
+            } else {
+                &mut settings.background_color
+            };
             let mut value = egui::ecolor::Hsva::from_srgba_unmultiplied(*color);
             if egui::color_picker::color_picker_hsva_2d(
                 ui,
@@ -663,16 +760,26 @@ fn spatial_preview(
             ) {
                 *color = value.to_srgba_unmultiplied();
             }
-            if components::button(ui, tr("Transparent")).clicked() {
+            if components::secondary_button(ui, tr("Transparent")).clicked() {
                 color[3] = 0;
             }
         });
+    let clipped_surface = surface.intersect(view.shrink(8.0));
     painter.rect_stroke(
-        surface.intersect(view.shrink(8.0)),
+        clipped_surface,
         8.0,
         egui::Stroke::new(1.0, theme::primary()),
         egui::StrokeKind::Inside,
     );
+    if (move_response.hovered() || moving) && clipped_surface.height() >= 28.0 {
+        let grip = egui::pos2(clipped_surface.left() + 8.0, clipped_surface.center().y);
+        let grip_stroke = egui::Stroke::new(1.6, theme::primary());
+        painter.line_segment([grip - egui::vec2(0.0, 6.0), grip + egui::vec2(0.0, 6.0)], grip_stroke);
+        painter.line_segment([grip - egui::vec2(0.0, 6.0), grip + egui::vec2(-2.5, -3.0)], grip_stroke);
+        painter.line_segment([grip - egui::vec2(0.0, 6.0), grip + egui::vec2(2.5, -3.0)], grip_stroke);
+        painter.line_segment([grip + egui::vec2(0.0, 6.0), grip + egui::vec2(-2.5, 3.0)], grip_stroke);
+        painter.line_segment([grip + egui::vec2(0.0, 6.0), grip + egui::vec2(2.5, 3.0)], grip_stroke);
+    }
     let corner = handle.center();
     painter.line_segment(
         [corner - egui::vec2(7.0, 0.0), corner - egui::vec2(0.0, 7.0)],

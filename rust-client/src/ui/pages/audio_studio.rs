@@ -22,14 +22,14 @@ use eframe::egui::{
 };
 use std::collections::{HashMap, HashSet};
 
-const NODE_WIDTH: f32 = 232.0;
-const NODE_BASE_HEIGHT: f32 = 112.0;
-const NODE_CONTROL_HEIGHT: f32 = 132.0;
-const NODE_SYSTEM_AUDIO_HEIGHT: f32 = 176.0;
-const CONTROL_MIN_ZOOM: f32 = 0.7;
-const NODE_HEADER_HEIGHT: f32 = 38.0;
-const PORT_RADIUS: f32 = 6.0;
-const VOICEMEETER_GAME_MIC_EXTRA_HEIGHT: f32 = 78.0;
+const NODE_WIDTH: f32 = 212.0;
+const NODE_BASE_HEIGHT: f32 = 64.0;
+const NODE_CONTROL_HEIGHT: f32 = 76.0;
+const NODE_SYSTEM_AUDIO_HEIGHT: f32 = 104.0;
+const CONTROL_MIN_ZOOM: f32 = 0.68;
+const NODE_HEADER_HEIGHT: f32 = 30.0;
+const PORT_RADIUS: f32 = 4.4;
+const VOICEMEETER_GAME_MIC_EXTRA_HEIGHT: f32 = 54.0;
 
 const INK: Color32 = graph_style::INK;
 const MUTED: Color32 = graph_style::MUTED;
@@ -87,30 +87,22 @@ impl std::ops::DerefMut for AudioStudioCanvasState {
 
 #[derive(Clone, Copy)]
 struct NodePalette {
-    fill: Color32,
-    header: Color32,
     accent: Color32,
 }
 
 fn node_palette(kind: &AudioNodeKind) -> NodePalette {
-    let (fill, header, accent) = match kind {
-        AudioNodeKind::Microphone { .. } => ((250, 251, 249), (220, 224, 220), (100, 108, 103)),
-        AudioNodeKind::SystemAudio { .. } => ((248, 251, 251), (210, 224, 226), (76, 112, 118)),
-        AudioNodeKind::TextToSpeech => ((251, 249, 252), (224, 214, 226), (118, 88, 122)),
-        AudioNodeKind::Media { .. } => ((252, 251, 247), (225, 221, 210), (116, 108, 88)),
-        AudioNodeKind::Mixer => ((252, 251, 247), (225, 221, 210), (116, 108, 88)),
-        AudioNodeKind::Processing { .. } => ((249, 250, 253), (215, 222, 235), (75, 91, 140)),
-        AudioNodeKind::AsrTap => ((249, 251, 248), (218, 229, 214), (69, 118, 65)),
-        AudioNodeKind::MonitorOutput { .. } => ((250, 251, 249), (220, 224, 220), (100, 108, 103)),
-        AudioNodeKind::GameMicrophoneOutput { .. } => {
-            ((248, 250, 252), (215, 222, 228), (96, 107, 117))
-        }
+    let accent = match kind {
+        AudioNodeKind::Microphone { .. } => Color32::from_rgb(76, 132, 108),
+        AudioNodeKind::SystemAudio { .. } => Color32::from_rgb(68, 126, 148),
+        AudioNodeKind::TextToSpeech => Color32::from_rgb(126, 96, 156),
+        AudioNodeKind::Media { .. } => Color32::from_rgb(148, 118, 76),
+        AudioNodeKind::Mixer => Color32::from_rgb(92, 112, 138),
+        AudioNodeKind::Processing { .. } => Color32::from_rgb(84, 116, 172),
+        AudioNodeKind::AsrTap => Color32::from_rgb(68, 142, 96),
+        AudioNodeKind::MonitorOutput { .. } => Color32::from_rgb(96, 112, 124),
+        AudioNodeKind::GameMicrophoneOutput { .. } => Color32::from_rgb(76, 118, 152),
     };
-    NodePalette {
-        fill: Color32::from_rgb(fill.0, fill.1, fill.2),
-        header: Color32::from_rgb(header.0, header.1, header.2),
-        accent: Color32::from_rgb(accent.0, accent.1, accent.2),
-    }
+    NodePalette { accent }
 }
 
 fn is_gain_node(node: &AudioNode) -> bool {
@@ -135,15 +127,24 @@ fn gain_node_value(node: &AudioNode) -> f32 {
 
 fn node_size(node: &AudioNode) -> Vec2 {
     if is_gain_node(node) {
-        return Vec2::splat(52.0);
+        return Vec2::splat(42.0);
     }
-    if matches!(
-        node.kind,
+    match &node.kind {
         AudioNodeKind::Processing {
-            processor: AudioProcessor::NoiseGate { .. }
-        }
-    ) {
-        return Vec2::new(240.0, 184.0);
+            processor: AudioProcessor::NoiseGate { .. },
+        } => return Vec2::new(204.0, 68.0),
+        AudioNodeKind::Processing {
+            processor: AudioProcessor::Compressor { .. },
+        } => return Vec2::new(204.0, 102.0),
+        AudioNodeKind::Processing {
+            processor: AudioProcessor::Limiter { .. },
+        } => return Vec2::new(204.0, 72.0),
+        AudioNodeKind::Processing {
+            processor: AudioProcessor::Ducker { .. },
+        } => return Vec2::new(204.0, 92.0),
+        AudioNodeKind::AsrTap => return Vec2::new(168.0, NODE_BASE_HEIGHT),
+        AudioNodeKind::Mixer => return Vec2::new(196.0, NODE_BASE_HEIGHT),
+        _ => {}
     }
     let height = if matches!(node.kind, AudioNodeKind::SystemAudio { .. }) {
         NODE_SYSTEM_AUDIO_HEIGHT
@@ -169,8 +170,9 @@ fn node_size_in_graph(
 ) -> Vec2 {
     let mut size = node_size(node);
     if matches!(node.kind, AudioNodeKind::Mixer) {
-        let rows = input_ports(graph, node).len().max(1) as f32;
-        size.y = size.y.max(NODE_HEADER_HEIGHT + 22.0 + rows * 30.0 + 12.0);
+        let ports = input_ports(graph, node);
+        let connected = ports.len().saturating_sub(1) as f32;
+        size.y = (NODE_HEADER_HEIGHT + 14.0 + connected * 25.0 + 20.0).max(NODE_BASE_HEIGHT);
     }
     if voicemeeter_target(node, host_audio).is_some() {
         size.y += VOICEMEETER_GAME_MIC_EXTRA_HEIGHT;
@@ -400,16 +402,6 @@ fn port_color(port: &PortId, output: bool) -> Color32 {
     }
 }
 
-fn port_label(port: &PortId, output: bool) -> &'static str {
-    if port.0 == PortId::SIDECHAIN {
-        "Sidechain"
-    } else if output {
-        "Out"
-    } else {
-        "In"
-    }
-}
-
 fn graph_bounds(graph: &AudioGraph, host_audio: &HostAudioSnapshot) -> Option<Rect> {
     graph.nodes.iter().fold(None, |bounds, node| {
         let rect = Rect::from_min_size(
@@ -432,8 +424,8 @@ fn auto_layout_graph(graph: &AudioGraph, host_audio: &HostAudioSnapshot) -> Audi
             .iter()
             .map(|link| (link.from.node_id.clone(), link.to.node_id.clone())),
         LayeredLayoutOptions {
-            horizontal_gap: 160.0,
-            vertical_gap: 64.0,
+            horizontal_gap: 96.0,
+            vertical_gap: 28.0,
             ..LayeredLayoutOptions::default()
         },
     );
@@ -475,6 +467,38 @@ fn node_rect(
     )
 }
 
+fn port_y_offset(
+    graph: &AudioGraph,
+    node: &AudioNode,
+    port: &PortId,
+    output: bool,
+    node_height: f32,
+) -> f32 {
+    if is_gain_node(node) {
+        node_height * 0.5
+    } else if port.0 == PortId::SIDECHAIN {
+        node_height - 13.0
+    } else if !output && matches!(node.kind, AudioNodeKind::Mixer) {
+        let ports = input_ports(graph, node);
+        let row = ports
+            .iter()
+            .position(|candidate| candidate == port)
+            .unwrap_or_default();
+        let is_placeholder = row + 1 == ports.len()
+            && !graph
+                .links
+                .iter()
+                .any(|l| l.to.node_id == node.id && &l.to.port_id == port);
+        if is_placeholder && row > 0 {
+            NODE_HEADER_HEIGHT + 14.0 + (row as f32 - 1.0) * 25.0 + 21.0
+        } else {
+            NODE_HEADER_HEIGHT + 14.0 + row as f32 * 25.0
+        }
+    } else {
+        node_height * 0.5
+    }
+}
+
 fn port_position(
     graph: &AudioGraph,
     node: &AudioNode,
@@ -483,20 +507,168 @@ fn port_position(
     output: bool,
     zoom: f32,
 ) -> Pos2 {
-    let y = if is_gain_node(node) {
-        rect.center().y
-    } else if port.0 == PortId::SIDECHAIN {
-        rect.bottom() - 16.0 * zoom
-    } else if !output && matches!(node.kind, AudioNodeKind::Mixer) {
-        let row = input_ports(graph, node)
-            .iter()
-            .position(|candidate| candidate == port)
-            .unwrap_or_default();
-        rect.top() + (NODE_HEADER_HEIGHT + 22.0 + row as f32 * 30.0) * zoom
-    } else {
-        rect.top() + (NODE_HEADER_HEIGHT + 20.0) * zoom
-    };
+    let unscaled_h = rect.height() / zoom.max(0.05);
+    let y = rect.top() + port_y_offset(graph, node, port, output, unscaled_h) * zoom;
     Pos2::new(if output { rect.right() } else { rect.left() }, y)
+}
+
+#[derive(Clone, Copy, Default)]
+struct DragAlignmentGuides {
+    snap_x: Option<f32>,
+    snap_y: Option<f32>,
+}
+
+fn update_drag_alignment(
+    graph: &AudioGraph,
+    host_audio: &HostAudioSnapshot,
+    state: &mut AudioStudioCanvasState,
+    alt_held: bool,
+) -> DragAlignmentGuides {
+    if alt_held || state.drag_origins.len() != 1 {
+        state.set_drag_snap_offset(Vec2::ZERO);
+        return DragAlignmentGuides::default();
+    }
+    let Some(drag_id) = state.drag_node.clone() else {
+        state.set_drag_snap_offset(Vec2::ZERO);
+        return DragAlignmentGuides::default();
+    };
+    let Some(drag_node) = graph.node(&drag_id) else {
+        state.set_drag_snap_offset(Vec2::ZERO);
+        return DragAlignmentGuides::default();
+    };
+    let raw = state.raw_drag_position(&drag_id, [drag_node.position.x, drag_node.position.y]);
+    let drag_size = node_size_in_graph(graph, drag_node, host_audio);
+    let raw_center_x = raw[0] + drag_size.x * 0.5;
+    let raw_center_y = raw[1] + drag_size.y * 0.5;
+    let snap_threshold = 6.0 / state.canvas.zoom.clamp(0.4, 1.6);
+
+    let mut best_dx: Option<(f32, f32)> = None;
+    let mut best_dy: Option<(f32, f32)> = None;
+
+    let consider_snap = |slot: &mut Option<(f32, f32)>, delta: f32, guide: f32| {
+        if delta.abs() <= snap_threshold && slot.is_none_or(|(best, _)| delta.abs() < best.abs()) {
+            *slot = Some((delta, guide));
+        }
+    };
+
+    // Snap directly connected ports first so wires become crisp horizontal lines
+    for link in &graph.links {
+        if link.from.node_id == drag_id
+            && !state.drag_origins.contains_key(&link.to.node_id)
+            && let Some(target) = graph.node(&link.to.node_id)
+        {
+            let target_size = node_size_in_graph(graph, target, host_audio);
+            let from_y =
+                raw[1] + port_y_offset(graph, drag_node, &link.from.port_id, true, drag_size.y);
+            let to_y = target.position.y
+                + port_y_offset(graph, target, &link.to.port_id, false, target_size.y);
+            consider_snap(&mut best_dy, to_y - from_y, to_y);
+        } else if link.to.node_id == drag_id
+            && !state.drag_origins.contains_key(&link.from.node_id)
+            && let Some(source) = graph.node(&link.from.node_id)
+        {
+            let source_size = node_size_in_graph(graph, source, host_audio);
+            let to_y =
+                raw[1] + port_y_offset(graph, drag_node, &link.to.port_id, false, drag_size.y);
+            let from_y = source.position.y
+                + port_y_offset(graph, source, &link.from.port_id, true, source_size.y);
+            consider_snap(&mut best_dy, from_y - to_y, from_y);
+        }
+    }
+
+    let snapped_port_y = best_dy.is_some();
+    for other in &graph.nodes {
+        if other.id == drag_id || state.drag_origins.contains_key(&other.id) {
+            continue;
+        }
+        let other_size = node_size_in_graph(graph, other, host_audio);
+        let other_center_x = other.position.x + other_size.x * 0.5;
+        let other_center_y = other.position.y + other_size.y * 0.5;
+        consider_snap(&mut best_dx, other.position.x - raw[0], other.position.x);
+        consider_snap(&mut best_dx, other_center_x - raw_center_x, other_center_x);
+        if !snapped_port_y {
+            consider_snap(&mut best_dy, other_center_y - raw_center_y, other_center_y);
+            consider_snap(&mut best_dy, other.position.y - raw[1], other.position.y);
+        }
+    }
+
+    state.set_drag_snap_offset(Vec2::new(
+        best_dx.map_or(0.0, |(dx, _)| dx),
+        best_dy.map_or(0.0, |(dy, _)| dy),
+    ));
+    DragAlignmentGuides {
+        snap_x: best_dx.map(|(_, gx)| gx),
+        snap_y: best_dy.map(|(_, gy)| gy),
+    }
+}
+
+fn paint_alignment_guides(
+    ui: &egui::Ui,
+    canvas: Rect,
+    state: &AudioStudioCanvasState,
+    guides: DragAlignmentGuides,
+) {
+    let stroke = Stroke::new(1.0, LINK_SELECTED.gamma_multiply(0.36));
+    if let Some(gx) = guides.snap_x {
+        let sx = canvas.left() + state.canvas.pan.x + gx * state.canvas.zoom;
+        if sx >= canvas.left() && sx <= canvas.right() {
+            ui.painter()
+                .line_segment([Pos2::new(sx, canvas.top()), Pos2::new(sx, canvas.bottom())], stroke);
+        }
+    }
+    if let Some(gy) = guides.snap_y {
+        let sy = canvas.top() + state.canvas.pan.y + gy * state.canvas.zoom;
+        if sy >= canvas.top() && sy <= canvas.bottom() {
+            ui.painter()
+                .line_segment([Pos2::new(canvas.left(), sy), Pos2::new(canvas.right(), sy)], stroke);
+        }
+    }
+}
+
+fn begin_audio_node_drag(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    state: &mut AudioStudioCanvasState,
+    graph: &AudioGraph,
+    node_id: &NodeId,
+) {
+    state.begin_node_drag(
+        node_id.clone(),
+        graph
+            .nodes
+            .iter()
+            .map(|n| (n.id.clone(), [n.position.x, n.position.y])),
+    );
+    if let Some(initial) = ui.input(|i| {
+        i.pointer
+            .press_origin()
+            .zip(i.pointer.latest_pos())
+            .map(|(start, now)| now - start)
+    }) {
+        state.update_node_drag(initial - response.drag_delta());
+    }
+}
+
+fn finish_audio_node_drag(
+    graph: &AudioGraph,
+    state: &mut AudioStudioCanvasState,
+    commands: &mut Vec<CanvasCommand>,
+) {
+    for movement in state.finish_node_drag(Some(1.0)) {
+        let unchanged = graph.node(&movement.node_id).is_some_and(|existing| {
+            (existing.position.x - movement.position[0]).abs() <= 0.25
+                && (existing.position.y - movement.position[1]).abs() <= 0.25
+        });
+        if !unchanged {
+            commands.push(CanvasCommand::MoveNode {
+                node_id: movement.node_id,
+                position: GraphPosition {
+                    x: movement.position[0],
+                    y: movement.position[1],
+                },
+            });
+        }
+    }
 }
 
 fn endpoint_positions(
@@ -599,7 +771,7 @@ fn render_graph_canvas(
             if let Some(bounds) = graph_bounds(graph, &snapshot.host_audio) {
                 state
                     .canvas
-                    .fit_to_bounds(bounds, canvas.size(), Vec2::new(NODE_WIDTH, 120.0));
+                    .fit_to_bounds(bounds, canvas.size(), Vec2::new(40.0, 32.0));
             } else {
                 state.canvas.pan = Vec2::new(36.0, 36.0);
                 state.canvas.zoom = 1.0;
@@ -608,19 +780,27 @@ fn render_graph_canvas(
         }
 
         let pointer = response.interact_pointer_pos();
-        let pointer_over_gain_node = pointer.is_some_and(|pointer| {
+        let pointer_over_wheel_control = pointer.is_some_and(|pointer| {
             graph.nodes.iter().any(|node| {
-                is_gain_node(node)
+                matches!(node.kind, AudioNodeKind::Processing { .. })
                     && node_rect(graph, canvas, state, node, &snapshot.host_audio).contains(pointer)
             })
         });
 
         let mut canvas_ui = graph_canvas::canvas_viewport(ui, canvas);
-        if state.handle_navigation(canvas, &response, &canvas_ui, true, !pointer_over_gain_node) {
+        if state.handle_navigation(
+            canvas,
+            &response,
+            &canvas_ui,
+            true,
+            !pointer_over_wheel_control,
+        ) {
             canvas_ui.disable();
         }
         graph_canvas::paint_grid(&canvas_ui, canvas, &state.canvas, GRID);
 
+        let alt_held = canvas_ui.input(|i| i.modifiers.alt);
+        let guides = update_drag_alignment(graph, &snapshot.host_audio, state, alt_held);
         let positions = endpoint_positions(graph, canvas, state, &snapshot.host_audio);
         let pointer_over_node = pointer.is_some_and(|pointer| {
             graph.nodes.iter().any(|node| {
@@ -672,16 +852,30 @@ fn render_graph_canvas(
             selectable_nodes,
         );
         let animated_signals = update_animated_signals(snapshot, state, &canvas_ui);
+        paint_alignment_guides(&canvas_ui, canvas, state, guides);
         render_links(
             graph,
+            &snapshot.host_audio,
             &snapshot.risk_report,
             &canvas_ui,
             &positions,
             &animated_signals,
             state,
             &response,
+            commands,
+            language,
         );
-        for node in &graph.nodes {
+        let mut draw_order: Vec<usize> = (0..graph.nodes.len()).collect();
+        draw_order.sort_by_key(|&idx| {
+            let id = &graph.nodes[idx].id;
+            (
+                state.drag_origins.contains_key(id),
+                state.selected_nodes.contains(id),
+                idx,
+            )
+        });
+        for idx in draw_order {
+            let node = &graph.nodes[idx];
             render_node(
                 graph,
                 node,
@@ -726,14 +920,18 @@ fn render_graph_canvas(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_links(
     graph: &AudioGraph,
+    host_audio: &HostAudioSnapshot,
     risks: &RouteRiskReport,
     ui: &egui::Ui,
     positions: &HashMap<GraphEndpoint, Pos2>,
     animated_signals: &AnimatedLinkSignals,
     state: &mut AudioStudioCanvasState,
     canvas_response: &egui::Response,
+    commands: &mut Vec<CanvasCommand>,
+    language: crate::i18n::UiLanguage,
 ) {
     let pointer = canvas_response.interact_pointer_pos();
     let closest = pointer.and_then(|pointer| {
@@ -743,15 +941,19 @@ fn render_links(
                 let (from, to) = (positions.get(&link.from)?, positions.get(&link.to)?);
                 Some((link.id.clone(), graph_canvas::bezier_points(*from, *to)))
             }),
-            11.0,
+            12.0,
         )
     });
+    if closest.is_some() && !state.wire_active() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     for link in &graph.links {
         let (Some(from), Some(to)) = (positions.get(&link.from), positions.get(&link.to)) else {
             continue;
         };
         let points = graph_canvas::bezier_points(*from, *to);
         let selected = state.selected_links.contains(&link.id);
+        let hovered = closest.as_ref() == Some(&link.id);
         let risk_severity = risks
             .risks
             .iter()
@@ -765,17 +967,26 @@ fn render_links(
         let risk_color = match risk_severity {
             Some(RouteRiskSeverity::Blocking) => ERROR,
             Some(RouteRiskSeverity::Warning) => WARNING,
-            Some(RouteRiskSeverity::Info) => Color32::from_rgb(55, 105, 160),
-            None => LINK,
+            Some(RouteRiskSeverity::Info) | None => LINK,
         };
         if !link.enabled && !selected {
-            graph_canvas::paint_dashed_wire(ui, points, Stroke::new(1.5, LINK_INACTIVE));
+            graph_canvas::paint_dashed_wire(
+                ui,
+                points,
+                Stroke::new(if hovered { 2.2 } else { 1.5 }, LINK_INACTIVE),
+            );
         } else {
             graph_canvas::paint_wire(
                 ui,
                 points,
                 Stroke::new(
-                    if selected { 3.0 } else { 2.0 },
+                    if selected {
+                        3.2
+                    } else if hovered {
+                        2.7
+                    } else {
+                        2.0
+                    },
                     if selected { LINK_SELECTED } else { risk_color },
                 ),
             );
@@ -798,10 +1009,55 @@ fn render_links(
             }
         }
     }
-    if !state.touch_navigating() && canvas_response.clicked_by(egui::PointerButton::Primary) {
-        if let Some(link_id) = closest {
+    let menu_id = ui.make_persistent_id("audio_studio_link_context");
+    if !state.touch_navigating() && let Some(link_id) = closest {
+        if canvas_response.double_clicked()
+            && let Some(link) = graph.links.iter().find(|l| l.id == link_id)
+        {
+            let locked = graph.is_asr_pipeline_link(link)
+                && host_audio.translation_workflow_locked_by.is_some();
+            if !locked {
+                commands.push(CanvasCommand::SetLinkEnabled {
+                    link_id: link.id.clone(),
+                    enabled: !link.enabled,
+                });
+            }
+        } else if canvas_response.clicked_by(egui::PointerButton::Primary) {
             let extend = ui.input(|input| input.modifiers.shift || input.modifiers.ctrl);
             state.select_link(link_id, extend);
+        } else if canvas_response.secondary_clicked() {
+            state.select_link(link_id.clone(), false);
+            ui.data_mut(|d| d.insert_temp(menu_id, link_id));
+        }
+    }
+    if let Some(target_link_id) = ui.data(|d| d.get_temp::<LinkId>(menu_id)) {
+        if let Some(link) = graph.links.iter().find(|l| l.id == target_link_id) {
+            let locked = graph.is_asr_pipeline_link(link)
+                && host_audio.translation_workflow_locked_by.is_some();
+            canvas_response.context_menu(|ui| {
+                ui.add_enabled_ui(!locked, |ui| {
+                    let toggle_label = if link.enabled {
+                        tr(language, "Disable")
+                    } else {
+                        tr(language, "Enable")
+                    };
+                    if components::button(ui, toggle_label).clicked() {
+                        commands.push(CanvasCommand::SetLinkEnabled {
+                            link_id: link.id.clone(),
+                            enabled: !link.enabled,
+                        });
+                        ui.data_mut(|d| d.remove::<LinkId>(menu_id));
+                        ui.close();
+                    }
+                    if components::button(ui, tr(language, "Disconnect")).clicked() {
+                        commands.push(CanvasCommand::DeleteLink(link.id.clone()));
+                        ui.data_mut(|d| d.remove::<LinkId>(menu_id));
+                        ui.close();
+                    }
+                });
+            });
+        } else {
+            ui.data_mut(|d| d.remove::<LinkId>(menu_id));
         }
     }
 }
@@ -1064,6 +1320,7 @@ fn render_gain_orb_node(
     ui: &mut egui::Ui,
     state: &mut AudioStudioCanvasState,
     commands: &mut Vec<CanvasCommand>,
+    language: crate::i18n::UiLanguage,
 ) {
     let rect = node_rect(graph, canvas, state, node, host_audio);
     let center = rect.center();
@@ -1071,7 +1328,40 @@ fn render_gain_orb_node(
     let radius = (rect.width() * 0.5).max(10.0);
 
     let id = ui.make_persistent_id(("audio_gain_orb", &node.id.0));
-    let response = ui.interact(rect, id, Sense::click_and_drag());
+    let response = ui
+        .interact(rect, id, Sense::click_and_drag())
+        .on_hover_text(tr(
+            language,
+            "Scroll to adjust gain · Double-click to reset (0 dB)",
+        ));
+
+    let locked = graph.reaches_asr_sink(&node.id)
+        && host_audio.translation_workflow_locked_by.is_some();
+    response.context_menu(|ui| {
+        for (label, db) in [
+            ("Mute", -60.0),
+            ("−6 dB", -6.0),
+            ("0 dB (1.0x)", 0.0),
+            ("+6 dB", 6.0),
+            ("+12 dB", 12.0),
+        ] {
+            if components::button(ui, label).clicked() {
+                commands.push(CanvasCommand::SetNodeGain {
+                    node_id: node.id.clone(),
+                    gain_db: db,
+                });
+                ui.close();
+            }
+        }
+        ui.separator();
+        if ui
+            .add_enabled(!locked, egui::Button::new(tr(language, "Delete")))
+            .clicked()
+        {
+            commands.push(CanvasCommand::RemoveNode(node.id.clone()));
+            ui.close();
+        }
+    });
 
     // Selection
     if response.clicked() {
@@ -1087,40 +1377,44 @@ fn render_gain_orb_node(
         });
     }
 
-    // Node drag on canvas
-    if response.drag_started() {
-        state.begin_node_drag(
-            node.id.clone(),
-            graph
-                .nodes
-                .iter()
-                .map(|n| (n.id.clone(), [n.position.x, n.position.y])),
-        );
-    }
-    if response.dragged() && state.drag_node.as_ref() == Some(&node.id) {
-        state.update_node_drag(response.drag_delta());
-    }
-    if response.drag_stopped() && state.drag_node.as_ref() == Some(&node.id) {
-        commands.extend(
-            state
-                .finish_node_drag(Some(16.0))
-                .into_iter()
-                .map(|movement| CanvasCommand::MoveNode {
-                    node_id: movement.node_id,
-                    position: GraphPosition {
-                        x: movement.position[0],
-                        y: movement.position[1],
-                    },
-                }),
-        );
-    }
-
+    let shift_held = ui.input(|i| i.modifiers.shift);
     let current_gain_db = gain_node_value(node);
     let mut linear_gain = 10.0_f32.powf(current_gain_db / 20.0);
+    let mut changed_gain = false;
+
+    // Shift + vertical drag adjusts gain smoothly; plain drag moves the orb on the canvas.
+    if response.drag_started() && !shift_held {
+        begin_audio_node_drag(ui, &response, state, graph, &node.id);
+    }
+    if response.dragged() {
+        if state.drag_node.as_ref() == Some(&node.id) {
+            state.update_node_drag(response.drag_delta());
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if shift_held && !locked {
+            linear_gain = (linear_gain - response.drag_delta().y * 0.015).clamp(0.0, 5.0);
+            let new_gain_db = if linear_gain < 0.001 {
+                -60.0
+            } else {
+                20.0 * linear_gain.log10()
+            };
+            commands.push(CanvasCommand::SetNodeGain {
+                node_id: node.id.clone(),
+                gain_db: new_gain_db,
+            });
+            changed_gain = true;
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+    }
+    if response.drag_stopped() && state.drag_node.as_ref() == Some(&node.id) {
+        finish_audio_node_drag(graph, state, commands);
+    }
 
     // Mouse wheel scroll adjustment:
     let is_hovered = response.hovered();
-    let wheel_steps = if is_hovered {
+    if is_hovered && !response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    let wheel_steps = if is_hovered && !locked {
         ui.input(|i| {
             let mut steps = 0.0_f32;
             for event in &i.raw.events {
@@ -1138,7 +1432,6 @@ fn render_gain_orb_node(
         0.0
     };
 
-    let mut changed_by_wheel = false;
     if wheel_steps != 0.0 {
         linear_gain = ((linear_gain + wheel_steps * 0.1) * 10.0).round() / 10.0;
         linear_gain = linear_gain.clamp(0.0, 5.0);
@@ -1151,7 +1444,7 @@ fn render_gain_orb_node(
             node_id: node.id.clone(),
             gain_db: new_gain_db,
         });
-        changed_by_wheel = true;
+        changed_gain = true;
     }
 
     // Control state tracking:
@@ -1160,7 +1453,7 @@ fn render_gain_orb_node(
     let mut last_interact = ui
         .data(|d| d.get_temp::<f64>(last_interact_id))
         .unwrap_or(0.0);
-    if is_hovered || response.dragged() || changed_by_wheel {
+    if is_hovered || response.dragged() || changed_gain {
         last_interact = now;
         ui.data_mut(|d| d.insert_temp(last_interact_id, now));
     }
@@ -1171,20 +1464,19 @@ fn render_gain_orb_node(
     }
 
     let selected = state.selected_nodes.contains(&node.id);
-    let base_border = crate::ui::theme::border();
     let border_color = if selected {
         LINK_SELECTED
     } else if is_controlling {
-        crate::ui::theme::text_strong()
+        INK
     } else {
-        base_border
+        Color32::from_gray(186)
     };
     let stroke_width = if selected {
-        2.2
+        2.0
     } else if is_controlling {
         1.4
     } else {
-        1.0
+        1.1
     } * zoom;
 
     // 1. Unfilled sphere body remains transparent (per user: "球内没有水的部分保持透明")
@@ -1199,13 +1491,16 @@ fn render_gain_orb_node(
     let dy_from_center = y_water - center.y;
 
     if fill_fraction > 0.002 {
-        let liquid_alpha = if is_controlling { 135 } else { 85 };
-        let liquid_color = Color32::from_rgba_unmultiplied(
-            border_color.r(),
-            border_color.g(),
-            border_color.b(),
-            liquid_alpha,
-        );
+        let tint = if selected || is_controlling {
+            LINK_SELECTED
+        } else {
+            Color32::from_rgb(108, 136, 174)
+        };
+        let liquid_alpha = if is_controlling { 118 } else { 72 };
+        let liquid_color =
+            Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), liquid_alpha);
+        let surface_color =
+            Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), liquid_alpha + 55);
 
         if fill_fraction >= 0.995 || dy_from_center <= -radius {
             ui.painter().circle_filled(center, radius, liquid_color);
@@ -1217,7 +1512,7 @@ fn render_gain_orb_node(
             let right_intersect = Pos2::new(center.x + half_chord, y_water);
 
             let start_angle = (dy_from_center / radius).clamp(-1.0, 1.0).asin();
-            let steps = 32;
+            let steps = 28;
             let mut liquid_polygon = Vec::with_capacity(steps + 2);
             liquid_polygon.push(left_intersect);
             liquid_polygon.push(right_intersect);
@@ -1233,63 +1528,65 @@ fn render_gain_orb_node(
                 liquid_color,
                 Stroke::NONE,
             ));
-
-            // Water surface line
             ui.painter().line_segment(
                 [left_intersect, right_intersect],
-                Stroke::new(1.1 * zoom, border_color),
+                Stroke::new(1.1 * zoom, surface_color),
             );
         }
     }
 
-    // 3. Middle reference line (equator line at 1.0x)
+    // 3. Subtle middle reference tick (1.0x unity)
     let mid_color = Color32::from_rgba_unmultiplied(
         border_color.r(),
         border_color.g(),
         border_color.b(),
-        if is_controlling { 110 } else { 55 },
+        if is_controlling { 95 } else { 42 },
     );
     ui.painter().line_segment(
         [
-            Pos2::new(center.x - radius * 0.8, center.y),
-            Pos2::new(center.x + radius * 0.8, center.y),
+            Pos2::new(center.x - radius * 0.65, center.y),
+            Pos2::new(center.x + radius * 0.65, center.y),
         ],
         Stroke::new(0.8 * zoom, mid_color),
     );
 
-    // 4. Fine outer circle outline
+    // 4. Crisp outer circle outline
     ui.painter()
         .circle_stroke(center, radius, Stroke::new(stroke_width, border_color));
 
-    // 5. Value display floating ABOVE the ball only when controlling (per user: "数值仅在控制时显示在球的上方")
-    if is_controlling {
+    // 5. Value display floating ABOVE the ball when controlling or non-unity gain
+    if is_controlling || current_gain_db.abs() >= 0.5 {
         let value_text = if linear_gain < 0.01 {
-            "Mute".to_string()
-        } else if (linear_gain - 1.0).abs() < 0.02 {
-            "1.0x (0 dB)".to_string()
+            tr(language, "Mute").to_owned()
+        } else if is_controlling {
+            if (linear_gain - 1.0).abs() < 0.02 {
+                "1.0x (0 dB)".to_string()
+            } else {
+                format!("{:.1}x ({:+.1} dB)", linear_gain, current_gain_db)
+            }
         } else {
-            format!("{:.1}x ({:+.1} dB)", linear_gain, current_gain_db)
+            format!("{:+.0} dB", current_gain_db)
         };
 
-        let label_pos = Pos2::new(center.x, rect.top() - 14.0 * zoom);
+        let label_pos = Pos2::new(center.x, rect.top() - 6.0 * zoom);
         ui.painter().text(
             label_pos,
             Align2::CENTER_BOTTOM,
             value_text,
-            FontId::proportional((11.5 * zoom).clamp(8.5, 14.0)),
-            crate::ui::theme::text_strong(),
+            FontId::proportional((10.5 * zoom).clamp(8.5, 13.0)),
+            if is_controlling { INK } else { MUTED },
         );
     }
 
     // 6. Ports (In on left, Out on right)
     for port in input_ports(graph, node) {
         render_port(
-            graph, node, &port, false, rect, ui, state, host_audio, commands,
+            graph, node, &port, false, rect, ui, state, host_audio, commands, language,
         );
     }
     for port in output_ports(node) {
         render_port(
-            graph, node, &port, true, rect, ui, state, host_audio, commands,
+            graph, node, &port, true, rect, ui, state, host_audio, commands, language,
         );
     }
 }
@@ -1307,20 +1604,20 @@ fn render_node(
     language: crate::i18n::UiLanguage,
 ) {
     if is_gain_node(node) {
-        render_gain_orb_node(graph, node, host_audio, canvas, ui, state, commands);
+        render_gain_orb_node(
+            graph, node, host_audio, canvas, ui, state, commands, language,
+        );
         return;
     }
     let rect = node_rect(graph, canvas, state, node, host_audio);
+    let scale = state.canvas.zoom;
     let header = Rect::from_min_max(
         rect.min,
-        Pos2::new(
-            rect.right(),
-            rect.top() + NODE_HEADER_HEIGHT * state.canvas.zoom,
-        ),
+        Pos2::new(rect.right(), rect.top() + NODE_HEADER_HEIGHT * scale),
     );
     let response = ui
         .interact(
-            header,
+            rect,
             ui.make_persistent_id(("audio_node", &node.id.0)),
             Sense::click_and_drag(),
         )
@@ -1330,57 +1627,130 @@ fn render_node(
             node_kind_label(&node.kind),
             node_description(graph, node)
         ));
-    if let AudioNodeKind::GameMicrophoneOutput { follow_tts, .. } = node.kind {
-        response.context_menu(|ui| {
-            let mut mode = follow_tts;
-            if ui
-                .checkbox(&mut mode, tr(language, "Follow TTS switch"))
-                .changed()
-            {
-                let mut next = node.clone();
-                if let AudioNodeKind::GameMicrophoneOutput { follow_tts, .. } = &mut next.kind {
-                    *follow_tts = mode;
+    if response.dragged() && state.drag_node.as_ref() == Some(&node.id) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    let node_locked =
+        graph.reaches_asr_sink(&node.id) && host_audio.translation_workflow_locked_by.is_some();
+    response.context_menu(|ui| {
+        ui.add_enabled_ui(!node_locked, |ui| {
+            match &node.kind {
+                AudioNodeKind::GameMicrophoneOutput { follow_tts, .. } => {
+                    let mut mode = *follow_tts;
+                    if ui
+                        .checkbox(&mut mode, tr(language, "Follow TTS switch"))
+                        .changed()
+                    {
+                        let mut next = node.clone();
+                        if let AudioNodeKind::GameMicrophoneOutput { follow_tts, .. } =
+                            &mut next.kind
+                        {
+                            *follow_tts = mode;
+                        }
+                        commands.push(CanvasCommand::UpdateNode(next));
+                    }
+                    ui.separator();
                 }
-                commands.push(CanvasCommand::UpdateNode(next));
+                AudioNodeKind::Media { loop_playback, .. } => {
+                    let mut looping = *loop_playback;
+                    if ui
+                        .checkbox(&mut looping, tr(language, "Loop playback"))
+                        .changed()
+                    {
+                        let mut next = node.clone();
+                        if let AudioNodeKind::Media { loop_playback, .. } = &mut next.kind {
+                            *loop_playback = looping;
+                        }
+                        commands.push(CanvasCommand::UpdateNode(next));
+                    }
+                    if components::button(ui, tr(language, "Choose media…")).clicked() {
+                        commands.push(CanvasCommand::ChooseMedia(node.id.clone()));
+                        ui.close();
+                    }
+                    ui.separator();
+                }
+                AudioNodeKind::SystemAudio {
+                    capture:
+                        SystemAudioCapture::Endpoint {
+                            device_id,
+                            capture_policy,
+                        },
+                } => {
+                    for (policy, label) in [
+                        (
+                            SystemCapturePolicy::SuppressDuringOwnTts,
+                            tr(language, "Pause recognition during TTS"),
+                        ),
+                        (
+                            SystemCapturePolicy::ExcludeOwnProcessAudio,
+                            tr(language, "Exclude XRTranslate audio"),
+                        ),
+                        (
+                            SystemCapturePolicy::AllEndpointAudio,
+                            tr(language, "Capture all device audio"),
+                        ),
+                    ] {
+                        if components::selectable_label(ui, *capture_policy == policy, label)
+                            .clicked()
+                            && *capture_policy != policy
+                        {
+                            commands.push(CanvasCommand::SetSystemAudioCapture {
+                                node_id: node.id.clone(),
+                                capture: SystemAudioCapture::Endpoint {
+                                    device_id: device_id.clone(),
+                                    capture_policy: policy,
+                                },
+                            });
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                }
+                _ => {}
+            }
+            if !matches!(node.kind, AudioNodeKind::AsrTap) {
+                let mut bypassed = node.bypassed;
+                if ui.checkbox(&mut bypassed, tr(language, "Bypass")).changed() {
+                    let mut next = node.clone();
+                    next.bypassed = bypassed;
+                    commands.push(CanvasCommand::UpdateNode(next));
+                }
+            }
+            if components::button(ui, tr(language, "Delete")).clicked() {
+                commands.push(CanvasCommand::RemoveNode(node.id.clone()));
+                ui.close();
             }
         });
-    }
+    });
     if response.clicked() {
         let extend = ui.input(|input| input.modifiers.shift || input.modifiers.ctrl);
         state.select_node(node.id.clone(), extend);
     }
     if response.drag_started() {
-        state.begin_node_drag(
-            node.id.clone(),
-            graph
-                .nodes
-                .iter()
-                .map(|node| (node.id.clone(), [node.position.x, node.position.y])),
-        );
+        begin_audio_node_drag(ui, &response, state, graph, &node.id);
     }
     if response.dragged() && state.drag_node.as_ref() == Some(&node.id) {
         state.update_node_drag(response.drag_delta());
     }
     if response.drag_stopped() && state.drag_node.as_ref() == Some(&node.id) {
-        commands.extend(
-            state
-                .finish_node_drag(Some(16.0))
-                .into_iter()
-                .map(|movement| CanvasCommand::MoveNode {
-                    node_id: movement.node_id,
-                    position: GraphPosition {
-                        x: movement.position[0],
-                        y: movement.position[1],
-                    },
-                }),
-        );
+        finish_audio_node_drag(graph, state, commands);
     }
 
     let selected = state.selected_nodes.contains(&node.id);
+    let dragging = state.drag_origins.contains_key(&node.id);
+    // Only highlight primary originating nodes for actionable warnings/errors;
+    // never clutter pass-through nodes or informational hints with badges.
     let node_risks = risks
         .risks
         .iter()
-        .filter(|risk| risk.node_ids.contains(&node.id))
+        .filter(|risk| {
+            matches!(
+                risk.severity,
+                RouteRiskSeverity::Blocking | RouteRiskSeverity::Warning
+            ) && risk.node_ids.first() == Some(&node.id)
+        })
         .collect::<Vec<_>>();
     let strongest_risk = node_risks
         .iter()
@@ -1391,90 +1761,117 @@ fn render_node(
             RouteRiskSeverity::Info => 2,
         });
     let palette = node_palette(&node.kind);
-    let rounding = CornerRadius::same((8.0 * state.canvas.zoom).clamp(3.0, 10.0) as u8);
-    ui.painter().rect_filled(rect, rounding, palette.fill);
-    ui.painter().rect_stroke(
-        rect,
-        rounding,
-        Stroke::new(
-            if selected {
-                2.0
-            } else if strongest_risk.is_some() {
-                1.5
-            } else {
-                1.0
-            },
-            if selected {
-                LINK_SELECTED
-            } else if let Some(severity) = strongest_risk {
-                match severity {
-                    RouteRiskSeverity::Blocking => ERROR,
-                    RouteRiskSeverity::Warning => WARNING,
-                    RouteRiskSeverity::Info => Color32::from_rgb(55, 105, 160),
-                }
-            } else if node.bypassed {
-                MUTED
-            } else {
-                graph_style::NODE_BORDER
-            },
-        ),
-        egui::epaint::StrokeKind::Inside,
-    );
-    ui.painter().rect_filled(
-        header,
-        rounding,
-        palette.header.lerp_to_gamma(Color32::WHITE, 0.6),
-    );
-    let scale = state.canvas.zoom;
-    ui.painter().circle_filled(
-        Pos2::new(rect.left() + 13.0 * scale, header.center().y),
-        3.0 * scale,
-        palette.accent,
-    );
-    paint_node_line(
-        ui,
-        Rect::from_min_max(
-            Pos2::new(rect.left() + 24.0 * scale, rect.top() + 11.0 * scale),
-            Pos2::new(
-                rect.right() - if node_risks.is_empty() { 10.0 } else { 30.0 } * scale,
-                header.bottom(),
-            ),
-        ),
-        &if matches!(
-            node.kind,
-            AudioNodeKind::Processing {
-                processor: AudioProcessor::NoiseGate { .. }
+    let radius_u8 = (10.0 * scale).clamp(4.0, 12.0) as u8;
+    let rounding = CornerRadius::same(radius_u8);
+    if !node.bypassed || dragging {
+        ui.painter().add(
+            egui::epaint::Shadow {
+                offset: [
+                    0,
+                    (if dragging { 5.0 } else { 2.0 } * scale).round() as i8,
+                ],
+                blur: (if dragging { 14.0 } else { 8.0 } * scale).clamp(2.0, 18.0) as u8,
+                spread: 0,
+                color: Color32::from_black_alpha(if dragging {
+                    24
+                } else if selected {
+                    14
+                } else {
+                    8
+                }),
             }
-        ) && node.label == "Noise gate"
-        {
-            tr(language, "Volume threshold").to_owned()
-        } else {
-            tr_dynamic(language, &node.label).into_owned()
-        },
-        FontId::proportional((13.0 * scale).clamp(8.0, 16.0)),
-        INK,
-    );
-    if !node_risks.is_empty() {
-        let badge = Rect::from_center_size(
-            Pos2::new(rect.right() - 15.0 * scale, rect.top() + 15.0 * scale),
-            Vec2::splat(20.0 * scale),
+            .as_shape(rect, rounding),
         );
-        let badge_color = match strongest_risk.unwrap_or(RouteRiskSeverity::Info) {
+    }
+    let card_fill = if node.bypassed {
+        Color32::from_gray(246)
+    } else {
+        Color32::WHITE
+    };
+    ui.painter().rect_filled(rect, rounding, card_fill);
+    // Subtle header divider & tiny category accent tick
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.left() + 1.0, header.bottom()),
+            Pos2::new(rect.right() - 1.0, header.bottom()),
+        ],
+        Stroke::new(1.0, Color32::from_gray(238)),
+    );
+    if !node.bypassed {
+        ui.painter().line_segment(
+            [
+                Pos2::new(rect.left() + 11.0 * scale, header.bottom()),
+                Pos2::new(rect.left() + 31.0 * scale, header.bottom()),
+            ],
+            Stroke::new(
+                1.6 * scale,
+                palette.accent.gamma_multiply(if selected { 0.95 } else { 0.65 }),
+            ),
+        );
+    }
+    let border_stroke = Stroke::new(
+        if selected {
+            1.8
+        } else if strongest_risk.is_some() {
+            1.4
+        } else {
+            1.0
+        },
+        if selected {
+            LINK_SELECTED
+        } else if let Some(severity) = strongest_risk {
+            match severity {
+                RouteRiskSeverity::Blocking => ERROR,
+                RouteRiskSeverity::Warning => WARNING,
+                RouteRiskSeverity::Info => Color32::from_gray(212),
+            }
+        } else if node.bypassed {
+            Color32::from_gray(222)
+        } else if response.hovered() {
+            Color32::from_gray(184)
+        } else {
+            Color32::from_gray(214)
+        },
+    );
+    ui.painter()
+        .rect_stroke(rect, rounding, border_stroke, egui::epaint::StrokeKind::Inside);
+
+    let base_title = if matches!(
+        node.kind,
+        AudioNodeKind::Processing {
+            processor: AudioProcessor::NoiseGate { .. }
+        }
+    ) && node.label == "Noise gate"
+    {
+        tr(language, "Volume threshold").to_owned()
+    } else {
+        tr_dynamic(language, &node.label).into_owned()
+    };
+    let display_title = if node.bypassed {
+        format!("{base_title} · {}", tr(language, "off"))
+    } else {
+        base_title
+    };
+    // Optional subtle right-aligned header readout (threshold dB on gate, live signal bar on sources, or warning glyph)
+    let mut header_right = rect.right() - 11.0 * scale;
+    if !node_risks.is_empty() {
+        let warn_rect = Rect::from_center_size(
+            Pos2::new(header_right - 6.0 * scale, header.center().y),
+            Vec2::splat(16.0 * scale),
+        );
+        let warn_color = match strongest_risk.unwrap_or(RouteRiskSeverity::Warning) {
             RouteRiskSeverity::Blocking => ERROR,
-            RouteRiskSeverity::Warning => WARNING,
-            RouteRiskSeverity::Info => Color32::from_rgb(55, 105, 160),
+            _ => WARNING,
         };
-        ui.painter()
-            .circle_filled(badge.center(), 8.0 * scale, badge_color);
         ui.painter().text(
-            badge.center(),
+            warn_rect.center(),
             Align2::CENTER_CENTER,
-            "!",
-            FontId::proportional((11.0 * scale).clamp(8.0, 13.0)),
-            Color32::WHITE,
+            "⚠",
+            FontId::proportional((11.5 * scale).clamp(8.5, 13.5)),
+            warn_color,
         );
         ui.interact(
-            badge,
+            warn_rect,
             ui.make_persistent_id(("audio_node_risks", &node.id.0)),
             Sense::hover(),
         )
@@ -1485,22 +1882,72 @@ fn render_node(
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
+        header_right = warn_rect.left() - 4.0 * scale;
+    } else if let AudioNodeKind::Processing {
+        processor: AudioProcessor::NoiseGate { threshold_db },
+    } = node.kind
+    {
+        let level = gate_input_level(graph, node, signal_levels);
+        let open = level.is_some_and(|l| l > 0.0 && 20.0 * l.log10() > threshold_db);
+        let text = format!("{threshold_db:.0} dB");
+        let galley = ui.painter().layout_no_wrap(
+            text,
+            FontId::proportional((10.5 * scale).clamp(8.0, 12.5)),
+            if open { SUCCESS } else { MUTED },
+        );
+        let pos = Pos2::new(header_right - galley.size().x, header.center().y - galley.size().y * 0.5);
+        ui.painter().galley(pos, galley.clone(), if open { SUCCESS } else { MUTED });
+        header_right = pos.x - 6.0 * scale;
+    } else if !node.bypassed {
+        let source_signal = match &node.kind {
+            AudioNodeKind::Microphone { .. } => Some(signal_levels.microphone),
+            AudioNodeKind::SystemAudio { .. } => Some(signal_levels.system_audio),
+            AudioNodeKind::TextToSpeech => Some(signal_levels.tts),
+            AudioNodeKind::Media { .. } => Some(signal_levels.media),
+            _ => None,
+        };
+        if let Some(sig) = source_signal.filter(|&s| s > 0.012) {
+            let meter_w = 24.0 * scale;
+            let meter_h = 4.0 * scale;
+            let meter_rect = Rect::from_min_size(
+                Pos2::new(header_right - meter_w, header.center().y - meter_h * 0.5),
+                Vec2::new(meter_w, meter_h),
+            );
+            ui.painter()
+                .rect_filled(meter_rect, 2.0 * scale, Color32::from_gray(236));
+            let fill_w = meter_w * (sig.sqrt() * 1.35).clamp(0.08, 1.0);
+            ui.painter().rect_filled(
+                Rect::from_min_size(meter_rect.min, Vec2::new(fill_w, meter_h)),
+                2.0 * scale,
+                Color32::from_rgb(72, 164, 122),
+            );
+            header_right = meter_rect.left() - 6.0 * scale;
+        }
     }
+
+    paint_node_line(
+        ui,
+        Rect::from_min_max(
+            Pos2::new(rect.left() + 11.0 * scale, rect.top() + 8.0 * scale),
+            Pos2::new(header_right.max(rect.left() + 28.0 * scale), header.bottom()),
+        ),
+        &display_title,
+        FontId::proportional((12.2 * scale).clamp(8.0, 14.5)),
+        if node.bypassed { MUTED } else { INK },
+    );
+
     let compact_summary = match &node.kind {
-        AudioNodeKind::GameMicrophoneOutput {
-            follow_tts: true, ..
-        } => Some(tr(language, "Follow TTS switch").into()),
         AudioNodeKind::AsrTap => Some(
             current_asr_input_mode(graph)
-                .map_or_else(|| "Off".to_owned(), |mode| mode.label().to_owned()),
+                .map_or_else(|| tr(language, "off").to_owned(), |mode| tr_dynamic(language, mode.label()).into_owned()),
         ),
-        AudioNodeKind::Processing {
-            processor: AudioProcessor::NoiseGate { threshold_db },
-        } if scale < CONTROL_MIN_ZOOM => Some(format!("{threshold_db:.0} dBFS")),
         AudioNodeKind::Processing {
             processor: AudioProcessor::NoiseGate { .. },
         } => None,
-        AudioNodeKind::Processing { .. } => Some(node_description(graph, node)),
+        AudioNodeKind::Processing { .. } if scale < CONTROL_MIN_ZOOM => {
+            Some(node_description(graph, node))
+        }
+        AudioNodeKind::Processing { .. } => None,
         _ if scale < CONTROL_MIN_ZOOM
             && (device_role(&node.kind).is_some()
                 || matches!(node.kind, AudioNodeKind::SystemAudio { .. })) =>
@@ -1510,42 +1957,44 @@ fn render_node(
         _ => None,
     };
     if let Some(summary) = compact_summary {
+        let body_top = header.bottom();
         paint_node_line(
             ui,
             Rect::from_min_max(
-                Pos2::new(rect.left() + 12.0 * scale, rect.bottom() - 29.0 * scale),
-                Pos2::new(rect.right() - 12.0 * scale, rect.bottom() - 8.0 * scale),
+                Pos2::new(rect.left() + 12.0 * scale, body_top + (rect.bottom() - body_top) * 0.5 - 8.0 * scale),
+                Pos2::new(rect.right() - 12.0 * scale, rect.bottom() - 6.0 * scale),
             ),
             &summary,
-            FontId::proportional((12.0 * scale).clamp(8.0, 14.0)),
-            MUTED,
+            FontId::proportional((11.5 * scale).clamp(8.0, 13.5)),
+            if matches!(node.kind, AudioNodeKind::AsrTap) && current_asr_input_mode(graph).is_some() {
+                SUCCESS
+            } else {
+                MUTED
+            },
         );
     }
 
+    render_node_control(
+        graph,
+        node,
+        host_audio,
+        signal_levels,
+        rect,
+        ui,
+        state,
+        commands,
+        language,
+    );
     for port in input_ports(graph, node) {
         render_port(
-            graph, node, &port, false, rect, ui, state, host_audio, commands,
+            graph, node, &port, false, rect, ui, state, host_audio, commands, language,
         );
     }
     for port in output_ports(node) {
         render_port(
-            graph, node, &port, true, rect, ui, state, host_audio, commands,
+            graph, node, &port, true, rect, ui, state, host_audio, commands, language,
         );
     }
-    if let AudioNodeKind::Processing {
-        processor: AudioProcessor::NoiseGate { threshold_db },
-    } = node.kind
-    {
-        paint_gate_meter(
-            ui,
-            rect,
-            state.canvas.zoom,
-            gate_input_level(graph, node, signal_levels),
-            threshold_db,
-            language,
-        );
-    }
-    render_node_control(graph, node, host_audio, rect, ui, state, commands, language);
 }
 
 fn gate_input_level(
@@ -1567,87 +2016,230 @@ fn gate_input_level(
         })
 }
 
-fn paint_gate_meter(
-    ui: &egui::Ui,
+#[allow(clippy::too_many_arguments)]
+fn render_gate_bar(
+    ui: &mut egui::Ui,
+    id: egui::Id,
     rect: Rect,
     scale: f32,
     level: Option<f32>,
-    threshold_db: f32,
-    language: crate::i18n::UiLanguage,
-) {
+    threshold_db: &mut f32,
+    enabled: bool,
+) -> bool {
     let left = rect.left() + 13.0 * scale;
     let right = rect.right() - 13.0 * scale;
-    let db = level.map(|level| {
-        if level > 0.0 {
-            20.0 * level.log10()
-        } else {
-            -80.0
-        }
-    });
-    if scale < CONTROL_MIN_ZOOM {
-        let bar = Rect::from_min_max(
-            Pos2::new(left, rect.bottom() - 52.0 * scale),
-            Pos2::new(right, rect.bottom() - 44.0 * scale),
-        );
-        paint_gate_level_bar(ui, bar, db, threshold_db);
-        return;
-    }
-    let label_y = rect.bottom() - 78.0;
-    let bar = Rect::from_min_max(
-        Pos2::new(left, rect.bottom() - 51.0),
-        Pos2::new(right, rect.bottom() - 44.0),
+    let center_y = rect.top() + (NODE_HEADER_HEIGHT + 19.0) * scale;
+    let track_h = (6.0 * scale).clamp(4.0, 8.0);
+    let track = Rect::from_min_max(
+        Pos2::new(left, center_y - track_h * 0.5),
+        Pos2::new(right, center_y + track_h * 0.5),
     );
-    let value = match (level, db) {
-        (None, _) => "—".to_owned(),
-        (Some(0.0), _) => "−∞ dB".to_owned(),
-        (_, Some(db)) => format!("{db:.0} dB"),
-        _ => unreachable!(),
-    };
-    let color = if db.is_some_and(|db| db > threshold_db) {
-        SUCCESS
-    } else {
-        MUTED
-    };
+    let hit = Rect::from_min_max(
+        Pos2::new(left - 4.0 * scale, center_y - 12.0 * scale),
+        Pos2::new(right + 4.0 * scale, center_y + 12.0 * scale),
+    );
+    let mut changed = false;
+    let response = ui
+        .interact(
+            hit,
+            id,
+            if enabled {
+                Sense::click_and_drag()
+            } else {
+                Sense::hover()
+            },
+        )
+        .on_hover_text(
+            "Audio above the threshold opens the path · Drag or scroll to adjust · Double-click to reset (−45 dB)",
+        );
+    if enabled {
+        if response.double_clicked() {
+            *threshold_db = -45.0;
+            changed = true;
+        } else if (response.clicked() || response.dragged())
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let t = ((pos.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0);
+            let next = (-80.0 + t * 80.0).round();
+            if (next - *threshold_db).abs() >= 0.5 {
+                *threshold_db = next;
+                changed = true;
+            }
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        } else if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            let wheel = ui.input(|i| {
+                i.raw
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::MouseWheel { delta, .. } if delta.y != 0.0 => {
+                            Some(delta.y.signum())
+                        }
+                        _ => None,
+                    })
+                    .sum::<f32>()
+            });
+            if wheel != 0.0 {
+                *threshold_db = (*threshold_db + wheel).clamp(-80.0, 0.0);
+                changed = true;
+            }
+        }
+    }
+
+    let db = level.map(|lvl| if lvl > 0.0 { 20.0 * lvl.log10() } else { -80.0 });
+    ui.painter()
+        .rect_filled(track, track_h * 0.5, Color32::from_gray(236));
+    if let Some(db) = db {
+        let fill_x = track.left() + track.width() * ((db + 80.0) / 80.0).clamp(0.0, 1.0);
+        if fill_x > track.left() + 0.5 {
+            ui.painter().rect_filled(
+                Rect::from_min_max(track.min, Pos2::new(fill_x, track.bottom())),
+                track_h * 0.5,
+                if db > *threshold_db {
+                    Color32::from_rgb(72, 164, 122)
+                } else {
+                    Color32::from_rgb(132, 164, 208)
+                },
+            );
+        }
+    }
+    let handle_x = track.left() + track.width() * ((*threshold_db + 80.0) / 80.0).clamp(0.0, 1.0);
+    let handle = Rect::from_center_size(
+        Pos2::new(handle_x, center_y),
+        Vec2::new((5.5 * scale).clamp(4.0, 7.0), (15.0 * scale).clamp(10.0, 18.0)),
+    );
+    let active = response.hovered() || response.dragged();
+    ui.painter()
+        .rect_filled(handle, 3.0 * scale, Color32::WHITE);
+    ui.painter().rect_stroke(
+        handle,
+        3.0 * scale,
+        Stroke::new(
+            1.4 * scale,
+            if active { LINK_SELECTED } else { INK },
+        ),
+        egui::epaint::StrokeKind::Outside,
+    );
+    changed
+}
+
+#[allow(clippy::too_many_arguments)]
+fn studio_slider(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    row_rect: Rect,
+    scale: f32,
+    label: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    default_value: f32,
+    step: f32,
+    formatted: &str,
+    enabled: bool,
+) -> bool {
+    let min = *range.start();
+    let max = *range.end();
+    let span = (max - min).max(0.0001);
+    let track_y = row_rect.bottom() - 5.5 * scale;
+    let track_h = (4.8 * scale).clamp(3.2, 6.0);
+    let track = Rect::from_min_max(
+        Pos2::new(row_rect.left(), track_y - track_h * 0.5),
+        Pos2::new(row_rect.right(), track_y + track_h * 0.5),
+    );
+    let hit = Rect::from_min_max(
+        Pos2::new(row_rect.left() - 3.0 * scale, track_y - 8.0 * scale),
+        Pos2::new(row_rect.right() + 3.0 * scale, track_y + 8.0 * scale),
+    );
+    let response = ui.interact(
+        hit,
+        id,
+        if enabled {
+            Sense::click_and_drag()
+        } else {
+            Sense::hover()
+        },
+    );
+    let mut changed = false;
+    if enabled {
+        if response.double_clicked() {
+            *value = default_value;
+            changed = true;
+        } else if (response.clicked() || response.dragged())
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let t = ((pos.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0);
+            let raw = min + t * span;
+            let snapped = ((raw / step).round() * step).clamp(min, max);
+            if (snapped - *value).abs() >= step * 0.4 {
+                *value = snapped;
+                changed = true;
+            }
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        } else if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            let wheel = ui.input(|i| {
+                i.raw
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::MouseWheel { delta, .. } if delta.y != 0.0 => {
+                            Some(delta.y.signum())
+                        }
+                        _ => None,
+                    })
+                    .sum::<f32>()
+            });
+            if wheel != 0.0 {
+                *value = (*value + wheel * step).clamp(min, max);
+                changed = true;
+            }
+        }
+    }
+    let font = FontId::proportional((10.5 * scale).clamp(8.0, 12.0));
+    let label_y = row_rect.top() + 5.5 * scale;
     ui.painter().text(
-        Pos2::new(left, label_y),
+        Pos2::new(row_rect.left(), label_y),
         Align2::LEFT_CENTER,
-        tr(language, "Input level"),
-        FontId::proportional((12.0 * scale).max(9.0)),
+        label,
+        font.clone(),
         MUTED,
     );
     ui.painter().text(
-        Pos2::new(right, label_y),
+        Pos2::new(row_rect.right(), label_y),
         Align2::RIGHT_CENTER,
-        value,
-        FontId::proportional((12.0 * scale).max(9.0)),
-        color,
+        formatted,
+        font,
+        if enabled { INK } else { MUTED },
     );
-    paint_gate_level_bar(ui, bar, db, threshold_db);
-}
-
-fn paint_gate_level_bar(ui: &egui::Ui, bar: Rect, db: Option<f32>, threshold_db: f32) {
     ui.painter()
-        .rect_filled(bar, 3.0, Color32::from_rgb(229, 234, 240));
-    if let Some(db) = db {
-        let x = bar.left() + bar.width() * ((db + 80.0) / 80.0).clamp(0.0, 1.0);
+        .rect_filled(track, track_h * 0.5, Color32::from_gray(236));
+    let frac = ((*value - min) / span).clamp(0.0, 1.0);
+    let thumb_x = track.left() + track.width() * frac;
+    if thumb_x > track.left() + 0.5 {
         ui.painter().rect_filled(
-            Rect::from_min_max(bar.min, Pos2::new(x, bar.bottom())),
-            3.0,
-            if db > threshold_db {
-                Color32::from_rgb(74, 159, 120)
-            } else {
-                Color32::from_rgb(113, 150, 203)
-            },
+            Rect::from_min_max(track.min, Pos2::new(thumb_x, track.bottom())),
+            track_h * 0.5,
+            LINK_SELECTED.gamma_multiply(if enabled { 0.72 } else { 0.35 }),
         );
     }
-    let x = bar.left() + bar.width() * ((threshold_db + 80.0) / 80.0).clamp(0.0, 1.0);
-    ui.painter().line_segment(
-        [
-            Pos2::new(x, bar.top() - 3.0),
-            Pos2::new(x, bar.bottom() + 3.0),
-        ],
-        Stroke::new(2.0, Color32::from_rgb(160, 98, 53)),
+    let active = response.hovered() || response.dragged();
+    let thumb_r = (if active { 5.4 } else { 4.6 } * scale).clamp(3.2, 6.5);
+    ui.painter()
+        .circle_filled(Pos2::new(thumb_x, track_y), thumb_r, Color32::WHITE);
+    ui.painter().circle_stroke(
+        Pos2::new(thumb_x, track_y),
+        thumb_r,
+        Stroke::new(
+            1.3 * scale,
+            if active {
+                LINK_SELECTED
+            } else {
+                Color32::from_gray(120)
+            },
+        ),
     );
+    changed
 }
 
 fn paint_node_line(ui: &egui::Ui, rect: Rect, text: &str, font: FontId, color: Color32) {
@@ -1737,29 +2329,27 @@ fn application_display_name<'a>(
         .map_or(&selection.display_name, |candidate| &candidate.display_name)
 }
 
-fn node_control_row(rect: Rect, scale: f32, row_from_bottom: usize) -> Rect {
-    let bottom = rect.bottom() - 8.0 - row_from_bottom as f32 * 34.0;
+fn node_body_row(rect: Rect, scale: f32, top_offset: f32, height: f32) -> Rect {
+    let top = rect.top() + (NODE_HEADER_HEIGHT + top_offset) * scale;
     Rect::from_min_max(
-        Pos2::new(rect.left() + 10.0 * scale, bottom - 28.0),
-        Pos2::new(rect.right() - 10.0 * scale, bottom),
+        Pos2::new(rect.left() + 11.0 * scale, top),
+        Pos2::new(rect.right() - 11.0 * scale, top + height * scale),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_node_control(
     graph: &AudioGraph,
     node: &AudioNode,
     host_audio: &HostAudioSnapshot,
+    signal_levels: &AudioStudioSignalLevels,
     rect: Rect,
     ui: &mut egui::Ui,
     state: &AudioStudioCanvasState,
     commands: &mut Vec<CanvasCommand>,
     language: crate::i18n::UiLanguage,
 ) {
-    if state.canvas.zoom < CONTROL_MIN_ZOOM {
-        return;
-    }
     let scale = state.canvas.zoom;
-    let devices = &host_audio.devices;
     let is_asr_node = graph.reaches_asr_sink(&node.id);
     let locked_by = if is_asr_node {
         host_audio.translation_workflow_locked_by.as_deref()
@@ -1770,37 +2360,135 @@ fn render_node_control(
         processor: AudioProcessor::NoiseGate { threshold_db },
     } = node.kind
     {
-        let control_rect = node_control_row(rect, scale, 0);
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(("audio_node_control", &node.id.0))
-                .max_rect(control_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        child.spacing_mut().slider_width = (control_rect.width() - 100.0).max(44.0);
-        child.label(RichText::new(tr(language, "Trigger")).small().color(MUTED));
         let mut threshold = threshold_db;
-        let response = child
-            .add_enabled(
-                locked_by.is_none(),
-                egui::Slider::new(&mut threshold, -80.0..=0.0)
-                    .suffix(" dB")
-                    .fixed_decimals(0),
-            )
-            .on_hover_text(
-                "Audio above the trigger opens the path. Short pauses stay open for 350 ms.",
-            );
-        if response.changed() {
+        if render_gate_bar(
+            ui,
+            ui.make_persistent_id(("audio_gate_bar", &node.id.0)),
+            rect,
+            scale,
+            gate_input_level(graph, node, signal_levels),
+            &mut threshold,
+            locked_by.is_none() && !node.bypassed,
+        ) {
             commands.push(CanvasCommand::SetNoiseGateThreshold {
                 node_id: node.id.clone(),
                 threshold_db: threshold,
             });
         }
+        return;
+    }
+    if scale < CONTROL_MIN_ZOOM {
+        return;
+    }
+    let devices = &host_audio.devices;
+    if let AudioNodeKind::Processing {
+        processor:
+            AudioProcessor::Compressor {
+                threshold_db,
+                ratio,
+            },
+    } = node.kind
+    {
+        let mut thresh = threshold_db;
+        let mut rat = ratio;
+        let mut changed = false;
+        let fmt_thresh = format!("{thresh:.0} dB");
+        changed |= studio_slider(
+            ui,
+            ui.make_persistent_id(("audio_comp_thresh", &node.id.0)),
+            node_body_row(rect, scale, 8.0, 26.0),
+            scale,
+            tr(language, "Trigger"),
+            &mut thresh,
+            -60.0..=0.0,
+            -18.0,
+            1.0,
+            &fmt_thresh,
+            locked_by.is_none() && !node.bypassed,
+        );
+        let fmt_rat = format!("{rat:.1}:1");
+        changed |= studio_slider(
+            ui,
+            ui.make_persistent_id(("audio_comp_ratio", &node.id.0)),
+            node_body_row(rect, scale, 38.0, 26.0),
+            scale,
+            tr(language, "Ratio"),
+            &mut rat,
+            1.0..=20.0,
+            3.0,
+            0.5,
+            &fmt_rat,
+            locked_by.is_none() && !node.bypassed,
+        );
+        if changed {
+            let mut next = node.clone();
+            next.kind = AudioNodeKind::Processing {
+                processor: AudioProcessor::Compressor {
+                    threshold_db: thresh,
+                    ratio: rat,
+                },
+            };
+            commands.push(CanvasCommand::UpdateNode(next));
+        }
+    } else if let AudioNodeKind::Processing {
+        processor: AudioProcessor::Limiter { ceiling_db },
+    } = node.kind
+    {
+        let mut ceiling = ceiling_db;
+        let fmt = format!("{ceiling:.1} dB");
+        if studio_slider(
+            ui,
+            ui.make_persistent_id(("audio_limiter", &node.id.0)),
+            node_body_row(rect, scale, 8.0, 26.0),
+            scale,
+            tr(language, "Ceiling"),
+            &mut ceiling,
+            -24.0..=0.0,
+            -1.0,
+            0.5,
+            &fmt,
+            locked_by.is_none() && !node.bypassed,
+        ) {
+            let mut next = node.clone();
+            next.kind = AudioNodeKind::Processing {
+                processor: AudioProcessor::Limiter {
+                    ceiling_db: ceiling,
+                },
+            };
+            commands.push(CanvasCommand::UpdateNode(next));
+        }
+    } else if let AudioNodeKind::Processing {
+        processor: AudioProcessor::Ducker { attenuation_db },
+    } = node.kind
+    {
+        let mut duck = attenuation_db;
+        let fmt = format!("{duck:.0} dB");
+        if studio_slider(
+            ui,
+            ui.make_persistent_id(("audio_ducker", &node.id.0)),
+            node_body_row(rect, scale, 7.0, 26.0),
+            scale,
+            tr(language, "Duck"),
+            &mut duck,
+            -40.0..=0.0,
+            -14.0,
+            1.0,
+            &fmt,
+            locked_by.is_none() && !node.bypassed,
+        ) {
+            let mut next = node.clone();
+            next.kind = AudioNodeKind::Processing {
+                processor: AudioProcessor::Ducker {
+                    attenuation_db: duck,
+                },
+            };
+            commands.push(CanvasCommand::UpdateNode(next));
+        }
     } else if matches!(node.kind, AudioNodeKind::SystemAudio { .. }) {
         let mut child =
             ui.new_child(egui::UiBuilder::new().id_salt(("audio_node_control", &node.id.0)));
-        child.add_enabled_ui(locked_by.is_none(), |ui| {
-            render_system_audio_control(node, host_audio, rect, ui, scale, commands);
+        child.add_enabled_ui(locked_by.is_none() && !node.bypassed, |ui| {
+            render_system_audio_control(node, host_audio, rect, ui, scale, commands, language);
         });
     } else if let Some(role) = device_role(&node.kind) {
         let candidates = devices
@@ -1813,14 +2501,14 @@ fn render_node_control(
             .cloned()
             .filter(|id| candidates.iter().any(|device| &device.id == id));
         let selected_text = device_selection_text(&node.kind, host_audio, language);
-        let control_rect = node_control_row(rect, scale, 0);
+        let control_rect = node_body_row(rect, scale, 9.0, 28.0);
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(("audio_node_control", &node.id.0))
                 .max_rect(control_rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
-        child.add_enabled_ui(locked_by.is_none(), |child| {
+        child.add_enabled_ui(locked_by.is_none() && !node.bypassed, |child| {
             crate::ui::components::combobox_ui_with_width(
                 child,
                 ("audio_device", &node.id.0),
@@ -1873,7 +2561,7 @@ fn render_node_control(
             render_voicemeeter_bus_control(node, target, rect, ui, scale, commands);
         }
     } else if matches!(node.kind, AudioNodeKind::Media { .. }) {
-        let button_rect = node_control_row(rect, scale, 0);
+        let button_rect = node_body_row(rect, scale, 9.0, 28.0);
         let response = ui.put(
             button_rect,
             egui::Button::new(tr(language, "Choose media…")),
@@ -1886,23 +2574,28 @@ fn render_node_control(
         let mut text = ui
             .ctx()
             .data_mut(|data| data.get_temp::<String>(text_id).unwrap_or_default());
-        let row_rect = node_control_row(rect, scale, 0);
+        let row_rect = node_body_row(rect, scale, 9.0, 28.0);
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(("audio_node_control", &node.id.0))
                 .max_rect(row_rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
-        crate::ui::components::text_edit_ui(
+        let edit = crate::ui::components::text_edit_ui(
             &mut child,
             ("audio_speak_into_route", &node.id.0),
             egui::TextEdit::singleline(&mut text)
-                .hint_text("Speak into route…")
-                .desired_width((row_rect.width() - 54.0).max(40.0)),
+                .hint_text(tr(language, "Speak into route…"))
+                .desired_width((row_rect.width() - 34.0 * scale).max(40.0)),
         );
+        let enter_send = edit.lost_focus()
+            && child.input(|input| input.key_pressed(egui::Key::Enter))
+            && !text.trim().is_empty();
         let send = child
-            .add_enabled(!text.trim().is_empty(), egui::Button::new("Send"))
-            .clicked();
+            .add_enabled(!text.trim().is_empty(), egui::Button::new("↵"))
+            .on_hover_text(tr(language, "Send"))
+            .clicked()
+            || enter_send;
         if send {
             commands.push(CanvasCommand::EnqueueTts {
                 node_id: node.id.clone(),
@@ -1921,57 +2614,82 @@ fn render_system_audio_control(
     ui: &mut egui::Ui,
     scale: f32,
     commands: &mut Vec<CanvasCommand>,
+    language: crate::i18n::UiLanguage,
 ) {
     let AudioNodeKind::SystemAudio { capture } = &node.kind else {
         return;
     };
-    let mode_rect = node_control_row(rect, scale, 1);
-    let source_rect = node_control_row(rect, scale, 0);
-    let mut mode_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(mode_rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
+    let mode_rect = node_body_row(rect, scale, 7.0, 22.0);
+    let source_rect = node_body_row(rect, scale, 35.0, 28.0);
     let endpoint_mode = matches!(capture, SystemAudioCapture::Endpoint { .. });
-    let selected_mode_text = if endpoint_mode {
-        "Entire output device"
-    } else {
-        "One application"
-    };
-    crate::ui::components::combobox_ui_with_width(
-        &mut mode_ui,
-        ("system_audio_mode", &node.id.0),
-        selected_mode_text,
-        Some(mode_rect.width()),
-        |ui| {
-            if components::selectable_label(ui, endpoint_mode, "Entire output device")
-                .on_hover_text("Captures every application playing on the selected output device")
-                .clicked()
-                && !endpoint_mode
-            {
-                commands.push(CanvasCommand::SetSystemAudioCapture {
-                    node_id: node.id.clone(),
-                    capture: SystemAudioCapture::Endpoint {
+    let track_r = (6.0 * scale).clamp(3.0, 7.0);
+    ui.painter()
+        .rect_filled(mode_rect, track_r, Color32::from_gray(241));
+    let half_w = mode_rect.width() * 0.5;
+    for (idx, is_endpoint, label, tip) in [
+        (
+            0usize,
+            true,
+            tr(language, "Device"),
+            "Captures every application playing on the selected output device",
+        ),
+        (
+            1usize,
+            false,
+            tr(language, "App"),
+            "Captures only the selected application and its child processes",
+        ),
+    ] {
+        let seg_rect = Rect::from_min_size(
+            Pos2::new(mode_rect.left() + idx as f32 * half_w, mode_rect.top()),
+            Vec2::new(half_w, mode_rect.height()),
+        )
+        .shrink(1.5 * scale);
+        let active = endpoint_mode == is_endpoint;
+        let resp = ui
+            .interact(
+                seg_rect,
+                ui.make_persistent_id(("sys_mode_seg", &node.id.0, idx)),
+                Sense::click(),
+            )
+            .on_hover_text(tip);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if active {
+            ui.painter()
+                .rect_filled(seg_rect, (5.0 * scale).clamp(2.5, 6.0), Color32::WHITE);
+            ui.painter().rect_stroke(
+                seg_rect,
+                (5.0 * scale).clamp(2.5, 6.0),
+                Stroke::new(0.8, Color32::from_gray(218)),
+                egui::epaint::StrokeKind::Inside,
+            );
+        }
+        ui.painter().text(
+            seg_rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional((10.5 * scale).clamp(8.0, 12.0)),
+            if active { INK } else { MUTED },
+        );
+        if resp.clicked() && !active {
+            commands.push(CanvasCommand::SetSystemAudioCapture {
+                node_id: node.id.clone(),
+                capture: if is_endpoint {
+                    SystemAudioCapture::Endpoint {
                         device_id: None,
-                        capture_policy: SystemCapturePolicy::AllEndpointAudio,
-                    },
-                });
-            }
-            if components::selectable_label(ui, !endpoint_mode, "One application")
-                .on_hover_text("Captures only the selected application and its child processes")
-                .clicked()
-                && endpoint_mode
-            {
-                commands.push(CanvasCommand::SetSystemAudioCapture {
-                    node_id: node.id.clone(),
-                    capture: SystemAudioCapture::Application {
+                        capture_policy: SystemCapturePolicy::SuppressDuringOwnTts,
+                    }
+                } else {
+                    SystemAudioCapture::Application {
                         application: None,
                         resolved_process_id: None,
-                    },
-                });
-            }
-        },
-    );
+                    }
+                },
+            });
+        }
+    }
 
     let mut source_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -2101,20 +2819,16 @@ fn render_voicemeeter_bus_control(
     commands: &mut Vec<CanvasCommand>,
 ) {
     let selected_bus = selected_voicemeeter_bus(node);
-    let target_rect = Rect::from_min_max(
-        Pos2::new(rect.left() + 11.0 * scale, rect.top() + 116.0 * scale),
-        Pos2::new(rect.right() - 11.0 * scale, rect.top() + 146.0 * scale),
-    );
+    let target_rect = node_body_row(rect, scale, 42.0, 24.0);
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(target_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     child.label(
-        RichText::new("App mic")
-            .font(FontId::monospace((8.5 * scale).clamp(7.0, 10.0)))
-            .color(MUTED)
-            .strong(),
+        RichText::new("Bus")
+            .font(FontId::proportional((9.5 * scale).clamp(7.5, 11.0)))
+            .color(MUTED),
     );
     for bus in [VoiceMeeterBus::B1, VoiceMeeterBus::B2, VoiceMeeterBus::B3] {
         if !target.snapshot.supports_bus(bus) {
@@ -2134,16 +2848,17 @@ fn render_voicemeeter_bus_control(
             });
         }
     }
-    ui.painter().text(
-        Pos2::new(rect.left() + 13.0 * scale, rect.top() + 157.0 * scale),
-        Align2::LEFT_TOP,
-        format!(
-            "Choose in the target app: {}",
-            paired_recording_device(selected_bus)
+    let hint_y = rect.top() + (NODE_HEADER_HEIGHT + 70.0) * scale;
+    paint_node_line(
+        ui,
+        Rect::from_min_max(
+            Pos2::new(rect.left() + 11.0 * scale, hint_y),
+            Pos2::new(rect.right() - 11.0 * scale, rect.bottom() - 4.0 * scale),
         ),
-        FontId::proportional((9.5 * scale).clamp(7.0, 11.0)),
+        paired_recording_device(selected_bus),
+        FontId::proportional((9.8 * scale).clamp(7.5, 11.5)),
         if target.snapshot.running {
-            INK
+            MUTED
         } else {
             WARNING
         },
@@ -2162,8 +2877,8 @@ fn render_voicemeeter_bus_control(
         .unwrap_or(target.device.name.as_str());
     ui.interact(
         Rect::from_min_max(
-            Pos2::new(rect.left() + 10.0 * scale, rect.top() + 151.0 * scale),
-            Pos2::new(rect.right() - 10.0 * scale, rect.top() + 180.0 * scale),
+            Pos2::new(rect.left() + 10.0 * scale, hint_y - 2.0 * scale),
+            Pos2::new(rect.right() - 10.0 * scale, rect.bottom() - 4.0 * scale),
         ),
         ui.make_persistent_id(("voicemeeter_pairing", &node.id.0)),
         Sense::hover(),
@@ -2171,6 +2886,29 @@ fn render_voicemeeter_bus_control(
     .on_hover_text(format!("XRTranslate output: {input_name}"));
 }
 
+fn mixer_channel_label<'a>(graph: &'a AudioGraph, mut current_id: &'a NodeId) -> &'a str {
+    for _ in 0..4 {
+        let Some(node) = graph.node(current_id) else {
+            break;
+        };
+        if matches!(node.kind, AudioNodeKind::Processing { .. }) {
+            if let Some(upstream) = graph
+                .links
+                .iter()
+                .find(|l| l.to.node_id == *current_id && l.to.port_id.0 != PortId::SIDECHAIN)
+            {
+                current_id = &upstream.from.node_id;
+                continue;
+            }
+        }
+        return node.label.as_str();
+    }
+    graph
+        .node(current_id)
+        .map_or("Input", |node| node.label.as_str())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_port(
     graph: &AudioGraph,
     node: &AudioNode,
@@ -2181,19 +2919,23 @@ fn render_port(
     state: &mut AudioStudioCanvasState,
     host_audio: &HostAudioSnapshot,
     commands: &mut Vec<CanvasCommand>,
+    language: crate::i18n::UiLanguage,
 ) {
-    let center = port_position(graph, node, node_rect, port, output, state.canvas.zoom);
-    let radius = (PORT_RADIUS * state.canvas.zoom).clamp(4.0, 8.0);
+    let scale = state.canvas.zoom;
+    let center = port_position(graph, node, node_rect, port, output, scale);
+    let base_r = if is_gain_node(node) {
+        3.4
+    } else {
+        PORT_RADIUS
+    };
+    let radius = (base_r * scale).clamp(3.0, 6.5);
     let endpoint = GraphEndpoint {
         node_id: node.id.clone(),
         port_id: port.clone(),
     };
     let response = ui
         .interact(
-            Rect::from_center_size(
-                center,
-                Vec2::splat(if !output { 20.0 } else { radius * 4.0 }),
-            ),
+            Rect::from_center_size(center, Vec2::splat((18.0 * scale).clamp(14.0, 22.0))),
             ui.make_persistent_id(("audio_port", &node.id.0, &port.0, output)),
             Sense::click_and_drag(),
         )
@@ -2219,64 +2961,82 @@ fn render_port(
     let connected_link = (!output)
         .then(|| graph.links.iter().find(|link| link.to == endpoint))
         .flatten();
+    let has_any_connection = if output {
+        graph.links.iter().any(|link| link.from == endpoint)
+    } else {
+        connected_link.is_some()
+    };
+    let compatible_target = if let Some(from) = &state.wire_from {
+        !output && from.node_id != node.id && node.kind.accepts_input(port)
+    } else if let Some(to) = &state.wire_from_input {
+        output && to.node_id != node.id && node.kind.provides_output(port)
+    } else {
+        false
+    };
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     let color = if connected_link.is_some_and(|link| !link.enabled) {
         LINK_INACTIVE
     } else {
         port_color(port, output)
     };
-    ui.painter().circle_filled(center, radius, color);
-    ui.painter()
-        .circle_stroke(center, radius + 1.0, Stroke::new(1.0, Color32::WHITE));
+    if compatible_target || response.hovered() {
+        ui.painter().circle_stroke(
+            center,
+            radius + 3.2 * scale,
+            Stroke::new(
+                1.4,
+                if compatible_target {
+                    LINK_SELECTED.gamma_multiply(if response.hovered() { 0.9 } else { 0.55 })
+                } else {
+                    color.gamma_multiply(0.75)
+                },
+            ),
+        );
+    }
+    let draw_r = if response.hovered() {
+        radius + 0.8
+    } else {
+        radius
+    };
+    if has_any_connection && !connected_link.is_some_and(|link| !link.enabled) {
+        ui.painter()
+            .circle_filled(center, draw_r + 1.2, Color32::WHITE);
+        ui.painter().circle_filled(center, draw_r, color);
+    } else {
+        ui.painter().circle_filled(center, draw_r, Color32::WHITE);
+        ui.painter()
+            .circle_stroke(center, draw_r, Stroke::new(1.5, color));
+    }
     if is_gain_node(node) {
         return;
     }
-    let shows_input_toggle =
-        !output && connected_link.is_some() && state.canvas.zoom >= CONTROL_MIN_ZOOM;
-    let label_position = if output {
-        Pos2::new(center.x - 11.0 * state.canvas.zoom, center.y)
-    } else if shows_input_toggle {
-        Pos2::new(center.x + 54.0, center.y)
-    } else {
-        Pos2::new(center.x + 11.0 * state.canvas.zoom, center.y)
-    };
-    let label = if matches!(node.kind, AudioNodeKind::Mixer) && !output {
-        connected_link
-            .and_then(|link| graph.node(&link.from.node_id))
-            .map(|source| source.label.as_str())
-            .unwrap_or("+ Input")
-    } else {
-        port_label(port, output)
-    };
-    let font = FontId::proportional((10.0 * state.canvas.zoom).clamp(7.0, 12.0));
-    if output {
-        ui.painter()
-            .text(label_position, Align2::RIGHT_CENTER, label, font, color);
-    } else {
-        paint_node_line(
-            ui,
-            Rect::from_min_max(
-                Pos2::new(label_position.x, label_position.y - font.size * 0.5),
-                Pos2::new(
-                    node_rect.right() - 38.0 * state.canvas.zoom,
-                    label_position.y + font.size,
-                ),
-            ),
-            label,
+
+    // Minimalist port labeling:
+    // - Standard In/Out ports need no redundant text (left = In, right = Out).
+    // - Sidechain input shows a subtle Sidechain caption.
+    // - Mixer inputs render compact clickable channel pills instead of bulky switches.
+    if !output && port.0 == PortId::SIDECHAIN {
+        let font = FontId::proportional((9.5 * scale).clamp(7.5, 11.0));
+        ui.painter().text(
+            Pos2::new(center.x + 9.0 * scale, center.y),
+            Align2::LEFT_CENTER,
+            "Sidechain",
             font,
-            color,
+            SIDECHAIN_PORT,
         );
+        return;
     }
 
-    if shows_input_toggle && let Some(link) = connected_link {
-        let toggle_rect = Rect::from_min_size(
-            Pos2::new(center.x + 11.0, center.y - 10.0),
-            Vec2::new(36.0, 20.0),
-        );
-        let mut enabled = link.enabled;
-        let mut toggle_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(toggle_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    if !output
+        && matches!(node.kind, AudioNodeKind::Mixer)
+        && let Some(link) = connected_link
+        && scale >= CONTROL_MIN_ZOOM
+    {
+        let pill_rect = Rect::from_min_max(
+            Pos2::new(node_rect.left() + 10.0 * scale, center.y - 10.0 * scale),
+            Pos2::new(node_rect.right() - 10.0 * scale, center.y + 10.0 * scale),
         );
         let is_asr_link = graph.is_asr_pipeline_link(link);
         let locked_by = if is_asr_link {
@@ -2284,27 +3044,93 @@ fn render_port(
         } else {
             None
         };
-        let toggle = toggle_ui
-            .add_enabled_ui(locked_by.is_none(), |ui| {
-                ui.push_id(("audio_link_toggle", &link.id.0), |ui| {
-                    crate::ui::components::pill_toggle(ui, &mut enabled)
-                })
-                .inner
-            })
-            .inner;
-        let toggle = if let Some(owner) = locked_by {
-            toggle.on_hover_text(format!(
+        let channel_resp = ui.interact(
+            pill_rect,
+            ui.make_persistent_id(("mixer_channel_pill", &link.id.0)),
+            if locked_by.is_none() {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        if channel_resp.hovered() && locked_by.is_none() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let pill_r = (5.5 * scale).clamp(3.0, 7.0);
+        let (fill, stroke, text_col) = if link.enabled {
+            (
+                if channel_resp.hovered() {
+                    Color32::from_rgb(232, 241, 253)
+                } else {
+                    Color32::from_rgb(241, 246, 253)
+                },
+                Color32::from_rgb(194, 214, 242),
+                INK,
+            )
+        } else {
+            (
+                if channel_resp.hovered() {
+                    Color32::from_gray(241)
+                } else {
+                    Color32::from_gray(247)
+                },
+                Color32::from_gray(228),
+                MUTED,
+            )
+        };
+        ui.painter().rect_filled(pill_rect, pill_r, fill);
+        ui.painter().rect_stroke(
+            pill_rect,
+            pill_r,
+            Stroke::new(1.0, stroke),
+            egui::epaint::StrokeKind::Inside,
+        );
+        if link.enabled {
+            let accent_bar = Rect::from_min_max(
+                Pos2::new(pill_rect.left() + 3.5 * scale, pill_rect.top() + 4.5 * scale),
+                Pos2::new(pill_rect.left() + 5.8 * scale, pill_rect.bottom() - 4.5 * scale),
+            );
+            ui.painter()
+                .rect_filled(accent_bar, 1.2 * scale, LINK_SELECTED);
+        }
+        let raw_source = mixer_channel_label(graph, &link.from.node_id);
+        let label = tr_dynamic(language, raw_source);
+        let right_reserve = if link.enabled { 8.0 } else { 28.0 } * scale;
+        paint_node_line(
+            ui,
+            Rect::from_min_max(
+                Pos2::new(
+                    pill_rect.left() + if link.enabled { 10.5 } else { 8.0 } * scale,
+                    pill_rect.top() + 3.5 * scale,
+                ),
+                Pos2::new(pill_rect.right() - right_reserve, pill_rect.bottom()),
+            ),
+            &label,
+            FontId::proportional((10.8 * scale).clamp(8.0, 12.5)),
+            text_col,
+        );
+        if !link.enabled {
+            ui.painter().text(
+                Pos2::new(pill_rect.right() - 6.0 * scale, pill_rect.center().y),
+                Align2::RIGHT_CENTER,
+                tr(language, "off"),
+                FontId::proportional((9.2 * scale).clamp(7.5, 10.5)),
+                MUTED,
+            );
+        }
+        let channel_resp = if let Some(owner) = locked_by {
+            channel_resp.on_hover_text(format!(
                 "{owner} currently owns this translation session; Audio Studio cannot modify this input route"
             ))
         } else if link.enabled {
-            toggle.on_hover_text("This input is on · click to exclude this path")
+            channel_resp.on_hover_text("Active channel · Click to mute")
         } else {
-            toggle.on_hover_text("This input is off · click to include this path")
+            channel_resp.on_hover_text("Muted channel · Click to enable")
         };
-        if toggle.changed() {
+        if channel_resp.clicked() && locked_by.is_none() {
             commands.push(CanvasCommand::SetLinkEnabled {
                 link_id: link.id.clone(),
-                enabled,
+                enabled: !link.enabled,
             });
         }
     }
@@ -2370,7 +3196,7 @@ fn finish_wire_drag(
                             .is_some_and(|node| node.kind.accepts_input(&endpoint.port_id)))
                     .then(|| (endpoint.clone(), *position))
                 }),
-                16.0,
+                24.0,
             )
         });
         if let Some(commit) = state.finish_wire(input_target) {
@@ -2392,7 +3218,7 @@ fn finish_wire_drag(
                         .is_some_and(|node| node.kind.provides_output(&endpoint.port_id)))
                 .then(|| (endpoint.clone(), *position))
             }),
-            16.0,
+            24.0,
         )
     });
     if let Some(from) = output_target
@@ -2527,83 +3353,678 @@ fn render_scoped(
     actions
 }
 
+fn downstream_processor_nodes<'a>(
+    graph: &'a AudioGraph,
+    source_id: &NodeId,
+) -> (Option<&'a AudioNode>, Option<&'a AudioNode>) {
+    let mut gate = None;
+    let mut gain = None;
+    let mut frontier = vec![source_id.clone()];
+    let mut visited = HashSet::new();
+    while let Some(current) = frontier.pop() {
+        if !visited.insert(current.clone()) {
+            continue;
+        }
+        for link in graph.links.iter().filter(|l| l.from.node_id == current) {
+            let Some(target) = graph.node(&link.to.node_id) else {
+                continue;
+            };
+            match &target.kind {
+                AudioNodeKind::Processing {
+                    processor: AudioProcessor::NoiseGate { .. },
+                } => {
+                    if gate.is_none() {
+                        gate = Some(target);
+                    }
+                    frontier.push(target.id.clone());
+                }
+                AudioNodeKind::Processing {
+                    processor: AudioProcessor::Gain { .. },
+                } => {
+                    if gain.is_none() {
+                        gain = Some(target);
+                    }
+                    frontier.push(target.id.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    (gate, gain)
+}
+
+fn upstream_gain_node<'a>(graph: &'a AudioGraph, sink_id: &NodeId) -> Option<&'a AudioNode> {
+    graph
+        .links
+        .iter()
+        .filter(|l| l.to.node_id == *sink_id)
+        .find_map(|l| graph.node(&l.from.node_id))
+        .filter(|node| is_gain_node(node))
+}
+
 fn render_quick_controls(
     snapshot: &AudioStudioUiSnapshot,
     ui: &mut egui::Ui,
     actions: &mut Vec<AudioStudioUiAction>,
     language: crate::i18n::UiLanguage,
 ) {
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        for node in &snapshot.selected_graph.nodes {
-            let role = match node.kind {
-                AudioNodeKind::Microphone { .. } => AudioDeviceRole::MicrophoneCapture,
-                AudioNodeKind::GameMicrophoneOutput { .. } => AudioDeviceRole::GameMicrophoneSink,
-                _ => continue,
-            };
-            ui.push_id(&node.id, |ui| {
-                ui.add_space(12.0);
-                ui.strong(tr_dynamic(language, &node.label));
-                let locked = snapshot.host_audio.translation_workflow_locked_by.is_some() && snapshot.selected_graph.reaches_asr_sink(&node.id);
-                ui.add_enabled_ui(!locked, |ui| {
-                    crate::ui::components::combobox_ui_with_width(ui, "device", device_selection_text(&node.kind, &snapshot.host_audio, language), Some(420.0), |ui| {
-                        if components::selectable_label(ui, node.kind.selected_device().is_none(), tr(language, "Automatic")).clicked() {
-                            actions.push(AudioStudioUiAction::SetNodeDevice { node_id: node.id.clone(), device_id: None });
-                        }
-                        for device in snapshot.host_audio.devices.iter().filter(|device| device.role == role && !device.id.0.is_empty()) {
-                            if components::selectable_label(ui, node.kind.selected_device() == Some(&device.id), &device.name).clicked() {
-                                actions.push(AudioStudioUiAction::SetNodeDevice { node_id: node.id.clone(), device_id: Some(device.id.clone()) });
-                                if role == AudioDeviceRole::GameMicrophoneSink && device.voicemeeter_strip_index.is_none() {
-                                    actions.push(AudioStudioUiAction::SetNodeVoiceMeeterBus { node_id: node.id.clone(), bus: None });
-                                }
-                            }
-                        }
-                    });
-                });
-                if let AudioNodeKind::GameMicrophoneOutput { follow_tts, .. } = node.kind {
-                    let mut next = node.clone();
-                    let mut mode = follow_tts;
-                    if ui.checkbox(&mut mode, tr(language, "Follow TTS switch")).changed() {
-                        if let AudioNodeKind::GameMicrophoneOutput { follow_tts, .. } = &mut next.kind { *follow_tts = mode; }
-                        actions.push(AudioStudioUiAction::UpdateNode(next));
+    let graph = &snapshot.selected_graph;
+    let live = matches!(snapshot.lifecycle, AudioStudioLifecycle::Active { .. })
+        || snapshot.host_audio.translation_workflow_running;
+    egui::ScrollArea::vertical()
+        .id_salt("audio_studio_quick_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let max_w = ui.available_width().min(760.0);
+            ui.set_max_width(max_w);
+
+            let input_nodes: Vec<_> = graph
+                .nodes
+                .iter()
+                .filter(|node| {
+                    matches!(
+                        node.kind,
+                        AudioNodeKind::Microphone { .. } | AudioNodeKind::SystemAudio { .. }
+                    )
+                })
+                .collect();
+            if !input_nodes.is_empty() {
+                ui.label(
+                    RichText::new(tr(language, "Inputs"))
+                        .size(13.0)
+                        .color(MUTED)
+                        .strong(),
+                );
+                ui.add_space(6.0);
+                for (idx, node) in input_nodes.into_iter().enumerate() {
+                    if idx > 0 {
+                        ui.add_space(10.0);
                     }
-                    let mut enabled = !node.bypassed;
-                    if ui.checkbox(&mut enabled, tr(language, "Microphone output enabled")).changed() {
-                        let mut next = node.clone();
-                        next.bypassed = !enabled;
-                        actions.push(AudioStudioUiAction::UpdateNode(next));
-                    }
-                    if let Some(target) = voicemeeter_target(node, &snapshot.host_audio) {
-                        let bus = selected_voicemeeter_bus(node);
-                        crate::ui::components::combobox_ui_with_width(ui, "bus", bus.label(), Some(120.0), |ui| {
-                            for candidate in target.snapshot.edition.supported_buses() {
-                                if components::selectable_label(ui, bus == *candidate, candidate.label()).clicked() {
-                                    actions.push(AudioStudioUiAction::SetNodeVoiceMeeterBus { node_id: node.id.clone(), bus: Some(*candidate) });
+                    let locked = snapshot.host_audio.translation_workflow_locked_by.is_some()
+                        && graph.reaches_asr_sink(&node.id);
+                    ui.push_id(("quick_input", &node.id.0), |ui| {
+                        components::card(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let mut enabled = !node.bypassed;
+                                if ui
+                                    .add_enabled_ui(!locked, |ui| {
+                                        components::pill_toggle(ui, &mut enabled)
+                                    })
+                                    .inner
+                                    .changed()
+                                {
+                                    let mut next = node.clone();
+                                    next.bypassed = !enabled;
+                                    actions.push(AudioStudioUiAction::UpdateNode(next));
                                 }
-                            }
+                                ui.strong(tr_dynamic(language, &node.label));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let (meter_id, raw_level) = match &node.kind {
+                                            AudioNodeKind::Microphone { .. } => {
+                                                ("quick_mic", snapshot.signal_levels.microphone)
+                                            }
+                                            _ => (
+                                                "quick_sys",
+                                                snapshot.signal_levels.system_audio,
+                                            ),
+                                        };
+                                        components::segmented_audio_meter(
+                                            ui,
+                                            meter_id,
+                                            raw_level,
+                                            raw_level > 0.02,
+                                            live && !node.bypassed,
+                                        );
+                                    },
+                                );
+                            });
+                            ui.add_space(8.0);
+                            ui.add_enabled_ui(!locked && !node.bypassed, |ui| {
+                                match &node.kind {
+                                    AudioNodeKind::Microphone { .. } => {
+                                        let role = AudioDeviceRole::MicrophoneCapture;
+                                        components::combobox_ui_with_width(
+                                            ui,
+                                            "mic_device",
+                                            device_selection_text(
+                                                &node.kind,
+                                                &snapshot.host_audio,
+                                                language,
+                                            ),
+                                            Some(ui.available_width().min(420.0)),
+                                            |ui| {
+                                                if components::selectable_label(
+                                                    ui,
+                                                    node.kind.selected_device().is_none(),
+                                                    tr(language, "System default"),
+                                                )
+                                                .clicked()
+                                                {
+                                                    actions.push(
+                                                        AudioStudioUiAction::SetNodeDevice {
+                                                            node_id: node.id.clone(),
+                                                            device_id: None,
+                                                        },
+                                                    );
+                                                }
+                                                for device in snapshot
+                                                    .host_audio
+                                                    .devices
+                                                    .iter()
+                                                    .filter(|d| {
+                                                        d.role == role && !d.id.0.is_empty()
+                                                    })
+                                                {
+                                                    if components::selectable_label(
+                                                        ui,
+                                                        node.kind.selected_device()
+                                                            == Some(&device.id),
+                                                        &device.name,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        actions.push(
+                                                            AudioStudioUiAction::SetNodeDevice {
+                                                                node_id: node.id.clone(),
+                                                                device_id: Some(device.id.clone()),
+                                                            },
+                                                        );
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    }
+                                    AudioNodeKind::SystemAudio { capture } => {
+                                        let endpoint_mode =
+                                            matches!(capture, SystemAudioCapture::Endpoint { .. });
+                                        ui.horizontal_wrapped(|ui| {
+                                            components::combobox_ui_with_width(
+                                                ui,
+                                                "sys_mode",
+                                                tr(
+                                                    language,
+                                                    if endpoint_mode {
+                                                        "Entire output device"
+                                                    } else {
+                                                        "One application"
+                                                    },
+                                                ),
+                                                Some(180.0),
+                                                |ui| {
+                                                    if components::selectable_label(
+                                                        ui,
+                                                        endpoint_mode,
+                                                        tr(language, "Entire output device"),
+                                                    )
+                                                    .clicked()
+                                                        && !endpoint_mode
+                                                    {
+                                                        actions.push(
+                                                            AudioStudioUiAction::SetSystemAudioCapture {
+                                                                node_id: node.id.clone(),
+                                                                capture: SystemAudioCapture::Endpoint {
+                                                                    device_id: None,
+                                                                    capture_policy: SystemCapturePolicy::SuppressDuringOwnTts,
+                                                                },
+                                                            },
+                                                        );
+                                                    }
+                                                    if components::selectable_label(
+                                                        ui,
+                                                        !endpoint_mode,
+                                                        tr(language, "One application"),
+                                                    )
+                                                    .clicked()
+                                                        && endpoint_mode
+                                                    {
+                                                        actions.push(
+                                                            AudioStudioUiAction::SetSystemAudioCapture {
+                                                                node_id: node.id.clone(),
+                                                                capture: SystemAudioCapture::Application {
+                                                                    application: None,
+                                                                    resolved_process_id: None,
+                                                                },
+                                                            },
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                            match capture {
+                                                SystemAudioCapture::Endpoint {
+                                                    device_id,
+                                                    capture_policy,
+                                                } => {
+                                                    let selected_name = device_id
+                                                        .as_ref()
+                                                        .and_then(|id| {
+                                                            snapshot.host_audio.devices.iter().find(
+                                                                |d| {
+                                                                    d.role
+                                                                        == AudioDeviceRole::SystemAudioCapture
+                                                                        && &d.id == id
+                                                                },
+                                                            )
+                                                        })
+                                                        .map(|d| d.name.as_str())
+                                                        .unwrap_or_else(|| {
+                                                            tr(language, "System default")
+                                                        });
+                                                    components::combobox_ui_with_width(
+                                                        ui,
+                                                        "sys_endpoint",
+                                                        selected_name,
+                                                        Some(ui.available_width().min(300.0)),
+                                                        |ui| {
+                                                            if components::selectable_label(
+                                                                ui,
+                                                                device_id.is_none(),
+                                                                tr(language, "System default"),
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                actions.push(
+                                                                    AudioStudioUiAction::SetSystemAudioCapture {
+                                                                        node_id: node.id.clone(),
+                                                                        capture: SystemAudioCapture::Endpoint {
+                                                                            device_id: None,
+                                                                            capture_policy: *capture_policy,
+                                                                        },
+                                                                    },
+                                                                );
+                                                            }
+                                                            for device in snapshot
+                                                                .host_audio
+                                                                .devices
+                                                                .iter()
+                                                                .filter(|d| {
+                                                                    d.role
+                                                                        == AudioDeviceRole::SystemAudioCapture
+                                                                        && !d.id.0.is_empty()
+                                                                })
+                                                            {
+                                                                if components::selectable_label(
+                                                                    ui,
+                                                                    device_id.as_ref()
+                                                                        == Some(&device.id),
+                                                                    &device.name,
+                                                                )
+                                                                .clicked()
+                                                                {
+                                                                    actions.push(
+                                                                        AudioStudioUiAction::SetSystemAudioCapture {
+                                                                            node_id: node.id.clone(),
+                                                                            capture: SystemAudioCapture::Endpoint {
+                                                                                device_id: Some(device.id.clone()),
+                                                                                capture_policy: *capture_policy,
+                                                                            },
+                                                                        },
+                                                                    );
+                                                                }
+                                                            }
+                                                        },
+                                                    );
+                                                }
+                                                SystemAudioCapture::Application {
+                                                    application,
+                                                    ..
+                                                } => {
+                                                    let selected_app = application
+                                                        .as_ref()
+                                                        .map(|app| {
+                                                            application_display_name(
+                                                                app,
+                                                                &snapshot.host_audio,
+                                                            )
+                                                        })
+                                                        .unwrap_or_else(|| {
+                                                            tr(language, "Select an application…")
+                                                        });
+                                                    let combo = components::combobox_ui_with_width(
+                                                        ui,
+                                                        "sys_app",
+                                                        selected_app,
+                                                        Some(ui.available_width().min(300.0)),
+                                                        |ui| {
+                                                            for candidate in
+                                                                &snapshot.host_audio.applications
+                                                            {
+                                                                let selected = application
+                                                                    .as_ref()
+                                                                    .is_some_and(|a| {
+                                                                        a.id == candidate.id
+                                                                    });
+                                                                if components::selectable_label(
+                                                                    ui,
+                                                                    selected,
+                                                                    &candidate.display_name,
+                                                                )
+                                                                .clicked()
+                                                                {
+                                                                    actions.push(
+                                                                        AudioStudioUiAction::SetSystemAudioCapture {
+                                                                            node_id: node.id.clone(),
+                                                                            capture: SystemAudioCapture::Application {
+                                                                                application: Some(ApplicationSelection {
+                                                                                    id: candidate.id.clone(),
+                                                                                    display_name: candidate.display_name.clone(),
+                                                                                }),
+                                                                                resolved_process_id: None,
+                                                                            },
+                                                                        },
+                                                                    );
+                                                                }
+                                                            }
+                                                        },
+                                                    );
+                                                    if combo.response.clicked() {
+                                                        actions.push(
+                                                            AudioStudioUiAction::DiscoverApplications,
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    }
+                                    _ => {}
+                                }
+                                let (gate_node, gain_node) =
+                                    downstream_processor_nodes(graph, &node.id);
+                                if let Some(gain) = gain_node {
+                                    ui.add_space(6.0);
+                                    let mut db = gain_node_value(gain);
+                                    ui.horizontal(|ui| {
+                                        ui.weak(tr(language, "Gain"));
+                                        if ui
+                                            .add(
+                                                egui::Slider::new(&mut db, -24.0..=14.0)
+                                                    .suffix(" dB")
+                                                    .fixed_decimals(1),
+                                            )
+                                            .changed()
+                                        {
+                                            actions.push(AudioStudioUiAction::SetNodeGain {
+                                                node_id: gain.id.clone(),
+                                                gain_db: db,
+                                            });
+                                        }
+                                        if db.abs() > 0.05
+                                            && ui.small_button("0 dB").clicked()
+                                        {
+                                            actions.push(AudioStudioUiAction::SetNodeGain {
+                                                node_id: gain.id.clone(),
+                                                gain_db: 0.0,
+                                            });
+                                        }
+                                    });
+                                }
+                                if let Some(gate) = gate_node
+                                    && let AudioNodeKind::Processing {
+                                        processor: AudioProcessor::NoiseGate { threshold_db },
+                                    } = gate.kind
+                                {
+                                    ui.add_space(4.0);
+                                    let mut thresh = threshold_db;
+                                    ui.horizontal(|ui| {
+                                        ui.weak(tr(language, "Volume threshold"));
+                                        if ui
+                                            .add(
+                                                egui::Slider::new(&mut thresh, -80.0..=0.0)
+                                                    .suffix(" dB")
+                                                    .fixed_decimals(0),
+                                            )
+                                            .changed()
+                                        {
+                                            actions.push(
+                                                AudioStudioUiAction::SetNoiseGateThreshold {
+                                                    node_id: gate.id.clone(),
+                                                    threshold_db: thresh,
+                                                },
+                                            );
+                                        }
+                                    });
+                                }
+                            });
                         });
-                        ui.label(format!("{}: {}", tr(language, "Select this microphone in VRChat"), paired_recording_device(bus)));
-                    } else {
-                        let hint = "In the target app, select the recording end of the chosen virtual cable.";
-                        #[cfg(target_os = "linux")]
-                        let hint = if node.kind.selected_device().map(|id| &id.0)
-                            .or_else(|| snapshot.host_audio.automatic_device(AudioDeviceRole::GameMicrophoneSink).map(|device| &device.id.0))
-                            .is_some_and(|id| id == crate::audio_linux::VIRTUAL_SINK_NAME)
-                        {
-                            "In the target app, select XRTranslate Microphone."
-                        } else { hint };
-                        ui.label(tr(language, hint));
-                    }
+                    });
                 }
-            });
-        }
-        ui.add_space(12.0);
-        if !snapshot.host_audio.devices.iter().any(|device| device.role == AudioDeviceRole::GameMicrophoneSink && !device.id.0.is_empty()) {
-            #[cfg(windows)]
-            ui.hyperlink_to(tr(language, "Get a virtual audio cable"), "https://vb-audio.com/Cable/");
-            #[cfg(target_os = "linux")]
-            ui.hyperlink_to(tr(language, "Virtual microphone unavailable · Troubleshoot"), "https://github.com/NowLoadY/XRTranslate/blob/main/docs/linux-build.md#virtual-microphone-output");
-        }
-    });
+                ui.add_space(16.0);
+            }
+
+            let output_nodes: Vec<_> = graph
+                .nodes
+                .iter()
+                .filter(|node| {
+                    matches!(
+                        node.kind,
+                        AudioNodeKind::MonitorOutput { .. }
+                            | AudioNodeKind::GameMicrophoneOutput { .. }
+                    )
+                })
+                .collect();
+            if !output_nodes.is_empty() {
+                ui.label(
+                    RichText::new(tr(language, "Outputs"))
+                        .size(13.0)
+                        .color(MUTED)
+                        .strong(),
+                );
+                ui.add_space(6.0);
+                for (idx, node) in output_nodes.into_iter().enumerate() {
+                    if idx > 0 {
+                        ui.add_space(10.0);
+                    }
+                    let Some(role) = device_role(&node.kind) else {
+                        continue;
+                    };
+                    ui.push_id(("quick_output", &node.id.0), |ui| {
+                        components::card(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let mut enabled = !node.bypassed;
+                                if components::pill_toggle(ui, &mut enabled).changed() {
+                                    let mut next = node.clone();
+                                    next.bypassed = !enabled;
+                                    actions.push(AudioStudioUiAction::UpdateNode(next));
+                                }
+                                ui.strong(tr_dynamic(language, &node.label));
+                            });
+                            ui.add_space(8.0);
+                            ui.add_enabled_ui(!node.bypassed, |ui| {
+                                components::combobox_ui_with_width(
+                                    ui,
+                                    "out_device",
+                                    device_selection_text(
+                                        &node.kind,
+                                        &snapshot.host_audio,
+                                        language,
+                                    ),
+                                    Some(ui.available_width().min(420.0)),
+                                    |ui| {
+                                        let auto_label = if role
+                                            == AudioDeviceRole::GameMicrophoneSink
+                                        {
+                                            tr(language, "Automatic")
+                                        } else {
+                                            tr(language, "System default")
+                                        };
+                                        if components::selectable_label(
+                                            ui,
+                                            node.kind.selected_device().is_none(),
+                                            auto_label,
+                                        )
+                                        .clicked()
+                                        {
+                                            actions.push(AudioStudioUiAction::SetNodeDevice {
+                                                node_id: node.id.clone(),
+                                                device_id: None,
+                                            });
+                                        }
+                                        for device in snapshot
+                                            .host_audio
+                                            .devices
+                                            .iter()
+                                            .filter(|d| d.role == role && !d.id.0.is_empty())
+                                        {
+                                            if components::selectable_label(
+                                                ui,
+                                                node.kind.selected_device() == Some(&device.id),
+                                                &device.name,
+                                            )
+                                            .clicked()
+                                            {
+                                                actions.push(AudioStudioUiAction::SetNodeDevice {
+                                                    node_id: node.id.clone(),
+                                                    device_id: Some(device.id.clone()),
+                                                });
+                                                if role == AudioDeviceRole::GameMicrophoneSink
+                                                    && device.voicemeeter_strip_index.is_none()
+                                                {
+                                                    actions.push(
+                                                        AudioStudioUiAction::SetNodeVoiceMeeterBus {
+                                                            node_id: node.id.clone(),
+                                                            bus: None,
+                                                        },
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    },
+                                );
+                                if let Some(gain) = upstream_gain_node(graph, &node.id) {
+                                    ui.add_space(6.0);
+                                    let mut db = gain_node_value(gain);
+                                    ui.horizontal(|ui| {
+                                        ui.weak(tr(language, "Gain"));
+                                        if ui
+                                            .add(
+                                                egui::Slider::new(&mut db, -24.0..=14.0)
+                                                    .suffix(" dB")
+                                                    .fixed_decimals(1),
+                                            )
+                                            .changed()
+                                        {
+                                            actions.push(AudioStudioUiAction::SetNodeGain {
+                                                node_id: gain.id.clone(),
+                                                gain_db: db,
+                                            });
+                                        }
+                                    });
+                                }
+                                if let AudioNodeKind::GameMicrophoneOutput { follow_tts, .. } =
+                                    node.kind
+                                {
+                                    ui.add_space(6.0);
+                                    let mut mode = follow_tts;
+                                    if components::toggle_with_label(
+                                        ui,
+                                        &mut mode,
+                                        tr(language, "Follow TTS switch"),
+                                    )
+                                    .changed()
+                                    {
+                                        let mut next = node.clone();
+                                        if let AudioNodeKind::GameMicrophoneOutput {
+                                            follow_tts,
+                                            ..
+                                        } = &mut next.kind
+                                        {
+                                            *follow_tts = mode;
+                                        }
+                                        actions.push(AudioStudioUiAction::UpdateNode(next));
+                                    }
+                                    if let Some(target) =
+                                        voicemeeter_target(node, &snapshot.host_audio)
+                                    {
+                                        let bus = selected_voicemeeter_bus(node);
+                                        ui.add_space(4.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            components::combobox_ui_with_width(
+                                                ui,
+                                                "bus",
+                                                bus.label(),
+                                                Some(100.0),
+                                                |ui| {
+                                                    for candidate in
+                                                        target.snapshot.edition.supported_buses()
+                                                    {
+                                                        if components::selectable_label(
+                                                            ui,
+                                                            bus == *candidate,
+                                                            candidate.label(),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            actions.push(
+                                                                AudioStudioUiAction::SetNodeVoiceMeeterBus {
+                                                                    node_id: node.id.clone(),
+                                                                    bus: Some(*candidate),
+                                                                },
+                                                            );
+                                                        }
+                                                    }
+                                                },
+                                            );
+                                            let target_mic = paired_recording_device(bus);
+                                            ui.weak(format!(
+                                                "{}:",
+                                                tr(language, "Select this microphone in VRChat")
+                                            ));
+                                            ui.strong(target_mic);
+                                            if components::copy_button(ui, tr(language, "Copy"))
+                                                .clicked()
+                                            {
+                                                ui.ctx().copy_text(target_mic.to_owned());
+                                            }
+                                        });
+                                    } else {
+                                        let hint = "In the target app, select the recording end of the chosen virtual cable.";
+                                        #[cfg(target_os = "linux")]
+                                        let hint = if node
+                                            .kind
+                                            .selected_device()
+                                            .map(|id| &id.0)
+                                            .or_else(|| {
+                                                snapshot
+                                                    .host_audio
+                                                    .automatic_device(
+                                                        AudioDeviceRole::GameMicrophoneSink,
+                                                    )
+                                                    .map(|device| &device.id.0)
+                                            })
+                                            .is_some_and(|id| {
+                                                id == crate::audio_linux::VIRTUAL_SINK_NAME
+                                            }) {
+                                            "In the target app, select XRTranslate Microphone."
+                                        } else {
+                                            hint
+                                        };
+                                        ui.weak(tr(language, hint));
+                                    }
+                                }
+                            });
+                        });
+                    });
+                }
+            }
+            ui.add_space(12.0);
+            if !snapshot.host_audio.devices.iter().any(|device| {
+                device.role == AudioDeviceRole::GameMicrophoneSink && !device.id.0.is_empty()
+            }) {
+                #[cfg(windows)]
+                ui.hyperlink_to(
+                    tr(language, "Get a virtual audio cable"),
+                    "https://vb-audio.com/Cable/",
+                );
+                #[cfg(target_os = "linux")]
+                ui.hyperlink_to(
+                    tr(language, "Virtual microphone unavailable · Troubleshoot"),
+                    "https://github.com/NowLoadY/XRTranslate/blob/main/docs/linux-build.md#virtual-microphone-output",
+                );
+            }
+        });
 }
 
 fn render_header(
@@ -2726,13 +4147,6 @@ fn render_header(
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             route_lifecycle_chip(ui, &snapshot.lifecycle, language);
-            if snapshot.dirty {
-                if graph_style::command_button(ui, tr(language, "Save"), true).clicked() {
-                    actions.push(AudioStudioUiAction::Save);
-                }
-            } else {
-                ui.label(RichText::new(tr(language, "Saved")).small().color(MUTED));
-            }
         });
     } else {
         ui.horizontal_wrapped(|ui| {
@@ -2743,13 +4157,6 @@ fn render_header(
             .response
             .on_disabled_hover_text(tr(language, "Stop translation to switch graphs"));
             route_lifecycle_chip(ui, &snapshot.lifecycle, language);
-            if snapshot.dirty {
-                if graph_style::command_button(ui, tr(language, "Save"), true).clicked() {
-                    actions.push(AudioStudioUiAction::Save);
-                }
-            } else {
-                ui.label(RichText::new(tr(language, "Saved")).small().color(MUTED));
-            }
         });
     }
     if let Some(mut name) = state.rename_graph.clone() {
@@ -2782,64 +4189,74 @@ fn render_header(
             }
         });
     }
+    if snapshot.dirty
+        && !ui.ctx().text_edit_focused()
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
+    {
+        actions.push(AudioStudioUiAction::Save);
+    }
     ui.horizontal_wrapped(|ui| {
-        components::selectable_value(ui, &mut state.show_graph, true, tr(language, "Node graph"));
-        components::selectable_value(
-            ui,
-            &mut state.show_graph,
-            false,
-            tr(language, "Quick controls"),
-        );
+        egui::Frame::new()
+            .fill(crate::ui::theme::history_viewport())
+            .stroke(egui::Stroke::new(
+                1.0,
+                crate::ui::theme::border().gamma_multiply(0.45),
+            ))
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(2))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    components::selectable_value(
+                        ui,
+                        &mut state.show_graph,
+                        true,
+                        tr(language, "Node graph"),
+                    );
+                    components::selectable_value(
+                        ui,
+                        &mut state.show_graph,
+                        false,
+                        tr(language, "Quick controls"),
+                    );
+                });
+            });
         ui.separator();
         if state.show_graph {
             ui.menu_button(tr(language, "+ Node"), |ui| {
                 render_add_node_menu(snapshot, state, ui, actions)
             });
+            if graph_style::toolbar_button(ui, tr(language, "Auto layout"), true).clicked() {
+                let arranged = auto_layout_graph(&snapshot.selected_graph, &snapshot.host_audio);
+                if arranged != snapshot.selected_graph {
+                    state.history.push(snapshot.selected_graph.clone());
+                    actions.push(AudioStudioUiAction::ReplaceSelectedGraph(arranged));
+                    state.canvas.fit_pending = true;
+                }
+            }
             if graph_style::toolbar_button(ui, tr(language, "Fit graph"), true).clicked() {
                 state.canvas.fit_pending = true;
             }
-        }
-        let edit = crate::ui::components::edit_button(ui, tr(language, "Edit"));
-        egui::Popup::menu(&edit).show(|ui| {
-            if graph_style::toolbar_button(ui, tr(language, "Undo"), state.history.can_undo())
-                .clicked()
-                && let Some(previous) = state.history.undo(snapshot.selected_graph.clone())
-            {
-                actions.push(AudioStudioUiAction::ReplaceSelectedGraph(previous));
-                ui.close();
-            }
-            if graph_style::toolbar_button(ui, tr(language, "Redo"), state.history.can_redo())
-                .clicked()
-                && let Some(next) = state.history.redo(snapshot.selected_graph.clone())
-            {
-                actions.push(AudioStudioUiAction::ReplaceSelectedGraph(next));
-                ui.close();
-            }
-            if state.show_graph {
-                ui.separator();
-                ui.horizontal(|ui| {
-                    for (label, delta, hint) in [("−", -120.0, "Zoom out"), ("+", 120.0, "Zoom in")]
-                    {
-                        if graph_style::toolbar_button(ui, label, true)
-                            .on_hover_text(tr(language, hint))
-                            .clicked()
-                        {
-                            state.canvas.zoom_from_center(delta);
-                        }
-                    }
-                });
-                if graph_style::toolbar_button(ui, tr(language, "Auto layout"), true).clicked() {
-                    let arranged =
-                        auto_layout_graph(&snapshot.selected_graph, &snapshot.host_audio);
-                    if arranged != snapshot.selected_graph {
-                        state.history.push(snapshot.selected_graph.clone());
-                        actions.push(AudioStudioUiAction::ReplaceSelectedGraph(arranged));
-                        state.canvas.fit_pending = true;
-                    }
-                    ui.close();
+            for (label, delta, hint) in [("−", -120.0, "Zoom out"), ("+", 120.0, "Zoom in")] {
+                if graph_style::toolbar_button(ui, label, true)
+                    .on_hover_text(tr(language, hint))
+                    .clicked()
+                {
+                    state.canvas.zoom_from_center(delta);
                 }
             }
-        });
+        }
+        if graph_style::toolbar_button(ui, tr(language, "Undo"), state.history.can_undo())
+            .clicked()
+            && let Some(previous) = state.history.undo(snapshot.selected_graph.clone())
+        {
+            actions.push(AudioStudioUiAction::ReplaceSelectedGraph(previous));
+        }
+        if graph_style::toolbar_button(ui, tr(language, "Redo"), state.history.can_redo())
+            .clicked()
+            && let Some(next) = state.history.redo(snapshot.selected_graph.clone())
+        {
+            actions.push(AudioStudioUiAction::ReplaceSelectedGraph(next));
+        }
         if state.show_graph
             && (!state.selected_nodes.is_empty() || !state.selected_links.is_empty())
             && graph_style::toolbar_button(ui, tr(language, "Delete selection"), true).clicked()
@@ -2878,30 +4295,30 @@ fn render_header(
         );
     });
     if state.pending_safe_reset || state.pending_graph_delete {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(tr(
+        let deleting = state.pending_graph_delete;
+        let graph_name = if is_default {
+            tr(language, "Default").to_owned()
+        } else {
+            snapshot.selected_graph.name.clone()
+        };
+        if let Some(confirmed) = crate::ui::modal::confirm(
+            ui.ctx(),
+            ui.make_persistent_id("audio_studio_confirm"),
+            language,
+            tr(
                 language,
-                if state.pending_graph_delete {
+                if deleting {
                     "Delete this graph?"
                 } else {
                     "Restore the default layout?"
                 },
-            ));
-            if ui
-                .add_enabled(
-                    unlocked,
-                    egui::Button::new(tr(
-                        language,
-                        if state.pending_graph_delete {
-                            "Delete"
-                        } else {
-                            "Reset graph"
-                        },
-                    )),
-                )
-                .clicked()
-            {
-                actions.push(if state.pending_graph_delete {
+            ),
+            &graph_name,
+            tr(language, if deleting { "Delete" } else { "Reset graph" }),
+            unlocked,
+        ) {
+            if confirmed {
+                actions.push(if deleting {
                     AudioStudioUiAction::DeleteGraph
                 } else {
                     AudioStudioUiAction::ResetToDefault
@@ -2910,14 +4327,10 @@ fn render_header(
                 state.clear_selection();
                 state.canvas.fit_pending = true;
                 state.rename_graph = None;
-                state.pending_safe_reset = false;
-                state.pending_graph_delete = false;
             }
-            if components::button(ui, tr(language, "Cancel")).clicked() {
-                state.pending_safe_reset = false;
-                state.pending_graph_delete = false;
-            }
-        });
+            state.pending_safe_reset = false;
+            state.pending_graph_delete = false;
+        }
     }
 }
 
@@ -3218,10 +4631,13 @@ fn add_node_button(
         x: position[0],
         y: position[1],
     };
+    let was_empty = snapshot.selected_graph.nodes.is_empty();
     state.history.push(snapshot.selected_graph.clone());
     state.select_node(node.id.clone(), false);
     actions.push(AudioStudioUiAction::AddNode(node));
-    state.canvas.fit_pending = true;
+    if was_empty {
+        state.canvas.fit_pending = true;
+    }
     ui.close();
 }
 
@@ -3373,23 +4789,19 @@ fn route_lifecycle_chip(
     lifecycle: &AudioStudioLifecycle,
     language: crate::i18n::UiLanguage,
 ) {
-    let (icon, label, color) = match lifecycle {
-        AudioStudioLifecycle::Inactive => ("○", "Idle", MUTED),
-        AudioStudioLifecycle::Activating { .. } => ("", "Applying…", WARNING),
-        AudioStudioLifecycle::Active { .. } => ("●", "Live", SUCCESS),
-        AudioStudioLifecycle::Deactivating { .. } => ("", "Stopping…", WARNING),
-        AudioStudioLifecycle::Error { .. } => ("●", "Error", ERROR),
+    let (label, color) = match lifecycle {
+        AudioStudioLifecycle::Inactive => return,
+        AudioStudioLifecycle::Activating { .. } => ("Applying…", WARNING),
+        AudioStudioLifecycle::Active { .. } => ("Live", SUCCESS),
+        AudioStudioLifecycle::Deactivating { .. } => ("Stopping…", WARNING),
+        AudioStudioLifecycle::Error { .. } => ("Error", ERROR),
     };
-    ui.label(
-        RichText::new(format!("{icon} {}", tr(language, label)))
-            .small()
-            .color(color),
-    );
+    ui.label(RichText::new(tr(language, label)).small().color(color).strong());
 }
 
 fn workflow_status_chip(ui: &mut egui::Ui, running: bool) {
     let (label, color) = if running {
-        ("● Translation running", SUCCESS)
+        ("Translation running", SUCCESS)
     } else {
         ("Translation stopped", MUTED)
     };
@@ -3403,4 +4815,31 @@ fn status_text(ui: &mut egui::Ui, text: &str, color: Color32) {
 
 fn mono_label(text: &str) -> RichText {
     RichText::new(text).size(12.0).color(MUTED).strong()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixer_channel_label_traces_through_processing_stages_to_source() {
+        let graph = crate::audio_studio::default_graph();
+        let mic_gain_id = NodeId("gain-mic-game".into());
+        let bgm_gain_id = NodeId("gain-bgm-game".into());
+        let tts_gain_id = NodeId("gain-tts-game".into());
+        assert_eq!(mixer_channel_label(&graph, &mic_gain_id), "Microphone");
+        assert_eq!(
+            mixer_channel_label(&graph, &bgm_gain_id),
+            "BGM / application audio"
+        );
+        assert_eq!(mixer_channel_label(&graph, &tts_gain_id), "TTS");
+    }
+
+    #[test]
+    fn default_graph_nodes_remain_in_positive_canvas_coordinates() {
+        let graph = crate::audio_studio::default_graph();
+        let bounds = graph_bounds(&graph, &HostAudioSnapshot::default()).unwrap();
+        assert!(bounds.left() >= 0.0, "expected nonnegative left bound, got {}", bounds.left());
+        assert!(bounds.top() >= 0.0, "expected nonnegative top bound, got {}", bounds.top());
+    }
 }

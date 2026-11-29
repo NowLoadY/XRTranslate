@@ -124,16 +124,42 @@ pub(super) fn shelf(
                     for voice in &task.speech_voices {
                         ui.push_id(&voice.id, |ui| {
                             let name = voice_name(task, &voice.id, language);
-                            let response = ui.add(
-                                egui::Button::new(&name)
-                                    .corner_radius(18)
-                                    .selected(controller.voice_library.previewing(&voice.id))
-                                    .sense(if can_clone {
-                                        egui::Sense::click_and_drag()
-                                    } else {
-                                        egui::Sense::click()
-                                    }),
-                            );
+                            let playing = controller.voice_library.previewing(&voice.id);
+                            let display_text = if can_clone {
+                                format!("   {}  {name}", if playing { "■" } else { "▶" })
+                            } else {
+                                format!("{}  {name}", if playing { "■" } else { "▶" })
+                            };
+                            let response = ui
+                                .add(
+                                    egui::Button::new(display_text)
+                                        .corner_radius(18)
+                                        .selected(playing)
+                                        .sense(if can_clone {
+                                            egui::Sense::click_and_drag()
+                                        } else {
+                                            egui::Sense::click()
+                                        }),
+                                )
+                                .on_hover_cursor(if can_clone {
+                                    egui::CursorIcon::Grab
+                                } else {
+                                    egui::CursorIcon::PointingHand
+                                });
+                            if can_clone && ui.is_rect_visible(response.rect) {
+                                let base_x = response.rect.left() + 10.0;
+                                let mid_y = response.rect.center().y;
+                                let dot_color = theme::text_weak();
+                                for dx in [0.0, 3.5] {
+                                    for dy in [-4.0, 0.0, 4.0] {
+                                        ui.painter().circle_filled(
+                                            egui::pos2(base_x + dx, mid_y + dy),
+                                            1.1,
+                                            dot_color,
+                                        );
+                                    }
+                                }
+                            }
                             let response = ui_director::egui::button_response(
                                 ui,
                                 response.id,

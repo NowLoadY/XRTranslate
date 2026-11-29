@@ -62,6 +62,7 @@ pub enum QuickTranslationAction {
     Folders,
     Save(i64),
     Copy,
+    Retry,
     Close,
 }
 
@@ -124,6 +125,7 @@ pub enum OverlayEvent {
     ResultRegionChanged(Option<OverlayRegion>),
     CompanionDetached(bool),
     ControllerRegionChanged(Option<OverlayRegion>),
+    CopyText(String),
     QuickTranslation {
         id: String,
         action: QuickTranslationAction,

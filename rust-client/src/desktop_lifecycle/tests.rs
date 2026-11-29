@@ -34,10 +34,12 @@ impl Harness {
                 .events
                 .push(egui::ViewportEvent::Close);
         }
-        self.ctx.run_ui(input, |ui| {
+        let mut output = self.ctx.run_ui(input, |ui| {
             self.close.update(ui.ctx());
             self.close.render(ui.ctx(), UiLanguage::English);
-        })
+        });
+        output.textures_delta.clear();
+        output
     }
 
     fn click(&mut self, label: &str) -> egui::FullOutput {

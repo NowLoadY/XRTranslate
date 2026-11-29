@@ -101,15 +101,21 @@ pub(super) fn render_library(
                 ui.push_id(("meeting-card", &meeting.id), |ui| {
                     components::card(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&meeting.name)
-                                    .size(16.0)
-                                    .strong()
-                                    .color(crate::ui::theme::text_strong()),
+                        let title_resp = ui
+                            .add(
+                                egui::Label::new(
+                                    egui::RichText::new(&meeting.name)
+                                        .size(16.0)
+                                        .strong()
+                                        .color(crate::ui::theme::text_strong()),
+                                )
+                                .wrap()
+                                .sense(egui::Sense::click()),
                             )
-                            .wrap(),
-                        );
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if title_resp.clicked() {
+                            action = UiAction::Open(meeting.id.clone());
+                        }
                         ui.horizontal_wrapped(|ui| {
                             status_indicator(ui, language, meeting.status, false);
                             ui.label(

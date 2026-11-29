@@ -191,7 +191,7 @@ impl Capsule {
                         .x
                 })
                 .fold(0.0_f32, f32::max)
-                + 40.0;
+                + 56.0;
             let menu_width = menu_width.min(320.0).min(work.width() - MARGIN * 2.0);
             let below = (work.bottom() - MARGIN - envelope.bottom() - 8.0).max(0.0);
             let above = (envelope.top() - work.top() - MARGIN - 8.0).max(0.0);
@@ -309,15 +309,20 @@ impl Capsule {
                     egui::pos2(left.right() + 8.0, body.top() + 12.0),
                     egui::pos2(right.left() - 8.0, body.bottom() - 12.0),
                 );
-                let left_response = icon(
+                let target_code = self
+                    .state
+                    .target_lang
+                    .split(['-', '_'])
+                    .next()
+                    .unwrap_or(&self.state.target_lang)
+                    .to_ascii_uppercase();
+                let left_response = language_badge(
                     ui,
                     left,
                     "quick_languages",
                     !self.state.targets.is_empty(),
                     self.menu == Some(Menu::Languages),
-                    egui::include_image!(
-                        "../../../crates/xrtranslate-client-core/resources/icons/chevron-down.svg"
-                    ),
+                    &target_code,
                     tr(language, "Target language"),
                 );
                 if left_response.clicked() {
@@ -328,47 +333,64 @@ impl Capsule {
                     };
                     ctx.request_repaint();
                 }
-                let saved = self.state.folders.iter().any(|folder| folder.saved);
-                let saved_label = if saved {
-                    "Save to another wordbook"
-                } else if self.state.saving {
-                    "Saving…"
-                } else if !self.state.can_save {
-                    "Vocabulary is available for words and short phrases."
-                } else {
-                    "Save to vocabulary"
-                };
-                let saved_label = self.state.save_error.as_deref().unwrap_or(saved_label);
-                let star = if saved {
-                    egui::include_image!(
-                        "../../../crates/xrtranslate-client-core/resources/icons/star-filled.svg"
-                    )
-                } else {
-                    egui::include_image!(
-                        "../../../crates/xrtranslate-client-core/resources/icons/star.svg"
-                    )
-                };
-                let save = icon(
-                    ui,
-                    right,
-                    "quick_save",
-                    self.state.can_save && !self.state.saving,
-                    saved || self.menu == Some(Menu::Folders),
-                    star,
-                    crate::i18n::tr_dynamic(language, saved_label).as_ref(),
-                );
-                if save.clicked() {
-                    if !saved {
-                        action = Some(Action::Save(
-                            crate::history::archive::vocabulary::DEFAULT_FOLDER,
-                        ));
-                    } else if self.menu == Some(Menu::Folders) {
-                        self.menu = None;
-                    } else {
-                        self.menu = Some(Menu::Folders);
-                        action = Some(Action::Folders);
+                if self.state.error.is_some() {
+                    let retry = icon(
+                        ui,
+                        right,
+                        "quick_retry",
+                        !self.state.source.is_empty(),
+                        false,
+                        egui::include_image!(
+                            "../../../crates/xrtranslate-client-core/resources/icons/reset.svg"
+                        ),
+                        tr(language, "Retry"),
+                    );
+                    if retry.clicked() {
+                        action = Some(Action::Retry);
                     }
-                    ctx.request_repaint();
+                } else {
+                    let saved = self.state.folders.iter().any(|folder| folder.saved);
+                    let saved_label = if saved {
+                        "Save to another wordbook"
+                    } else if self.state.saving {
+                        "Saving…"
+                    } else if !self.state.can_save {
+                        "Vocabulary is available for words and short phrases."
+                    } else {
+                        "Save to vocabulary"
+                    };
+                    let saved_label = self.state.save_error.as_deref().unwrap_or(saved_label);
+                    let star = if saved {
+                        egui::include_image!(
+                            "../../../crates/xrtranslate-client-core/resources/icons/star-filled.svg"
+                        )
+                    } else {
+                        egui::include_image!(
+                            "../../../crates/xrtranslate-client-core/resources/icons/star.svg"
+                        )
+                    };
+                    let save = icon(
+                        ui,
+                        right,
+                        "quick_save",
+                        self.state.can_save && !self.state.saving,
+                        saved || self.menu == Some(Menu::Folders),
+                        star,
+                        crate::i18n::tr_dynamic(language, saved_label).as_ref(),
+                    );
+                    if save.clicked() {
+                        if !saved {
+                            action = Some(Action::Save(
+                                crate::history::archive::vocabulary::DEFAULT_FOLDER,
+                            ));
+                        } else if self.menu == Some(Menu::Folders) {
+                            self.menu = None;
+                        } else {
+                            self.menu = Some(Menu::Folders);
+                            action = Some(Action::Folders);
+                        }
+                        ctx.request_repaint();
+                    }
                 }
                 let result = ui
                     .interact(
@@ -419,21 +441,28 @@ impl Capsule {
                     .copied
                     .is_some_and(|at| at.elapsed() < Duration::from_millis(900));
                 if copied || self.state.copy_error.is_some() {
+                    let accent = if self.state.copy_error.is_some() {
+                        Color32::from_rgb(191, 91, 91)
+                    } else {
+                        ACCENT
+                    };
                     ui.painter().line_segment(
                         [
-                            body.center_bottom() + egui::vec2(-8.0, -5.0),
-                            body.center_bottom() + egui::vec2(8.0, -5.0),
+                            body.center_bottom() + egui::vec2(-10.0, -5.0),
+                            body.center_bottom() + egui::vec2(10.0, -5.0),
                         ],
-                        Stroke::new(
-                            2.0,
-                            if self.state.copy_error.is_some() {
-                                Color32::from_rgb(191, 91, 91)
-                            } else {
-                                ACCENT
-                            },
-                        ),
+                        Stroke::new(2.0, accent),
                     );
-                    if copied {
+                    if copied && self.state.copy_error.is_none() {
+                        let check_rect = Rect::from_center_size(
+                            egui::pos2(middle.right() - 7.0, body.top() + 10.0),
+                            Vec2::splat(13.0),
+                        );
+                        egui::Image::new(egui::include_image!(
+                            "../../../crates/xrtranslate-client-core/resources/icons/check.svg"
+                        ))
+                        .tint(ACCENT)
+                        .paint_at(ui, check_rect);
                         ctx.request_repaint_after(Duration::from_millis(100));
                     }
                 }
@@ -577,13 +606,92 @@ fn option(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool) -> egui
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), FontId::proportional(14.0), color);
-    let text_rect = rect.shrink2(egui::vec2(12.0, 0.0));
+    let text_rect = Rect::from_min_max(
+        egui::pos2(rect.left() + 12.0, rect.top()),
+        egui::pos2(rect.right() - if selected { 28.0 } else { 12.0 }, rect.bottom()),
+    );
     ui.painter().with_clip_rect(text_rect).galley(
         egui::pos2(text_rect.left(), rect.center().y - galley.size().y * 0.5),
         galley,
         color,
     );
+    if selected {
+        egui::Image::new(egui::include_image!(
+            "../../../crates/xrtranslate-client-core/resources/icons/check.svg"
+        ))
+        .tint(ACCENT)
+        .paint_at(
+            ui,
+            Rect::from_center_size(
+                egui::pos2(rect.right() - 16.0, rect.center().y),
+                Vec2::splat(14.0),
+            ),
+        );
+    }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn language_badge(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: &str,
+    enabled: bool,
+    active: bool,
+    code: &str,
+    label: &str,
+) -> egui::Response {
+    if code.is_empty() {
+        return icon(
+            ui,
+            rect,
+            id,
+            enabled,
+            active,
+            egui::include_image!(
+                "../../../crates/xrtranslate-client-core/resources/icons/chevron-down.svg"
+            ),
+            label,
+        );
+    }
+    let response = ui
+        .add_enabled_ui(enabled, |ui| {
+            ui.interact(rect, ui.make_persistent_id(id), Sense::click())
+        })
+        .inner;
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let circle = Rect::from_center_size(rect.center(), Vec2::splat(34.0));
+    let backing = if active || response.hovered() {
+        Color32::from_rgb(239, 244, 250)
+    } else {
+        crate::ui::theme::control_backing(ui.ctx())
+    };
+    let fg = if active {
+        ACCENT
+    } else if enabled {
+        INK
+    } else {
+        Color32::from_gray(193)
+    };
+    ui.painter().circle_filled(circle.center(), 17.0, backing);
+    ui.painter().text(
+        circle.center() + egui::vec2(0.0, -2.5),
+        egui::Align2::CENTER_CENTER,
+        code,
+        FontId::proportional(11.0),
+        fg,
+    );
+    let arrow = circle.center() + egui::vec2(0.0, 6.5);
+    ui.painter().add(egui::Shape::line(
+        vec![
+            arrow + egui::vec2(-3.0, -1.5),
+            arrow + egui::vec2(0.0, 1.5),
+            arrow + egui::vec2(3.0, -1.5),
+        ],
+        Stroke::new(1.2, fg),
+    ));
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label)
 }
 
 fn icon(
@@ -617,7 +725,9 @@ fn icon(
             Color32::from_gray(193)
         })
         .paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(19.0)));
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label)
 }
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);

@@ -282,6 +282,41 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].entry.translated, "先驱");
         assert_eq!(count(&db), 2);
+        let revision_before: i64 = db
+            .query_row("SELECT revision FROM vocabulary_revision WHERE id=1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let Output::Exported(exported) =
+            vocabulary::execute(&mut db, &Action::Export { folder: 1 }).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(exported.len(), 2);
+        assert!(
+            exported
+                .iter()
+                .any(|item| item.source == "Quorvex" && item.translated == "先驱")
+        );
+        let revision_after: i64 = db
+            .query_row("SELECT revision FROM vocabulary_revision WHERE id=1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(revision_before, revision_after);
+
+        vocabulary::execute(
+            &mut db,
+            &Action::RemoveWords {
+                folder: 1,
+                words: vec![
+                    ("Quorvex".into(), "en".into()),
+                    ("portal".into(), "en".into()),
+                ],
+            },
+        )
+        .unwrap();
+        assert_eq!(count(&db), 0);
     }
 
     #[test]

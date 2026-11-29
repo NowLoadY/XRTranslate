@@ -653,6 +653,7 @@ struct XRTranslateApp {
     loopback_level: Arc<AtomicU32>,
     microphone_vad_active: Arc<AtomicBool>,
     loopback_vad_active: Arc<AtomicBool>,
+    microphone_silence: ui::pages::translation::MicrophoneSilenceMonitor,
     event_tx: Sender<translation_service::TaskEvent>,
     session_event_subscribers: Arc<Vec<Box<dyn SessionEventSubscriber>>>,
     host_output_subscribers: Arc<Vec<Box<dyn HostOutputSubscriber>>>,
@@ -1808,6 +1809,7 @@ impl Default for XRTranslateApp {
             loopback_level,
             microphone_vad_active,
             loopback_vad_active,
+            microphone_silence: Default::default(),
             event_tx,
             session_event_subscribers,
             host_output_subscribers,
@@ -2524,6 +2526,25 @@ impl XRTranslateApp {
             self.last_error = Some(message.clone());
             self.audio_studio
                 .handle_host_event(AudioStudioHostEvent::RoutingFailed { message });
+        }
+    }
+
+    fn poll_microphone_silence(&mut self, ctx: &egui::Context) {
+        let mic_active = self.translation_enabled
+            && self.microphone_enabled
+            && self
+                .capture_source
+                .routes()
+                .contains(&CaptureSource::Microphone)
+            && (self.input_capturing(CaptureSource::Microphone)
+                || self.pending_translations.is_empty());
+        let level = f32::from_bits(self.input_level.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+        let vad_active = self.microphone_vad_active.load(Ordering::Relaxed);
+        if let Some(delay) = self
+            .microphone_silence
+            .update(std::time::Instant::now(), mic_active, level, vad_active)
+        {
+            ctx.request_repaint_after(delay);
         }
     }
 
@@ -3407,6 +3428,7 @@ impl XRTranslateApp {
             return;
         }
         self.enable_translation_service();
+        self.microphone_silence.reset();
         let sources = self.capture_source.routes();
         if sources.contains(&CaptureSource::Microphone) {
             self.set_microphone_enabled(true, ctx.clone());
@@ -4482,6 +4504,9 @@ impl XRTranslateApp {
         }
         self.refresh_selected_input_config();
         self.save_settings();
+        if source == CaptureSource::Microphone {
+            self.microphone_silence.on_device_changed();
+        }
         self.restart_host_captures(Some(source));
     }
 
@@ -4846,6 +4871,7 @@ impl XRTranslateApp {
         self.translation_enabled = false;
         self.microphone_enabled = false;
         self.system_audio_enabled = false;
+        self.microphone_silence.reset();
         self.backend_start_deadline = None;
         self.cancel_pending_tasks(None);
         self.cancel_text_tasks(None);
@@ -5043,6 +5069,10 @@ impl XRTranslateApp {
                         self.notifications.error("", &error);
                     }
                 }
+                overlay_ipc::OverlayEvent::CopyText(text) => {
+                    let _ = self.quick_translate.copy_text(&text);
+                    ctx.copy_text(text);
+                }
                 event => {
                     #[cfg(any(windows, target_os = "linux"))]
                     self.handle_ocr_event(event);
@@ -5211,6 +5241,7 @@ impl XRTranslateApp {
 
 impl Drop for XRTranslateApp {
     fn drop(&mut self) {
+        self.audio_studio.flush_pending_save();
         self.system_metrics.shutdown();
         self.stop();
         if let Some(route) = self.voicemeeter_route.take() {
@@ -5258,6 +5289,9 @@ impl eframe::App for XRTranslateApp {
         // Device failures must also release routes while the window is hidden
         // or minimized, when the UI/reconciliation pass may not run.
         self.poll_audio_route_errors();
+        if self.audio_studio.poll_pending_save() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(260));
+        }
         if matches!(
             self.audio_studio.lifecycle(),
             audio_studio::AudioStudioLifecycle::Active { .. }
@@ -5266,6 +5300,7 @@ impl eframe::App for XRTranslateApp {
         }
         self.adapt_model_languages();
         self.poll_microphone_sync(ctx);
+        self.poll_microphone_silence(ctx);
         self.poll_voice_interaction(ctx);
         if !self.live_sessions.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -5288,11 +5323,17 @@ impl eframe::App for XRTranslateApp {
             self.poll_text_translation(ctx);
             self.poll_session_events(ctx);
         }
-        if !ctx.input(|input| input.viewport().visible().unwrap_or(true)) {
-            // Keep an existing companion reading queued errors while hidden.
+        let viewport_background = ctx.input(|input| {
+            let viewport = input.viewport();
+            !viewport.visible().unwrap_or(true) || viewport.minimized.unwrap_or(false)
+        });
+        if viewport_background || ui::companion::detached(self) {
+            // Keep an existing companion alive across hidden, minimized, or occluded passes.
             self.observe_companion_errors();
             ui::companion::tick_background(ctx, self);
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            if viewport_background {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
         }
     }
 
@@ -6004,8 +6045,9 @@ pub fn run() -> eframe::Result<()> {
                     state.target_format,
                     &mut state.renderer.write(),
                 );
-                ui::components::avatar::install(
+                ui::components::avatar::install_for_adapter(
                     &state.device,
+                    &state.adapter.get_info(),
                     state.target_format,
                     &mut state.renderer.write(),
                 );

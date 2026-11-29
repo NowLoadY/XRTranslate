@@ -417,6 +417,7 @@ pub struct AudioStudioController {
     settings: AudioStudioSettings,
     lifecycle: AudioStudioLifecycle,
     dirty: bool,
+    pending_save_deadline: Option<std::time::Instant>,
     last_error: Option<String>,
     next_request_id: u64,
     graph_revision: u64,
@@ -498,6 +499,65 @@ mod route_failure_tests {
                 .any(|action| matches!(action, AudioStudioHostAction::ActivateGraph { .. }))
         );
     }
+
+    #[test]
+    fn move_node_auto_persists_without_dirty_state_or_route_reactivation() {
+        let directory = tempfile::tempdir().unwrap();
+        let host = HostAudioSnapshot::default();
+        let mut controller = AudioStudioController::open(directory.path());
+        let actions = controller
+            .handle_ui_action(
+                AudioStudioUiAction::MoveNode {
+                    node_id: NodeId::new("microphone"),
+                    position: GraphPosition { x: 420.0, y: 260.0 },
+                },
+                &host,
+            )
+            .unwrap();
+        assert!(actions.is_empty());
+        assert!(!controller.snapshot(&host).dirty);
+
+        let reopened = AudioStudioController::open(directory.path());
+        let mic = reopened
+            .settings()
+            .graph
+            .node(&NodeId::new("microphone"))
+            .unwrap();
+        assert_eq!(mic.position, GraphPosition { x: 420.0, y: 260.0 });
+    }
+
+    #[test]
+    fn continuous_parameter_tweaks_debounce_and_flush_on_shutdown() {
+        let directory = tempfile::tempdir().unwrap();
+        let host = HostAudioSnapshot::default();
+        let mut controller = AudioStudioController::open(directory.path());
+        controller
+            .handle_ui_action(
+                AudioStudioUiAction::SetNodeGain {
+                    node_id: NodeId::new("gain-mic-game"),
+                    gain_db: 4.5,
+                },
+                &host,
+            )
+            .unwrap();
+        assert!(!controller.snapshot(&host).dirty);
+        assert!(controller.poll_pending_save());
+        controller.flush_pending_save();
+        assert!(!controller.poll_pending_save());
+
+        let reopened = AudioStudioController::open(directory.path());
+        let gain = reopened
+            .settings()
+            .graph
+            .node(&NodeId::new("gain-mic-game"))
+            .unwrap();
+        assert!(matches!(
+            gain.kind,
+            AudioNodeKind::Processing {
+                processor: AudioProcessor::Gain { gain_db }
+            } if (gain_db - 4.5).abs() < f32::EPSILON
+        ));
+    }
 }
 
 impl AudioStudioController {
@@ -512,6 +572,7 @@ impl AudioStudioController {
                 settings,
                 lifecycle: AudioStudioLifecycle::Inactive,
                 dirty: false,
+                pending_save_deadline: None,
                 last_error: None,
                 next_request_id: 1,
                 graph_revision: 0,
@@ -526,6 +587,7 @@ impl AudioStudioController {
                 settings: AudioStudioSettings::default(),
                 lifecycle: AudioStudioLifecycle::Inactive,
                 dirty: false,
+                pending_save_deadline: None,
                 last_error: Some(error.to_string()),
                 next_request_id: 1,
                 graph_revision: 0,
@@ -651,18 +713,18 @@ impl AudioStudioController {
                 self.settings
                     .select_graph(&id)
                     .map_err(AudioStudioControllerError::InvalidEdit)?;
-                self.dirty = true;
+                self.persist_immediately();
             }
             AudioStudioUiAction::NewGraph | AudioStudioUiAction::DuplicateGraph => {
                 self.settings
                     .create_graph(matches!(action, AudioStudioUiAction::DuplicateGraph));
-                self.dirty = true;
+                self.persist_immediately();
             }
             AudioStudioUiAction::DeleteGraph => {
                 self.settings
                     .delete_selected_graph()
                     .map_err(AudioStudioControllerError::InvalidEdit)?;
-                self.dirty = true;
+                self.persist_immediately();
             }
             AudioStudioUiAction::RenameGraph(name) => {
                 if self.settings.graph.id.0 == super::DEFAULT_AUDIO_GRAPH_ID {
@@ -677,11 +739,11 @@ impl AudioStudioController {
                     ));
                 }
                 self.settings.graph.name = name.into();
-                self.dirty = true;
+                self.persist_immediately();
             }
             AudioStudioUiAction::ResetToDefault => {
                 self.settings.reset_selected_graph();
-                self.dirty = true;
+                self.persist_immediately();
             }
             AudioStudioUiAction::ReplaceSelectedGraph(graph) => {
                 if graph.id != self.settings.graph.id {
@@ -691,7 +753,7 @@ impl AudioStudioController {
                 }
                 self.settings.graph = graph;
                 self.settings.normalize();
-                self.dirty = true;
+                self.persist_immediately();
             }
             AudioStudioUiAction::AddNode(node) => {
                 let graph = self.selected_graph_mut();
@@ -703,17 +765,28 @@ impl AudioStudioController {
                 }
                 graph.nodes.push(node);
                 graph.initialize_source_gates();
-                self.dirty = true;
+                self.persist_immediately();
             }
             AudioStudioUiAction::UpdateNode(node) => {
                 let graph = self.selected_graph_mut();
                 let Some(existing) = graph.nodes.iter_mut().find(|item| item.id == node.id) else {
                     return Err(AudioStudioControllerError::NodeNotFound(node.id));
                 };
+                let continuous_processor_tweak = existing.bypassed == node.bypassed
+                    && existing.label == node.label
+                    && matches!(existing.kind, AudioNodeKind::Processing { .. })
+                    && matches!(node.kind, AudioNodeKind::Processing { .. });
                 *existing = node;
-                self.dirty = true;
+                if continuous_processor_tweak {
+                    self.schedule_save();
+                } else {
+                    self.persist_immediately();
+                }
             }
-            AudioStudioUiAction::RemoveNode(node_id) => self.remove_node(node_id)?,
+            AudioStudioUiAction::RemoveNode(node_id) => {
+                self.remove_node(node_id)?;
+                self.persist_immediately();
+            }
             AudioStudioUiAction::SetNodeDevice { node_id, device_id } => {
                 if let Some(owner) = &host_audio.translation_workflow_locked_by
                     && self.selected_graph().reaches_asr_sink(&node_id)
@@ -742,7 +815,7 @@ impl AudioStudioController {
                         ));
                     }
                 }
-                self.dirty = true;
+                self.persist_immediately();
             }
             AudioStudioUiAction::SetSystemAudioCapture { node_id, capture } => {
                 if let Some(owner) = &host_audio.translation_workflow_locked_by
@@ -764,7 +837,7 @@ impl AudioStudioController {
                     ));
                 };
                 *current = capture;
-                self.dirty = true;
+                self.persist_immediately();
             }
             AudioStudioUiAction::SetNodeVoiceMeeterBus { node_id, bus } => {
                 let graph = self.selected_graph_mut();
@@ -783,7 +856,7 @@ impl AudioStudioController {
                     ));
                 };
                 *voicemeeter_bus = bus;
-                self.dirty = true;
+                self.persist_immediately();
             }
             AudioStudioUiAction::SetNodeGain { node_id, gain_db } => {
                 let graph = self.selected_graph_mut();
@@ -804,7 +877,7 @@ impl AudioStudioController {
                     ));
                 };
                 *current_db = gain_db;
-                self.dirty = true;
+                self.schedule_save();
             }
             AudioStudioUiAction::SetNoiseGateThreshold {
                 node_id,
@@ -833,7 +906,7 @@ impl AudioStudioController {
                     ));
                 };
                 *current = threshold_db;
-                self.dirty = true;
+                self.schedule_save();
             }
             AudioStudioUiAction::MoveNode { node_id, position } => {
                 let node = self
@@ -842,8 +915,10 @@ impl AudioStudioController {
                     .iter_mut()
                     .find(|node| node.id == node_id)
                     .ok_or(AudioStudioControllerError::NodeNotFound(node_id))?;
-                node.position = position;
-                self.dirty = true;
+                if node.position != position {
+                    node.position = position;
+                    self.persist_immediately();
+                }
             }
             AudioStudioUiAction::Connect { from, to } => {
                 if let Some(owner) = &host_audio.translation_workflow_locked_by
@@ -853,7 +928,8 @@ impl AudioStudioController {
                         "the translation pipeline is currently in use by {owner}"
                     )));
                 }
-                self.connect(from, to)?
+                self.connect(from, to)?;
+                self.persist_immediately();
             }
             AudioStudioUiAction::Rewire { link_id, from, to } => {
                 if let Some(owner) = &host_audio.translation_workflow_locked_by
@@ -865,7 +941,8 @@ impl AudioStudioController {
                         "the translation pipeline is currently in use by {owner}"
                     )));
                 }
-                self.rewire(link_id, from, to)?
+                self.rewire(link_id, from, to)?;
+                self.persist_immediately();
             }
             AudioStudioUiAction::DeleteLink(link_id) => {
                 if let Some(owner) = &host_audio.translation_workflow_locked_by
@@ -876,7 +953,8 @@ impl AudioStudioController {
                         "the translation pipeline is currently in use by {owner}"
                     )));
                 }
-                self.delete_link(link_id)?
+                self.delete_link(link_id)?;
+                self.persist_immediately();
             }
             AudioStudioUiAction::SetLinkEnabled { link_id, enabled } => {
                 if let Some(owner) = &host_audio.translation_workflow_locked_by
@@ -887,11 +965,12 @@ impl AudioStudioController {
                         "the translation pipeline is currently in use by {owner}"
                     )));
                 }
-                self.set_link_enabled(link_id, enabled)?
+                self.set_link_enabled(link_id, enabled)?;
+                self.persist_immediately();
             }
             AudioStudioUiAction::SetDeviceDefaults(defaults) => {
                 self.settings.device_defaults = defaults;
-                self.dirty = true;
+                self.persist_immediately();
             }
             AudioStudioUiAction::Save => self.save()?,
             AudioStudioUiAction::DiscoverApplications => {
@@ -1011,7 +1090,7 @@ impl AudioStudioController {
                     && let AudioNodeKind::Media { source: value, .. } = &mut node.kind
                 {
                     *value = Some(source);
-                    self.dirty = true;
+                    self.persist_immediately();
                     self.graph_revision = self.graph_revision.saturating_add(1);
                     self.failed_graph_revision = None;
                 }
@@ -1023,6 +1102,7 @@ impl AudioStudioController {
     /// host to tear down the only active route during application shutdown.
     #[allow(dead_code)]
     pub fn shutdown(&mut self) -> Option<AudioStudioHostAction> {
+        self.flush_pending_save();
         let (request_id, graph_id) = match &self.lifecycle {
             AudioStudioLifecycle::Activating {
                 request_id,
@@ -1042,10 +1122,43 @@ impl AudioStudioController {
     }
 
     pub fn save(&mut self) -> Result<(), AudioStudioPersistenceError> {
+        self.pending_save_deadline = None;
         self.settings.normalize();
         self.repository.save(&self.settings)?;
         self.dirty = false;
         Ok(())
+    }
+
+    fn schedule_save(&mut self) {
+        self.pending_save_deadline =
+            Some(std::time::Instant::now() + std::time::Duration::from_millis(250));
+    }
+
+    fn persist_immediately(&mut self) {
+        if let Err(error) = self.save() {
+            self.dirty = true;
+            self.last_error = Some(error.to_string());
+        }
+    }
+
+    /// Flushes any debounced parameter save whose deadline has elapsed.
+    /// Returns `true` while a debounced save is still waiting to fire.
+    pub fn poll_pending_save(&mut self) -> bool {
+        let Some(deadline) = self.pending_save_deadline else {
+            return false;
+        };
+        if std::time::Instant::now() >= deadline {
+            self.persist_immediately();
+            false
+        } else {
+            true
+        }
+    }
+
+    pub fn flush_pending_save(&mut self) {
+        if self.pending_save_deadline.is_some() || self.dirty {
+            self.persist_immediately();
+        }
     }
 
     /// Makes rendered output a direct consequence of the enabled graph. A
@@ -1335,7 +1448,6 @@ impl AudioStudioController {
             graph.links.pop();
             return Err(AudioStudioControllerError::InvalidConnection(validation));
         }
-        self.dirty = true;
         Ok(())
     }
 
@@ -1346,7 +1458,6 @@ impl AudioStudioController {
         if graph.links.len() == old_len {
             return Err(AudioStudioControllerError::LinkNotFound(link_id));
         }
-        self.dirty = true;
         Ok(())
     }
 
@@ -1378,7 +1489,6 @@ impl AudioStudioController {
                     .enabled = previous;
                 return Err(AudioStudioControllerError::InvalidConnection(validation));
             }
-            self.dirty = true;
         }
         Ok(())
     }
@@ -1413,7 +1523,6 @@ impl AudioStudioController {
             graph.links.insert(index, previous);
             return Err(AudioStudioControllerError::InvalidConnection(validation));
         }
-        self.dirty = true;
         Ok(())
     }
 
@@ -1427,7 +1536,6 @@ impl AudioStudioController {
         graph
             .links
             .retain(|link| link.from.node_id != node_id && link.to.node_id != node_id);
-        self.dirty = true;
         Ok(())
     }
 

@@ -101,6 +101,10 @@ pub enum Action {
         source: String,
         source_lang: String,
     },
+    RemoveWords {
+        folder: i64,
+        words: Vec<(String, String)>,
+    },
     Update {
         id: i64,
         folder: i64,
@@ -113,12 +117,15 @@ pub enum Action {
         name: String,
     },
     DeleteFolder(i64),
+    Export {
+        folder: i64,
+    },
 }
 impl Action {
     pub fn mutates(&self) -> bool {
         !matches!(
             self,
-            Self::Folders(_) | Self::Page { .. } | Self::Detail { .. }
+            Self::Folders(_) | Self::Page { .. } | Self::Detail { .. } | Self::Export { .. }
         )
     }
 }
@@ -140,6 +147,7 @@ pub enum Output {
         entry: Entry,
     },
     Detail(Vec<Translation>),
+    Exported(Vec<Entry>),
     Changed,
 }
 

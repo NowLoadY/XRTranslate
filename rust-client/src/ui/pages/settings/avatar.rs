@@ -122,13 +122,27 @@ pub(super) fn render(ui: &mut egui::Ui, appearance: &mut Appearance, language: U
         radius,
         pose,
     );
-    ui.painter().text(
-        rect.center_bottom() - egui::vec2(0.0, 20.0),
-        Align2::CENTER_CENTER,
-        tr(language, "Drag to rotate"),
-        FontId::proportional(12.0),
-        theme::text_weak(),
+    let orbit_hover = AnimationSystem::hover(
+        ui.ctx(),
+        id.with("orbit_hint"),
+        drag.hovered() || drag.dragged(),
     );
+    let hint_center = rect.center_bottom() - egui::vec2(0.0, 20.0);
+    let hint_color = theme::text_weak().lerp_to_gamma(theme::primary(), orbit_hover);
+    let arc_points: Vec<_> = (0..=24)
+        .map(|step| {
+            let t = -0.78 + 1.56 * (step as f32 / 24.0);
+            hint_center + egui::vec2(t.sin() * 24.0, t.cos() * 4.5 - 3.0)
+        })
+        .collect();
+    let hint_stroke = Stroke::new(1.5, hint_color);
+    ui.painter().add(egui::Shape::line(arc_points.clone(), hint_stroke));
+    if let (Some(&left), Some(&right)) = (arc_points.first(), arc_points.last()) {
+        ui.painter().line_segment([left, left + egui::vec2(4.5, -2.0)], hint_stroke);
+        ui.painter().line_segment([left, left + egui::vec2(2.5, 3.5)], hint_stroke);
+        ui.painter().line_segment([right, right + egui::vec2(-4.5, -2.0)], hint_stroke);
+        ui.painter().line_segment([right, right + egui::vec2(-2.5, 3.5)], hint_stroke);
+    }
 
     let mut changed = false;
     for socket in Socket::AVAILABLE {
@@ -144,20 +158,34 @@ pub(super) fn render(ui: &mut egui::Ui, appearance: &mut Appearance, language: U
                 _ => "Scarf",
             },
         );
+        let equipped = appearance.selected(socket).is_some();
         let response = ui
             .put(
                 Rect::from_center_size(marker, Vec2::splat(32.0)),
-                egui::Button::new(egui::RichText::new("+").size(23.0))
-                    .fill(Color32::from_white_alpha(235))
-                    .stroke(Stroke::new(
-                        1.0,
-                        if appearance.selected(socket).is_some() {
-                            theme::primary()
+                egui::Button::new(
+                    egui::RichText::new(if equipped { "✓" } else { "+" })
+                        .size(if equipped { 15.0 } else { 22.0 })
+                        .strong()
+                        .color(if equipped {
+                            Color32::WHITE
                         } else {
-                            theme::border()
-                        },
-                    ))
-                    .corner_radius(16.0),
+                            theme::text_strong()
+                        }),
+                )
+                .fill(if equipped {
+                    theme::primary()
+                } else {
+                    Color32::from_white_alpha(235)
+                })
+                .stroke(Stroke::new(
+                    1.0,
+                    if equipped {
+                        theme::primary_dark()
+                    } else {
+                        theme::border()
+                    },
+                ))
+                .corner_radius(16.0),
             )
             .on_hover_text(label);
         let response = automation::button_response(ui, response.id, label, true, response);

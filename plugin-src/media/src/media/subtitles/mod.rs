@@ -513,6 +513,20 @@ impl SubtitleTimeline {
         &self.cues
     }
 
+    pub(super) fn insert_blank_cue(&mut self, mut cue: SubtitleCue) -> usize {
+        cue.normalize_text();
+        let id = cue.id.clone();
+        self.metadata
+            .insert(id.clone(), SubtitleMetadata::authored());
+        self.cues.push(cue);
+        self.cues.sort_by_key(|c| c.start_ms);
+        self.revision = self.revision.wrapping_add(1);
+        self.cues
+            .iter()
+            .position(|c| c.id == id)
+            .unwrap_or_default()
+    }
+
     pub(super) fn remove_cue(&mut self, id: &str) -> bool {
         let Some(index) = self.cues.iter().position(|cue| cue.id == id) else {
             return false;

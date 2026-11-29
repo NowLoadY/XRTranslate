@@ -64,7 +64,7 @@ impl Plugin for App {
             inference.requests.poll();
             let notices = ui::notifications::Notifications::default();
             self.page
-                .poll_examples(archive, &notices, cap.language, &self.ui);
+                .poll_examples(archive, inference, &notices, cap.language, &self.ui);
             for (message, details) in notices.take_pending() {
                 context.event(
                     "notice",

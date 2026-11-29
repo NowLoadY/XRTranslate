@@ -26,18 +26,8 @@ pub(super) fn render(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
         app.history_archive.set_enabled(save);
         app.save_settings();
     }
-    ui.weak(tr(
-        language,
-        "Saving starts when enabled. Turning it off keeps existing records.",
-    ));
     ui.add_space(10.0);
     let archive = &mut app.history_archive;
-    if !archive.saved {
-        ui.weak(tr(
-            language,
-            "The latest 1,000 translations from this session.",
-        ));
-    }
     crate::ui::layout::flow_row(ui, |ui| {
         if components::segmented_switch(
             ui,
@@ -61,11 +51,17 @@ pub(super) fn render(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
         {
             archive.date_delete_open = !archive.date_delete_open;
         }
+        if !archive.saved {
+            ui.weak(tr(
+                language,
+                "The latest 1,000 translations from this session.",
+            ));
+        }
     });
     if archive.date_delete_open {
         render_date_deletion(archive, ui, language);
-        ui.add_space(8.0);
     }
+    ui.add_space(6.0);
     let before = archive.query.clone();
     components::search_bar(
         ui,
@@ -171,47 +167,62 @@ pub(super) fn render(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
 }
 
 fn render_date_deletion(archive: &mut Archive, ui: &mut egui::Ui, language: UiLanguage) {
-    components::card(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(tr(
-            language,
-            "Delete all history in this date range, including both days, using local time.",
-        ));
-        crate::ui::layout::responsive_columns(ui, 2, 170.0, |ui, index| {
-            let (label, date) = if index == 0 {
-                ("Start date", &mut archive.date_from)
-            } else {
-                ("End date", &mut archive.date_through)
-            };
-            ui.label(tr(language, label));
-            components::input_field(ui, date, &format!("{} (YYYY-MM-DD)", tr(language, label)));
-        });
-        ui.add_space(8.0);
-        if components::secondary_button_enabled(
-            ui,
-            tr(language, "Review deletion"),
-            !archive.deleting()
-                && !archive.date_from.trim().is_empty()
-                && !archive.date_through.trim().is_empty(),
-        )
-        .clicked()
-        {
-            let from = archive.date_from.trim().to_owned();
-            let through = archive.date_through.trim().to_owned();
-            let description = format!(
-                "{from} — {through}\n{}",
-                tr(
-                    language,
-                    "All translations in this date range, regardless of the search keyword."
+    let mut review = false;
+    let mut cancel = false;
+    let can_review = std::cell::Cell::new(false);
+    let closed = crate::ui::modal::dialog_with_width(
+        ui.ctx(),
+        ui.make_persistent_id("archive_delete_by_date"),
+        language,
+        tr(language, "Delete by date"),
+        400.0,
+        |ui| {
+            crate::ui::layout::responsive_columns(ui, 2, 160.0, |ui, index| {
+                let (label, date) = if index == 0 {
+                    ("Start date", &mut archive.date_from)
+                } else {
+                    ("End date", &mut archive.date_through)
+                };
+                ui.strong(tr(language, label));
+                components::input_field(ui, date, "YYYY-MM-DD");
+            });
+            can_review.set(
+                !archive.deleting()
+                    && !archive.date_from.trim().is_empty()
+                    && !archive.date_through.trim().is_empty(),
+            );
+        },
+        |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                review = components::danger_button_enabled(
+                    ui,
+                    tr(language, "Review deletion"),
+                    can_review.get(),
                 )
-            );
-            archive.prepare_delete(
-                DeleteSelection::Dates { from, through },
-                description,
-                ui.ctx(),
-            );
-        }
-    });
+                .clicked();
+                cancel = components::secondary_button(ui, tr(language, "Cancel")).clicked();
+            });
+        },
+    );
+    if review {
+        let from = archive.date_from.trim().to_owned();
+        let through = archive.date_through.trim().to_owned();
+        let description = format!(
+            "{from} — {through}\n{}",
+            tr(
+                language,
+                "All translations in this date range, regardless of the search keyword."
+            )
+        );
+        archive.date_delete_open = false;
+        archive.prepare_delete(
+            DeleteSelection::Dates { from, through },
+            description,
+            ui.ctx(),
+        );
+    } else if closed || cancel {
+        archive.date_delete_open = false;
+    }
 }
 
 fn render_delete_confirmation(archive: &mut Archive, ui: &mut egui::Ui, language: UiLanguage) {

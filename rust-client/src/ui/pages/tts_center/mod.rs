@@ -154,7 +154,11 @@ pub fn render(
                                                     language,
                                                     if playing { "Stop" } else { "Preview voice" },
                                                 ),
-                                                xrtranslate_client_core::ui::icon!("music.svg"),
+                                                if playing {
+                                                    xrtranslate_client_core::ui::icon!("stop.svg")
+                                                } else {
+                                                    xrtranslate_client_core::ui::icon!("play.svg")
+                                                },
                                             )
                                             .on_hover_text(preview::phrase(voice).1)
                                         })
@@ -247,7 +251,11 @@ pub fn render(
                                             components::icon_button(
                                                 ui,
                                                 label,
-                                                xrtranslate_client_core::ui::icon!("music.svg"),
+                                                if playing {
+                                                    xrtranslate_client_core::ui::icon!("stop.svg")
+                                                } else {
+                                                    xrtranslate_client_core::ui::icon!("play.svg")
+                                                },
                                             )
                                         })
                                         .inner;

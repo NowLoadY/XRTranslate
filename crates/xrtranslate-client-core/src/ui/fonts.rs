@@ -364,3 +364,58 @@ fn system_fonts(bold: bool) -> Vec<(&'static str, std::path::PathBuf, u32, &'sta
     })
     .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multilingual_fonts_render_osc_source_prefix_pictographs_without_tofu() {
+        let ctx = egui::Context::default();
+        configure_multilingual_fonts(&ctx);
+        // U+FFFE is guaranteed noncharacter (.notdef tofu); 🎤, 🔊, 💬 must each
+        // resolve to real glyphs rather than sharing the .notdef box.
+        let mut uvs = Vec::new();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            for sample in ["\u{FFFE}", "🎤", "🔊", "💬"] {
+                let galley = ui.painter().layout_no_wrap(
+                    sample.to_owned(),
+                    egui::FontId::proportional(16.0),
+                    egui::Color32::BLACK,
+                );
+                let glyph = &galley.rows[0].row.glyphs[0];
+                uvs.push(glyph.uv_rect);
+            }
+        });
+        let _ = ctx.tessellate(output.shapes, output.pixels_per_point);
+        output.textures_delta.clear();
+
+        let mut resolved_uvs = Vec::new();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            for sample in ["\u{FFFE}", "🎤", "🔊", "💬"] {
+                let galley = ui.painter().layout_no_wrap(
+                    sample.to_owned(),
+                    egui::FontId::proportional(16.0),
+                    egui::Color32::BLACK,
+                );
+                let glyph = &galley.rows[0].row.glyphs[0];
+                resolved_uvs.push((sample, glyph.uv_rect.min, glyph.uv_rect.max, glyph.size()));
+            }
+        });
+        let _ = ctx.tessellate(output.shapes, output.pixels_per_point);
+        output.textures_delta.clear();
+
+        let tofu = resolved_uvs[0];
+        for &(sample, min, max, size) in &resolved_uvs[1..] {
+            assert!(
+                size.x > 0.0 && size.y > 0.0,
+                "Expected non-empty glyph for {sample}"
+            );
+            assert_ne!(
+                (min, max),
+                (tofu.1, tofu.2),
+                "Pictograph {sample} fell back to .notdef tofu!"
+            );
+        }
+    }
+}

@@ -1,7 +1,6 @@
 use super::{
     Page,
     examples::{self, Step},
-    more_button,
 };
 use crate::{
     archive::{
@@ -24,25 +23,42 @@ impl Page {
         ask: &mut crate::Inference,
     ) {
         let detail = self.detail.take().unwrap();
-        let mut back = false;
+        let escape_back = self.word_edit.is_none()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && !ui.ctx().text_edit_focused()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let mut back = escape_back;
         ui.horizontal(|ui| {
-            back = components::back_button(ui, tr(language, "Back to vocabulary")).clicked();
+            back |= components::back_button(ui, tr(language, "Back to vocabulary")).clicked();
             ui.weak(tr(language, "Vocabulary"));
             if self.pending.is_some() {
                 ui.spinner();
             }
         });
-        ui.add_space(24.0);
+        ui.add_space(18.0);
         language_label(ui, &detail.source_lang, language);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(&detail.source)
-                    .size(32.0)
-                    .color(theme::text_strong()),
-            )
-            .wrap(),
-        );
-        ui.add_space(28.0);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if components::copy_button(ui, tr(language, "Copy word")).clicked() {
+                    ui.ctx().copy_text(detail.source.clone());
+                }
+                let headword_width = ui.available_width().max(40.0);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_max_width(headword_width);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&detail.source)
+                                .size(30.0)
+                                .strong()
+                                .color(theme::text_strong()),
+                        )
+                        .wrap()
+                        .selectable(true),
+                    );
+                });
+            });
+        });
+        ui.add_space(20.0);
         let busy = self.pending.is_some();
         let mut action = None;
         egui::ScrollArea::vertical()
@@ -51,88 +67,108 @@ impl Page {
             .show(ui, |ui| {
                 for row in &detail.rows {
                     ui.push_id(row.id, |ui| {
-                        egui::Frame::new()
-                            .inner_margin(20)
-                            .corner_radius(18)
-                            .fill(theme::surface_subtle())
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                language_label(ui, &row.entry.target_lang, language);
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    let width = (ui.available_width()
-                                        - 64.0
-                                        - ui.spacing().item_spacing.x * 2.0)
-                                        .max(0.0);
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(width, 32.0),
-                                        egui::Layout::top_down(egui::Align::Min),
-                                        |ui| {
-                                            ui.set_width(width);
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(
-                                                        if row.entry.translated.is_empty() {
-                                                            tr(language, "No translation yet")
-                                                        } else {
-                                                            &row.entry.translated
-                                                        },
-                                                    )
-                                                    .size(23.0)
-                                                    .color(theme::text_strong()),
-                                                )
-                                                .wrap(),
+                        components::card(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            language_label(ui, &row.entry.target_lang, language);
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.add_enabled_ui(!busy, |ui| {
+                                            let del = components::delete_button(
+                                                ui,
+                                                tr(language, "Remove this translation"),
                                             );
-                                        },
-                                    );
-                                    if !row.entry.translated.is_empty()
-                                        && components::copy_button(
-                                            ui,
-                                            tr(language, "Copy translation"),
-                                        )
-                                        .clicked()
-                                    {
-                                        ui.ctx().copy_text(row.entry.translated.clone());
-                                    }
-                                    ui.add_enabled_ui(!busy, |ui| {
-                                        let more = more_button(ui, language);
-                                        egui::Popup::menu(&more).show(|ui| {
-                                            if components::button(
+                                            egui::Popup::menu(&del).show(|ui| {
+                                                ui.label(tr(language, "Remove this translation"));
+                                                ui.horizontal(|ui| {
+                                                    if components::danger_button(
+                                                        ui,
+                                                        tr(language, "Delete"),
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        action = Some(Action::Remove(row.id));
+                                                        ui.close();
+                                                    }
+                                                    if components::secondary_button(
+                                                        ui,
+                                                        tr(language, "Cancel"),
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        ui.close();
+                                                    }
+                                                });
+                                            });
+                                            if components::edit_button(
                                                 ui,
                                                 tr(language, "Edit translation"),
                                             )
                                             .clicked()
                                             {
                                                 self.word_edit = Some((row.clone(), self.folder));
-                                                ui.close();
-                                            }
-                                            if components::button(
-                                                ui,
-                                                tr(language, "Remove this translation"),
-                                            )
-                                            .clicked()
-                                            {
-                                                action = Some(Action::Remove(row.id));
-                                                ui.close();
                                             }
                                         });
-                                    });
-                                });
-                                if self
-                                    .word_edit
-                                    .as_ref()
-                                    .is_some_and(|(edit, _)| edit.id == row.id)
-                                {
-                                    ui.add_space(18.0);
-                                    if let Some(update) = self.show_editor(ui, language, busy) {
-                                        action = Some(update);
-                                    }
-                                } else if row.entry.translated.is_empty() {
-                                    let running = self.examples.busy(&row.entry);
-                                    let supported = capabilities
-                                        .select(&row.entry.source_lang, &row.entry.target_lang)
-                                        .is_ok();
-                                    if components::secondary_button_enabled(
+                                        if !row.entry.translated.is_empty()
+                                            && components::copy_button(
+                                                ui,
+                                                tr(language, "Copy translation"),
+                                            )
+                                            .clicked()
+                                        {
+                                            ui.ctx().copy_text(row.entry.translated.clone());
+                                        }
+                                        let width = ui.available_width().max(40.0);
+                                        ui.with_layout(
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |ui| {
+                                                ui.set_width(width);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(
+                                                            if row.entry.translated.is_empty() {
+                                                                tr(language, "No translation yet")
+                                                            } else {
+                                                                &row.entry.translated
+                                                            },
+                                                        )
+                                                        .size(22.0)
+                                                        .strong()
+                                                        .color(
+                                                            if row.entry.translated.is_empty() {
+                                                                theme::text_weak()
+                                                            } else {
+                                                                theme::text_strong()
+                                                            },
+                                                        ),
+                                                    )
+                                                    .wrap()
+                                                    .selectable(true),
+                                                );
+                                            },
+                                        );
+                                    },
+                                );
+                            });
+                            if self
+                                .word_edit
+                                .as_ref()
+                                .is_some_and(|(edit, _)| edit.id == row.id)
+                            {
+                                ui.add_space(16.0);
+                                if let Some(update) = self.show_editor(ui, language, busy) {
+                                    action = Some(update);
+                                }
+                            } else if row.entry.translated.is_empty() {
+                                ui.add_space(10.0);
+                                let running = self.examples.busy(&row.entry);
+                                let supported = capabilities
+                                    .select(&row.entry.source_lang, &row.entry.target_lang)
+                                    .is_ok();
+                                ui.horizontal(|ui| {
+                                    if components::primary_button_enabled(
                                         ui,
                                         tr(language, "Translate word"),
                                         !busy && !running && supported,
@@ -154,11 +190,12 @@ impl Page {
                                     if running {
                                         ui.spinner();
                                     }
-                                } else {
-                                    self.show_example(ui, row, language, capabilities, ask, busy);
-                                }
-                            });
-                        ui.add_space(18.0);
+                                });
+                            } else {
+                                self.show_example(ui, row, language, capabilities, ask, busy);
+                            }
+                        });
+                        ui.add_space(14.0);
                     });
                 }
             });
@@ -182,25 +219,34 @@ impl Page {
     ) {
         let example = &row.example;
         if !example.sentence.is_empty() {
-            ui.add_space(22.0);
+            ui.add_space(18.0);
             ui.weak(tr(language, "Example sentence"));
             ui.add_space(4.0);
-            ui.add(egui::Label::new(egui::RichText::new(&example.sentence).size(18.0)).wrap());
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&example.sentence)
+                        .size(17.5)
+                        .color(theme::text_strong()),
+                )
+                .wrap()
+                .selectable(true),
+            );
         }
         if !example.back_translation.is_empty() {
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(&example.back_translation)
-                        .size(17.0)
-                        .color(theme::text_weak()),
+                        .size(16.0)
+                        .color(theme::text_normal()),
                 )
-                .wrap(),
+                .wrap()
+                .selectable(true),
             );
         }
         let running = self.examples.busy(&row.entry);
         let supported = examples::supported(&row.entry, capabilities);
-        ui.add_space(18.0);
+        ui.add_space(14.0);
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(!busy && !running && supported, |ui| {
                 if components::icon_button(
@@ -233,6 +279,16 @@ impl Page {
                         .start(row, Step::Translation, capabilities, ask, ui.ctx());
                 }
             });
+            if !example.sentence.is_empty()
+                && components::copy_button(ui, tr(language, "Copy example")).clicked()
+            {
+                let copied = if example.back_translation.is_empty() {
+                    example.sentence.clone()
+                } else {
+                    format!("{}\n{}", example.sentence, example.back_translation)
+                };
+                ui.ctx().copy_text(copied);
+            }
             if running {
                 ui.spinner();
             }
@@ -255,7 +311,9 @@ impl Page {
         let (row, folder) = self.word_edit.as_mut()?;
         let mut action = None;
         ui.weak(tr(language, "Original"));
-        let response = ui.add(
+        let response = components::text_edit_ui(
+            ui,
+            ("edit_word_original", row.id),
             egui::TextEdit::multiline(&mut row.entry.source)
                 .desired_rows(1)
                 .desired_width(f32::INFINITY),
@@ -268,7 +326,9 @@ impl Page {
         );
         ui.add_space(10.0);
         ui.weak(tr(language, "Translation"));
-        let response = ui.add(
+        let response = components::text_edit_ui(
+            ui,
+            ("edit_word_translation", row.id),
             egui::TextEdit::multiline(&mut row.entry.translated)
                 .desired_rows(2)
                 .desired_width(f32::INFINITY),
@@ -280,7 +340,13 @@ impl Page {
             response,
         );
         ui.add_space(12.0);
-        let mut cancel = false;
+        let valid = !row.entry.source.trim().is_empty();
+        let shortcut_save = !busy
+            && valid
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+        let mut cancel = !busy
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         ui.horizontal_wrapped(|ui| {
             let label = self
                 .folders
@@ -299,9 +365,9 @@ impl Page {
                     }
                 },
             );
-            let valid = !row.entry.source.trim().is_empty();
-            if components::secondary_button_enabled(ui, tr(language, "Save"), !busy && valid)
+            if components::primary_button_enabled(ui, tr(language, "Save"), !busy && valid)
                 .clicked()
+                || shortcut_save
             {
                 action = Some(Action::Update {
                     id: row.id,
@@ -309,7 +375,7 @@ impl Page {
                     entry: row.entry.clone(),
                 });
             }
-            cancel =
+            cancel |=
                 components::secondary_button_enabled(ui, tr(language, "Cancel"), !busy).clicked();
         });
         if cancel {

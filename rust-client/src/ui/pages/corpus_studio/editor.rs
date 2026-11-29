@@ -164,25 +164,27 @@ pub(super) fn render_inspector(
         ui.add_enabled_ui(!controller.pending, |ui| {
             let mut changed = false;
             ui.strong(tr(language, "Domain"));
-            if let Some(domain) = &mut form.new_domain {
-                ui.label(tr(language, "New domain"));
-                changed |= ui.add(egui::TextEdit::singleline(&mut domain.title)
-                    .id_salt("new_term_domain").desired_width(ui.available_width())
-                    .hint_text(tr(language, "Domain name")).char_limit(256)).changed();
-                let existing = snapshot.domains.iter().find(|existing|
-                    !is_wordbook_id(&existing.id) && existing.parent_id.is_none() && existing.title.trim().to_lowercase() == domain.title.trim().to_lowercase());
-                if let Some(existing) = existing {
-                    if components::button(ui, tr(language, "Use existing domain")).clicked() {
+            if form.new_domain.is_some() {
+                ui.horizontal(|ui| {
+                    ui.label(tr(language, "New domain"));
+                    if ui.small_button(tr(language, "Choose existing domain")).clicked() {
+                        form.new_domain = None;
+                        changed = true;
+                    }
+                });
+                if let Some(domain) = &mut form.new_domain {
+                    changed |= ui.add(egui::TextEdit::singleline(&mut domain.title)
+                        .id_salt("new_term_domain").desired_width(ui.available_width())
+                        .hint_text(tr(language, "Domain name")).char_limit(256)).changed();
+                    let existing = snapshot.domains.iter().find(|existing|
+                        !is_wordbook_id(&existing.id) && existing.parent_id.is_none() && existing.title.trim().to_lowercase() == domain.title.trim().to_lowercase());
+                    if let Some(existing) = existing
+                        && components::button(ui, tr(language, "Use existing domain")).clicked()
+                    {
                         node.domain_id = existing.id.clone();
                         form.new_domain = None;
                         changed = true;
                     }
-                } else {
-                    ui.weak(tr(language, "The domain is created when you save this term."));
-                }
-                if ui.small_button(tr(language, "Choose existing domain")).clicked() {
-                    form.new_domain = None;
-                    changed = true;
                 }
             } else {
                 changed |= domains::picker(ui, snapshot, language, &mut node.domain_id, &mut form.domain_search);
@@ -203,31 +205,37 @@ pub(super) fn render_inspector(
             let languages = form.languages.get_or_insert([primary, if primary == 1 { 0 } else { 1 }]);
             for position in 0..2 {
                 ui.push_id(("term_language", position), |ui| {
-                    egui::ComboBox::from_id_salt("language").selected_text(language_name(language, languages[position]))
-                        .show_ui(ui, |ui| {
-                            for index in 0..LANGUAGE_CODES.len() {
-                                if index != languages[1 - position] {
-                                    components::selectable_value(ui, &mut languages[position], index, language_name(language, index));
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_id_salt("language")
+                            .width(116.0)
+                            .selected_text(language_name(language, languages[position]))
+                            .show_ui(ui, |ui| {
+                                for index in 0..LANGUAGE_CODES.len() {
+                                    if index != languages[1 - position] {
+                                        components::selectable_value(ui, &mut languages[position], index, language_name(language, index));
+                                    }
                                 }
-                            }
-                        });
-                    let response = ui.add(egui::TextEdit::singleline(&mut node.values[languages[position]])
-                        .id_salt("value").desired_width(ui.available_width()).char_limit(512)
-                        .hint_text(tr(language, if position == 0 { "Enter a word or phrase" } else { "Translation (optional)" })));
-                    if position == 0 && form.focus_input {
-                        response.request_focus();
-                        form.focus_input = false;
-                    }
-                    changed |= response.changed();
+                            });
+                        let response = ui.add(egui::TextEdit::singleline(&mut node.values[languages[position]])
+                            .id_salt("value").desired_width(ui.available_width()).char_limit(512)
+                            .hint_text(tr(language, if position == 0 { "Enter a word or phrase" } else { "Translation (optional)" })));
+                        if position == 0 && form.focus_input {
+                            response.request_focus();
+                            form.focus_input = false;
+                        }
+                        changed |= response.changed();
+                    });
                 });
             }
             egui::CollapsingHeader::new(tr(language, "Other languages")).id_salt(("term_languages", &node.id))
                 .show(ui, |ui| {
                     for index in 0..LANGUAGE_CODES.len() {
                         if languages.contains(&index) { continue; }
-                        ui.label(language_name(language, index));
-                        changed |= ui.add(egui::TextEdit::singleline(&mut node.values[index])
-                            .desired_width(ui.available_width()).char_limit(512)).changed();
+                        ui.horizontal(|ui| {
+                            ui.add_sized([116.0, 22.0], egui::Label::new(language_name(language, index)).truncate());
+                            changed |= ui.add(egui::TextEdit::singleline(&mut node.values[index])
+                                .desired_width(ui.available_width()).char_limit(512)).changed();
+                        });
                     }
                 });
             changed |= form.aliases.render(ui, &mut node, language);
@@ -243,9 +251,8 @@ pub(super) fn render_inspector(
                 }
             }
             ui.add_space(8.0);
-            changed |= ui.checkbox(&mut node.inherit_domain, tr(language, "Follow domain rules")).changed();
+            changed |= components::checkbox(ui, &mut node.inherit_domain, tr(language, "Follow domain rules")).changed();
             if node.inherit_domain {
-                ui.weak(tr(language, "Adding or moving a term into a domain is enough. No word-to-word connections are needed."));
                 if form.new_domain.is_none() {
                     ui.weak(domain_rules::summary(snapshot, &node.domain_id, language));
                 }
@@ -254,8 +261,8 @@ pub(super) fn render_inspector(
             }
             egui::CollapsingHeader::new(tr(language, "Advanced settings")).id_salt(("term_advanced", &node.id))
                 .show(ui, |ui| {
-                    changed |= ui.checkbox(&mut node.enabled, tr(language, "Enabled")).changed();
-                    changed |= ui.checkbox(&mut node.promptable, tr(language, "Include in prompts")).changed();
+                    changed |= components::checkbox(ui, &mut node.enabled, tr(language, "Enabled")).changed();
+                    changed |= components::checkbox(ui, &mut node.promptable, tr(language, "Include in prompts")).changed();
                     if !node.promptable { ui.weak(tr(language, "Cue words activate other terms without being offered as translations.")); }
                     ui.label(tr(language, "Source title / note"));
                     changed |= ui.add(egui::TextEdit::singleline(&mut node.title)
@@ -308,7 +315,6 @@ pub(super) fn render_inspector(
                 egui::CollapsingHeader::new(tr(language, "Connections")).id_salt(("outgoing_rules", &node.id))
                     .show(ui, |ui| {
                         if components::secondary_button(ui, tr(language, "Add related term")).clicked() { action = Some(Action::Related); }
-                        ui.weak(tr(language, "Creates a term in this domain, with this word as its cue."));
                         for edge in snapshot.edges.iter().filter(|edge| edge.source_id == node.id) {
                             ui.label(format!("{} → {} · {}", node_label(&node, language),
                                 endpoint_label(snapshot, &edge.target_id, language),

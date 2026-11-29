@@ -20,7 +20,9 @@ pub(in crate::media::ui) fn render_detail(
     {
         ui_director::egui::record_location(ui, &task.id, &task.title);
     }
-    let blocked = controller.pending_subtitle_change.is_some();
+    let blocked = controller.pending_subtitle_change.is_some()
+        || controller.pending_delete_task.is_some()
+        || controller.pending_rename_task.is_some();
     let mut action = ui
         .add_enabled_ui(!blocked, |ui| {
             render_detail_contents(controller, snapshot, ui)
@@ -30,9 +32,26 @@ pub(in crate::media::ui) fn render_detail(
     if !blocked
         && controller.can_play()
         && !ui.ctx().text_edit_focused()
-        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Space))
+        && !egui::Popup::is_any_open(ui.ctx())
+        && !ui.ctx().egui_wants_keyboard_input()
     {
-        controller.toggle_play();
+        if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
+            controller.toggle_play();
+        }
+        for (key, offset) in [
+            (egui::Key::ArrowLeft, -5_000_i64),
+            (egui::Key::ArrowRight, 5_000_i64),
+        ] {
+            if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key)) {
+                let duration = controller.get_duration_ms();
+                if duration > 0 {
+                    controller.seek_to(
+                        (controller.get_time_ms() + offset).clamp(0, duration),
+                        false,
+                    );
+                }
+            }
+        }
     }
     if controller.subtitles.count() > 0
         && matches!(
@@ -125,6 +144,16 @@ fn render_detail_contents(
                         }
                     },
                 );
+            }
+            if let Some(id) = controller.active_task_id.clone()
+                && ui
+                    .add_enabled_ui(controller.subtitle_edit.is_none(), |ui| {
+                        components::edit_button(ui, tr(language, "Rename task"))
+                    })
+                    .inner
+                    .clicked()
+            {
+                controller.pending_rename_task = Some((id, title.clone()));
             }
         });
         if export_speech && let Some((speech_path, speech_language, _)) = speech {

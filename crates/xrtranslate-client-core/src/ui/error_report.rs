@@ -121,7 +121,7 @@ mod tests {
             }),
         );
         for _ in 0..3 {
-            let output = ctx.run_ui(Default::default(), |ui| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
                 let report = for_error(ui.ctx(), "Request failed", None);
                 assert_eq!(report.0.lock().text, "snapshot 0");
                 crate::ui::components::error_actions(
@@ -130,15 +130,18 @@ mod tests {
                     "Request failed",
                 );
             });
+            output.textures_delta.clear();
             assert!(output.platform_output.commands.is_empty());
         }
         assert_eq!(captures.load(Ordering::Relaxed), 1);
         for _ in 0..2 {
-            let _ = ctx.run_ui(Default::default(), |_| {});
+            let mut output = ctx.run_ui(Default::default(), |_| {});
+            output.textures_delta.clear();
         }
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
             for_error(ui.ctx(), "Request failed", None);
         });
+        output.textures_delta.clear();
         assert_eq!(captures.load(Ordering::Relaxed), 2);
     }
 

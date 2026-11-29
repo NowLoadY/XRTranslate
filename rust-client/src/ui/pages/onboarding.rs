@@ -354,25 +354,74 @@ fn render_qq_group_dialog(ctx: &egui::Context, language: i18n::UiLanguage) {
     }
 
     let mut close = false;
-    let dismissed = crate::ui::modal::dialog(
+    let copied_id = id.with("copied_at");
+    let now = ctx.input(|i| i.time);
+    let copied = ctx
+        .data(|data| data.get_temp::<f64>(copied_id))
+        .is_some_and(|at| now - at < 1.2);
+    let dismissed = crate::ui::modal::dialog_with_width(
         ctx,
         id,
         language,
         i18n::tr(language, "QQ group"),
+        320.0,
         |ui| {
-            ui.label(
-                RichText::new(i18n::tr(language, "Group number"))
-                    .small()
-                    .color(theme::text_weak()),
-            );
-            ui.label(RichText::new(QQ_GROUP_NUMBER).size(20.0).strong());
+            let card = egui::Frame::new()
+                .fill(theme::surface_control())
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    if copied {
+                        theme::primary().gamma_multiply(0.75)
+                    } else {
+                        theme::border()
+                    },
+                ))
+                .corner_radius(egui::CornerRadius::same(12))
+                .inner_margin(egui::Margin::symmetric(14, 12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(
+                                RichText::new(i18n::tr(language, "Group number"))
+                                    .small()
+                                    .color(theme::text_weak()),
+                            );
+                            ui.label(
+                                RichText::new(QQ_GROUP_NUMBER)
+                                    .size(20.0)
+                                    .strong()
+                                    .color(theme::text_strong()),
+                            );
+                        });
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if components::copy_button(
+                                    ui,
+                                    i18n::tr(language, if copied { "Copied" } else { "Copy number" }),
+                                )
+                                .clicked()
+                                {
+                                    ctx.copy_text(QQ_GROUP_NUMBER.to_owned());
+                                    ctx.data_mut(|data| data.insert_temp(copied_id, now));
+                                }
+                            },
+                        );
+                    });
+                })
+                .response
+                .interact(egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if card.clicked() {
+                ctx.copy_text(QQ_GROUP_NUMBER.to_owned());
+                ctx.data_mut(|data| data.insert_temp(copied_id, now));
+            }
         },
         |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if components::copy_button(ui, i18n::tr(language, "Copy number")).clicked() {
-                    ctx.copy_text(QQ_GROUP_NUMBER.to_owned());
-                }
-                close = components::secondary_button(ui, i18n::tr(language, "Close")).clicked();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                close = components::primary_button(ui, i18n::tr(language, "Close")).clicked();
             });
         },
     );

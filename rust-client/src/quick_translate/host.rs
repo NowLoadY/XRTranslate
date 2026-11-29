@@ -308,6 +308,16 @@ impl XRTranslateApp {
                     }
                 }
             }
+            Action::Retry => {
+                let target = self.quick_translate.view.as_ref().and_then(|view| {
+                    (!view.target_lang.is_empty()).then(|| view.target_lang.clone())
+                });
+                let source = self.quick_translate.source();
+                if !source.is_empty() {
+                    self.stop_quick_translation();
+                    self.submit_quick_translation(source, target, ctx);
+                }
+            }
         }
         ctx.request_repaint();
     }

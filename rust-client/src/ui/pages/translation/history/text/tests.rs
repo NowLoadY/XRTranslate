@@ -156,7 +156,7 @@ impl Harness {
 
     fn frame(&mut self, events: Vec<egui::Event>) -> Vec<String> {
         self.time += 0.05;
-        let output = self.ctx.run_ui(
+        let mut output = self.ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
                 time: Some(self.time),
@@ -177,6 +177,7 @@ impl Harness {
                 );
             },
         );
+        output.textures_delta.clear();
         output
             .platform_output
             .commands
@@ -291,7 +292,7 @@ fn clicking_bubble_text_or_padding_copies_only_that_bubbles_body() {
     let mut frame = |events| {
         time += 0.05;
         let mut rects = Vec::new();
-        let output = ctx.run_ui(
+        let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -315,6 +316,7 @@ fn clicking_bubble_text_or_padding_copies_only_that_bubbles_body() {
                 }
             },
         );
+        output.textures_delta.clear();
         let copied = output
             .platform_output
             .commands

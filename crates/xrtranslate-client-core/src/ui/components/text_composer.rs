@@ -126,58 +126,104 @@ impl TextComposer {
                 let input_budget = context
                     .input_budget
                     .filter(|_| self.mode == TextMode::Translate);
-                if input_budget.is_some() || focused {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 16.0),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            if let Some(budget) = input_budget {
-                                context_settings = ui
-                                    .link(
-                                        egui::RichText::new(tr(context.language, "Settings"))
-                                            .size(11.0),
-                                    )
-                                    .on_hover_text(tr(context.language, "Context length"))
-                                    .clicked();
-                                context_indicator(ui, &self.text, budget, context.language);
-                            }
-                            if focused {
-                                ui.with_layout(
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(tr(
-                                                    context.language,
-                                                    "Enter to send · Shift+Enter for a new line",
-                                                ))
-                                                .size(11.0)
-                                                .color(theme::text_weak()),
-                                            )
-                                            .truncate(),
-                                        );
-                                    },
-                                );
-                            }
-                        },
-                    );
-                }
-                if context.allow_direct {
+                if input_budget.is_some() || context.allow_direct {
                     ui.horizontal_wrapped(|ui| {
-                        for (mode, label) in [
-                            (TextMode::Translate, "Translate"),
-                            (TextMode::Direct, "Direct"),
-                        ] {
-                            let label = tr(context.language, label);
-                            let response = ui
-                                .add_enabled_ui(!collecting, |ui| {
-                                    super::selectable_label(ui, self.mode == mode, label)
-                                })
-                                .inner;
-                            if response.clicked() {
-                                edited |= self.mode != mode;
-                                self.mode = mode;
-                            }
+                        if context.allow_direct {
+                            egui::Frame::new()
+                                .fill(theme::history_viewport().gamma_multiply(backdrop))
+                                .stroke(egui::Stroke::new(
+                                    1.0,
+                                    theme::border().gamma_multiply(0.4 * backdrop),
+                                ))
+                                .corner_radius(8)
+                                .inner_margin(2)
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    ui.horizontal(|ui| {
+                                        for (mode, label) in [
+                                            (TextMode::Translate, "Translate"),
+                                            (TextMode::Direct, "Direct"),
+                                        ] {
+                                            let label = tr(context.language, label);
+                                            let active = self.mode == mode;
+                                            let response = ui
+                                                .add_enabled_ui(!collecting, |ui| {
+                                                    let resp = ui.add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new(label)
+                                                                .size(11.5)
+                                                                .color(if active {
+                                                                    theme::primary_dark()
+                                                                } else {
+                                                                    theme::text_weak()
+                                                                })
+                                                                .strong(),
+                                                        )
+                                                        .fill(if active {
+                                                            theme::panel_fill(
+                                                                ui.ctx(),
+                                                                egui::Color32::WHITE,
+                                                            )
+                                                        } else {
+                                                            egui::Color32::TRANSPARENT
+                                                        })
+                                                        .stroke(if active {
+                                                            egui::Stroke::new(
+                                                                1.0,
+                                                                theme::border()
+                                                                    .gamma_multiply(0.45),
+                                                            )
+                                                        } else {
+                                                            egui::Stroke::NONE
+                                                        })
+                                                        .corner_radius(6)
+                                                        .min_size(egui::vec2(56.0, 22.0)),
+                                                    );
+                                                    ui_director::egui::Control::new(
+                                                        label,
+                                                        ui_director::egui::ElementKind::Button,
+                                                        ui_director::egui::ElementValue::Bool(
+                                                            active,
+                                                        ),
+                                                    )
+                                                    .response(ui, resp)
+                                                })
+                                                .inner;
+                                            if response.clicked() {
+                                                edited |= self.mode != mode;
+                                                self.mode = mode;
+                                            }
+                                        }
+                                    });
+                                });
+                        }
+                        if let Some(budget) = input_budget {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let settings_btn = ui
+                                        .add(
+                                            egui::Button::image(
+                                                egui::Image::new(egui::include_image!(
+                                                    "../../../resources/icons/settings.svg"
+                                                ))
+                                                .fit_to_exact_size(egui::vec2(13.0, 13.0))
+                                                .tint(theme::text_weak()),
+                                            )
+                                            .frame(false)
+                                            .min_size(egui::vec2(20.0, 20.0)),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text(tr(context.language, "Context length"));
+                                    context_settings = ui_director::egui::Control::button(tr(
+                                        context.language,
+                                        "Settings",
+                                    ))
+                                    .response(ui, settings_btn)
+                                    .clicked();
+                                    context_indicator(ui, &self.text, budget, context.language);
+                                },
+                            );
                         }
                     });
                 }
@@ -214,6 +260,10 @@ impl TextComposer {
                             tr(context.language, label),
                             available && !self.text.trim().is_empty(),
                         )
+                        .on_hover_text(tr(
+                            context.language,
+                            "Enter to send · Shift+Enter for a new line",
+                        ))
                         .clicked();
                         if waiting {
                             ui.spinner();
@@ -318,7 +368,11 @@ impl TextComposer {
 }
 
 fn context_indicator(ui: &mut egui::Ui, text: &str, budget: usize, language: UiLanguage) {
-    let used = xrtranslate_prompt::estimated_tokens(text.trim());
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let used = xrtranslate_prompt::estimated_tokens(trimmed);
     let exceeded = used > budget;
     let color = if exceeded {
         crate::ui::theme::danger()
@@ -331,36 +385,11 @@ fn context_indicator(ui: &mut egui::Ui, text: &str, budget: usize, language: UiL
     } else {
         format!("{} · ≈{remaining}", tr(language, "Context remaining"))
     };
-    let response = ui.scope(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-        let radius = 5.5;
-        ui.painter().circle_stroke(
-            rect.center(),
-            radius,
-            egui::Stroke::new(1.5, crate::ui::theme::border()),
-        );
-        let fraction = if exceeded {
-            1.0
-        } else {
-            remaining as f32 / budget.max(1) as f32
-        };
-        if fraction > 0.0 {
-            let points = (0..=32)
-                .map(|step| {
-                    let angle = -std::f32::consts::FRAC_PI_2
-                        + std::f32::consts::TAU * fraction * step as f32 / 32.0;
-                    rect.center() + egui::vec2(angle.cos(), angle.sin()) * radius
-                })
-                .collect();
-            ui.painter()
-                .add(egui::Shape::line(points, egui::Stroke::new(1.5, color)));
-        }
-        ui.label(egui::RichText::new(label).size(11.0).color(color));
-    });
-    response.response.on_hover_text(tr(
-        language,
-        "Estimated tokens available for one translation. Longer text is split automatically.",
-    ));
+    ui.label(egui::RichText::new(label).size(11.0).color(color))
+        .on_hover_text(tr(
+            language,
+            "Estimated tokens available for one translation. Longer text is split automatically.",
+        ));
 }
 
 impl SubmitShortcut {

@@ -108,6 +108,7 @@ pub(super) fn render(
         return;
     };
     let mut save = false;
+    let mut cancel = false;
     let ready = std::cell::Cell::new(false);
     let close = crate::ui::modal::dialog(
         ctx,
@@ -116,50 +117,135 @@ pub(super) fn render(
         tr(language, "Paste terms"),
         |ui| {
             ui.add_enabled_ui(!controller.pending, |ui| {
-                if let Some(error) = &controller.error { components::error_notice(ui, language, error); }
-                ui.label(tr(language, "Choose a domain, then paste one word per line or two columns from a spreadsheet."));
-                draft.dirty |= domains::picker(ui, &snapshot, language, &mut draft.domain, &mut draft.search);
-                ui.weak(domain_rules::summary(&snapshot, &draft.domain, language));
+                if let Some(error) = &controller.error {
+                    components::error_notice(ui, language, error);
+                    ui.add_space(6.0);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    draft.dirty |= domains::picker(
+                        ui,
+                        &snapshot,
+                        language,
+                        &mut draft.domain,
+                        &mut draft.search,
+                    );
+                    ui.weak(domain_rules::summary(&snapshot, &draft.domain, language));
+                });
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     for position in 0..2 {
+                        if position == 1 {
+                            ui.weak("→");
+                        }
                         egui::ComboBox::from_id_salt(("import_language", position))
-                            .selected_text(editor::language_name(language, draft.languages[position])).show_ui(ui, |ui| {
+                            .selected_text(editor::language_name(
+                                language,
+                                draft.languages[position],
+                            ))
+                            .show_ui(ui, |ui| {
                                 for index in 0..LANGUAGE_CODES.len() {
-                                    if index != draft.languages[1-position] {
-                                        draft.dirty |= components::selectable_value(ui, &mut draft.languages[position], index,
-                                            editor::language_name(language, index)).changed();
+                                    if index != draft.languages[1 - position] {
+                                        draft.dirty |= components::selectable_value(
+                                            ui,
+                                            &mut draft.languages[position],
+                                            index,
+                                            editor::language_name(language, index),
+                                        )
+                                        .changed();
                                     }
                                 }
                             });
                     }
                 });
-                draft.dirty |= ui.add(egui::TextEdit::multiline(&mut draft.text).desired_rows(8)
-                    .desired_width(ui.available_width()).hint_text(tr(language, "Word [Tab] Translation"))).changed();
+                draft.dirty |= ui
+                    .add(
+                        egui::TextEdit::multiline(&mut draft.text)
+                            .desired_rows(8)
+                            .desired_width(ui.available_width())
+                            .hint_text(tr(language, "Word [Tab] Translation")),
+                    )
+                    .changed();
                 draft.prepare(&snapshot);
-                ui.label(format!("{} {} · {} {}", draft.nodes.len(), tr(language, "New terms"),
-                    draft.duplicates, tr(language, "Duplicates skipped")));
-                if !draft.invalid_lines.is_empty() {
-                    ui.colored_label(graph_style::ERROR_BORDER, format!("{}: {}",
-                        tr(language, "Check these lines (one or two columns, up to 512 characters each)"),
-                        draft.invalid_lines.iter().take(8).map(usize::to_string).collect::<Vec<_>>().join(", ")));
+                if !draft.text.trim().is_empty() {
+                    ui.add_space(4.0);
+                    let summary = if draft.duplicates > 0 {
+                        format!(
+                            "+{} {} · {} {}",
+                            draft.nodes.len(),
+                            tr(language, "New terms"),
+                            draft.duplicates,
+                            tr(language, "Duplicates skipped")
+                        )
+                    } else {
+                        format!("+{} {}", draft.nodes.len(), tr(language, "New terms"))
+                    };
+                    ui.weak(summary);
                 }
-                ui.weak(tr(language, "All imported terms follow the domain rules. Existing translations are kept."));
-                ready.set(!draft.nodes.is_empty() && draft.invalid_lines.is_empty()
-                    && snapshot.domains.iter().any(|d| d.id == draft.domain));
-                for node in draft.nodes.iter().take(4) {
-                    ui.small(format!("{} → {}", node.values[draft.languages[0]], node.values[draft.languages[1]]));
+                if !draft.invalid_lines.is_empty() {
+                    ui.colored_label(
+                        graph_style::ERROR_BORDER,
+                        format!(
+                            "{}: {}",
+                            tr(
+                                language,
+                                "Check these lines (one or two columns, up to 512 characters each)"
+                            ),
+                            draft
+                                .invalid_lines
+                                .iter()
+                                .take(8)
+                                .map(usize::to_string)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    );
+                }
+                ready.set(
+                    !draft.nodes.is_empty()
+                        && draft.invalid_lines.is_empty()
+                        && snapshot.domains.iter().any(|d| d.id == draft.domain),
+                );
+                if !draft.nodes.is_empty() {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for node in draft.nodes.iter().take(5) {
+                            let src = &node.values[draft.languages[0]];
+                            let dst = &node.values[draft.languages[1]];
+                            let text = if dst.is_empty() {
+                                src.clone()
+                            } else {
+                                format!("{src} → {dst}")
+                            };
+                            egui::Frame::new()
+                                .fill(crate::ui::theme::surface_control())
+                                .corner_radius(egui::CornerRadius::same(6))
+                                .inner_margin(egui::Margin::symmetric(8, 3))
+                                .show(ui, |ui| {
+                                    ui.small(text);
+                                });
+                        }
+                    });
                 }
             });
         },
         |ui| {
-            save = components::primary_button_enabled(
-                ui,
-                tr(language, "Import terms"),
-                ready.get() && !controller.pending,
-            )
-            .clicked();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                save = components::primary_button_enabled(
+                    ui,
+                    tr(language, "Import terms"),
+                    ready.get() && !controller.pending,
+                )
+                .clicked();
+                cancel = components::secondary_button_enabled(
+                    ui,
+                    tr(language, "Cancel"),
+                    !controller.pending,
+                )
+                .clicked();
+            });
         },
     );
+    let close = close || cancel;
     if save {
         controller.send(Command::ImportTerms(draft.nodes.clone()));
     }

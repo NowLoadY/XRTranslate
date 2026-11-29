@@ -34,45 +34,94 @@ pub(super) fn render(
 ) -> MediaAction {
     let language = snapshot.language;
     if let Some(job) = &plugin.controller.video_export {
-        ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(48.0));
-            ui.vertical(|ui| {
-                ui.label(tr(language, "Exporting video"));
-                ui.add(
-                    egui::ProgressBar::new(job.progress())
-                        .desired_width(180.0)
-                        .show_percentage(),
-                );
+        let progress = job.progress();
+        let mut cancel_export = false;
+        components::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(20.0));
+                ui.strong(tr(language, "Exporting video"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    cancel_export =
+                        components::secondary_button(ui, tr(language, "Cancel")).clicked();
+                    ui.add(
+                        egui::ProgressBar::new(progress)
+                            .desired_width((ui.available_width() - 8.0).clamp(120.0, 280.0))
+                            .show_percentage(),
+                    );
+                });
             });
-            if components::button(ui, tr(language, "Cancel")).clicked() {
-                job.cancel();
-            }
         });
+        if cancel_export {
+            job.cancel();
+        }
         ui.add_space(8.0);
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(100));
-    } else if let Some(path) = &plugin.controller.exported_video {
+    } else if let Some(path) = plugin.controller.exported_video.clone() {
         let mut dismiss = false;
-        ui.horizontal(|ui| {
-            ui.label(tr(language, "Video exported"))
+        let mut open_folder = false;
+        let filename = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        components::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::Image::new(xrtranslate_client_core::ui::icon!("state-complete.svg"))
+                        .fit_to_exact_size(egui::Vec2::splat(18.0))
+                        .tint(crate::ui::theme::primary()),
+                );
+                ui.strong(tr(language, "Video exported"))
+                    .on_hover_text(path.display().to_string());
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&filename)
+                            .size(12.5)
+                            .color(crate::ui::theme::text_weak()),
+                    )
+                    .truncate(),
+                )
                 .on_hover_text(path.display().to_string());
-            dismiss = ui.small_button("×").clicked();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    dismiss = components::icon_button(
+                        ui,
+                        crate::i18n::tr(language, "Close"),
+                        xrtranslate_client_core::ui::icon!("x.svg"),
+                    )
+                    .clicked();
+                    #[cfg(any(windows, target_os = "linux"))]
+                    if path.parent().is_some() {
+                        open_folder =
+                            components::open_button(ui, tr(language, "Open folder")).clicked();
+                    }
+                });
+            });
         });
+        ui.add_space(8.0);
+        #[cfg(any(windows, target_os = "linux"))]
+        if open_folder && let Some(parent) = path.parent() {
+            if let Err(error) = crate::file_dialog::open_directory(parent) {
+                plugin.controller.error = Some(error.to_string());
+            }
+        }
         if dismiss {
             plugin.controller.exported_video = None;
         }
     }
 
-    let action =
-        ui.add_enabled_ui(plugin.controller.video_export.is_none(), |ui| match plugin
-            .controller
-            .route
-        {
+    let modal_blocked = plugin.controller.video_export.is_some()
+        || plugin.controller.pending_delete_task.is_some()
+        || plugin.controller.pending_rename_task.is_some();
+    let action = ui
+        .add_enabled_ui(!modal_blocked, |ui| match plugin.controller.route {
             MediaRoute::Library => library::render_library(&mut plugin.controller, language, ui),
             MediaRoute::Create => create::render_create(&mut plugin.controller, snapshot, ui),
             MediaRoute::Detail => detail::render_detail(&mut plugin.controller, snapshot, ui),
         })
         .inner;
+    library::task_modals(&mut plugin.controller, language, ui.ctx());
     export::settings(&mut plugin.controller, language, ui.ctx());
     crate::ui::notifications::observe_error(
         ui.ctx(),

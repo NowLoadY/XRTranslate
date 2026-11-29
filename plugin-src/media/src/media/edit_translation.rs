@@ -172,6 +172,8 @@ mod tests {
             retranslate_requested: false,
             retranslation: Some(translation.operation.clone()),
             dragging_time: false,
+            original_cursor: None,
+            pre_insert: None,
         };
         let pending = SubtitleRetranslation {
             task_id: draft.task_id.clone(),

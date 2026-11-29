@@ -90,8 +90,9 @@ pub(super) fn render(
         .copied()
         .unwrap_or_default();
     let mut save = false;
+    let mut cancel = false;
     let valid = std::cell::Cell::new(true);
-    let close = crate::ui::modal::dialog(
+    let close = crate::ui::modal::dialog_with_width(
         ctx,
         egui::Id::unique("domain_rules"),
         language,
@@ -100,42 +101,124 @@ pub(super) fn render(
             tr(language, "Domain rules"),
             tr_dynamic(language, &draft.domain.title)
         ),
+        440.0,
         |ui| {
             ui.add_enabled_ui(!controller.pending, |ui| {
-                if let Some(error) = &controller.error { components::error_notice(ui, language, error); }
-                ui.label(tr(language, "Configure the domain once. Its terms and inheriting subdomains share these rules."));
-                ui.small(format!("{} {} · {} {}", counts.0, tr(language, "terms"), counts.1, tr(language, "Custom rules")));
-                ui.radio_value(&mut draft.mode, Mode::Inherit, tr(language, "Inherit parent rules"));
-                ui.radio_value(&mut draft.mode, Mode::Direct, tr(language, "Match directly"));
-                ui.radio_value(&mut draft.mode, Mode::Cues, tr(language, "Activate by topic"));
+                if let Some(error) = &controller.error {
+                    components::error_notice(ui, language, error);
+                    ui.add_space(6.0);
+                }
+                let count_text = if counts.1 > 0 {
+                    format!(
+                        "{} {} · {} {}",
+                        counts.0,
+                        tr(language, "terms"),
+                        counts.1,
+                        tr(language, "Custom rules")
+                    )
+                } else {
+                    format!("{} {}", counts.0, tr(language, "terms"))
+                };
+                ui.weak(count_text);
+                ui.add_space(8.0);
+                egui::Frame::new()
+                    .fill(crate::ui::theme::history_viewport())
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        crate::ui::theme::border().gamma_multiply(0.45),
+                    ))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(3))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            components::selectable_value(
+                                ui,
+                                &mut draft.mode,
+                                Mode::Inherit,
+                                tr(language, "Inherit parent rules"),
+                            );
+                            components::selectable_value(
+                                ui,
+                                &mut draft.mode,
+                                Mode::Direct,
+                                tr(language, "Match directly"),
+                            );
+                            components::selectable_value(
+                                ui,
+                                &mut draft.mode,
+                                Mode::Cues,
+                                tr(language, "Activate by topic"),
+                            );
+                        });
+                    });
+                ui.add_space(8.0);
                 match draft.mode {
                     Mode::Inherit => {
-                        ui.weak(draft.domain.parent_id.as_ref().map_or_else(
-                            || tr(language, "Match directly").to_owned(), |id| summary(&snapshot, id, language)));
+                        let inherited = draft.domain.parent_id.as_ref().map_or_else(
+                            || tr(language, "Match directly").to_owned(),
+                            |id| summary(&snapshot, id, language),
+                        );
+                        egui::Frame::new()
+                            .fill(crate::ui::theme::surface_control())
+                            .stroke(egui::Stroke::new(1.0, crate::ui::theme::border()))
+                            .corner_radius(egui::CornerRadius::same(10))
+                            .inner_margin(egui::Margin::symmetric(12, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.weak(inherited);
+                            });
                     }
-                    Mode::Direct => { ui.weak(tr(language, "Relevant terms are selected within the model budget.")); }
+                    Mode::Direct => {}
                     Mode::Cues => {
-                        ui.label(tr(language, "Topic words · one per line, any language"));
-                        ui.add(egui::TextEdit::multiline(&mut draft.cues).desired_width(ui.available_width()).desired_rows(5));
-                        ui.weak(tr(language, "Any topic word activates the domain. Matching terms keep the topic active; unrelated conversation lets it fade."));
-                        valid.set(draft.cues.lines().any(|line| !line.trim().is_empty())
-                            && draft.cues.lines().all(|line| line.trim().chars().count() <= 512 && !line.contains(',')));
-                        if !valid.get() { ui.weak(tr(language, "Enter at least one topic word; use a new line between words.")); }
+                        ui.strong(tr(language, "Topic words · one per line, any language"));
+                        ui.add(
+                            egui::TextEdit::multiline(&mut draft.cues)
+                                .desired_width(ui.available_width())
+                                .desired_rows(5),
+                        );
+                        ui.weak(tr(
+                            language,
+                            "Any topic word activates the domain. Matching terms keep the topic active; unrelated conversation lets it fade.",
+                        ));
+                        valid.set(
+                            draft.cues.lines().any(|line| !line.trim().is_empty())
+                                && draft.cues.lines().all(|line| {
+                                    line.trim().chars().count() <= 512 && !line.contains(',')
+                                }),
+                        );
+                        if !valid.get() {
+                            ui.weak(tr(
+                                language,
+                                "Enter at least one topic word; use a new line between words.",
+                            ));
+                        }
                     }
                 }
                 if counts.1 > 0 {
+                    ui.add_space(8.0);
                     ui.separator();
-                    ui.checkbox(&mut draft.inherit_existing, tr(language, "Apply domain rules to existing terms and subdomains"));
-                    ui.weak(tr(language, "Existing individual rules stay unchanged unless this is selected."));
+                    components::checkbox(
+                        ui,
+                        &mut draft.inherit_existing,
+                        tr(language, "Apply domain rules to existing terms and subdomains"),
+                    );
                 }
             });
         },
         |ui| {
-            // Re-evaluate here: egui modal bodies and footers are separate closures.
             let valid = valid.get() && !controller.pending;
-            save = components::primary_button_enabled(ui, tr(language, "Save"), valid).clicked();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                save = components::primary_button_enabled(ui, tr(language, "Save"), valid).clicked();
+                cancel = components::secondary_button_enabled(
+                    ui,
+                    tr(language, "Cancel"),
+                    !controller.pending,
+                )
+                .clicked();
+            });
         },
     );
+    let close = close || cancel;
     if save {
         let mut seen = HashSet::new();
         draft.domain.cue_words = match draft.mode {

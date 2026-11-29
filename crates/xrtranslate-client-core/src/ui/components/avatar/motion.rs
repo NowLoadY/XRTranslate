@@ -141,6 +141,10 @@ impl Motion {
             .advance(clock, self.expression, self.gaze, speech)
     }
 
+    pub(super) fn sample_step(&mut self, clock: f64, speech: f32) -> Pose {
+        self.advance(clock, self.expression, self.gaze, speech)
+    }
+
     pub fn interact(
         &mut self,
         clock: f64,

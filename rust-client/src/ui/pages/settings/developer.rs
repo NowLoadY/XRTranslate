@@ -513,9 +513,10 @@ mod tests {
         state.poll(&ctx);
         assert!(state.error.is_none());
         assert!(state.pending.is_none());
-        let output = ctx.run_ui(Default::default(), |ui| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
             render_history(ui, &mut state, crate::i18n::UiLanguage::English);
         });
+        output.textures_delta.clear();
         assert!(output.shapes.iter().any(|shape| {
             matches!(&shape.shape, egui::epaint::Shape::Text(text) if text.galley.job.text == "No requests yet")
         }));
@@ -559,7 +560,7 @@ mod tests {
         let mut red = false;
         for width in [420.0, 800.0] {
             let mut dark = false;
-            let output = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -572,6 +573,7 @@ mod tests {
                     render_history(ui, &mut state, crate::i18n::UiLanguage::English);
                 },
             );
+            output.textures_delta.clear();
             red |= output.shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Rect(rect) if rect.fill == Color32::from_rgba_unmultiplied(200, 55, 55, if dark { 65 } else { 30 })));
         }
         assert!(red);

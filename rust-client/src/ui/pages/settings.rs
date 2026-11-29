@@ -142,32 +142,38 @@ fn background_image_controls(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui)
     egui::Popup::from_toggle_button_response(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .layout(egui::Layout::top_down_justified(egui::Align::Min))
-        .width(208.0)
+        .width(236.0)
         .show(|ui| {
-            ui.set_width(208.0);
+            ui.set_width(236.0);
             if components::secondary_button(ui, crate::i18n::tr(app.ui_language, "Choose image…"))
                 .clicked()
             {
                 app.choose_background_image(ui.ctx());
                 ui.close();
             }
+            ui.add_space(4.0);
+            let mut percent = (app.background_settings.opacity * 100.0).round() as i32;
             ui.horizontal(|ui| {
-                let label = ui.label(crate::i18n::tr(app.ui_language, "Image opacity"));
-                let mut percent = app.background_settings.opacity * 100.0;
-                let response = ui
-                    .add(
-                        egui::DragValue::new(&mut percent)
-                            .range(0.0..=100.0)
-                            .speed(0.5)
-                            .fixed_decimals(2)
-                            .suffix("%"),
-                    )
-                    .labelled_by(label.id);
-                if response.changed() {
-                    app.set_background_opacity(percent / 100.0);
-                }
+                ui.label(crate::i18n::tr(app.ui_language, "Image opacity"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.weak(format!("{percent}%"));
+                });
             });
-            if components::secondary_button(ui, crate::i18n::tr(app.ui_language, "Restore default"))
+            if ui
+                .add(
+                    egui::Slider::new(&mut percent, 0..=100)
+                        .show_value(false)
+                        .trailing_fill(true),
+                )
+                .changed()
+            {
+                app.set_background_opacity(percent as f32 / 100.0);
+            }
+            if app.background_settings.image_path.is_some()
+                && components::secondary_button(
+                    ui,
+                    crate::i18n::tr(app.ui_language, "Restore default"),
+                )
                 .clicked()
             {
                 app.reset_background();
@@ -256,7 +262,6 @@ fn render_general_appearance_section(app: &mut crate::XRTranslateApp, ui: &mut e
                             .color(crate::ui::theme::text_strong())
                             .strong(),
                     );
-                    ui.label(crate::i18n::tr(app.ui_language, "Theme variant"));
                     let mut variant = app.ui_theme.variant;
                     let selected_variant_text = match variant {
                         crate::ui::theme::ThemeVariant::Default => {
@@ -416,6 +421,12 @@ fn render_general_appearance_section(app: &mut crate::XRTranslateApp, ui: &mut e
                         ui.ctx(),
                     );
                 }
+                let route = format!(
+                    "{} → {}",
+                    crate::language_label(lang, &app.source_lang),
+                    crate::language_label(lang, &app.target_lang)
+                );
+                ui.weak(&route);
             });
             #[cfg(windows)]
             ui.weak(crate::i18n::tr(lang, "Select or copy text, then press the shortcut. Uses the languages on the translation page."));

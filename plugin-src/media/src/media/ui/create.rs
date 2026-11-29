@@ -85,27 +85,31 @@ pub(super) fn render_create(
                 }
             }
             ui.add_space(12.0);
-            crate::ui::components::CollapsingHeader::new(tr(language, "Task Title (Optional)"))
-                .show(ui, |ui| {
-                    components::input_field(
-                        ui,
-                        &mut controller.draft_title,
-                        tr(language, "Task Title (Optional)"),
-                    );
-                });
-            ui.add_space(12.0);
-            if components::primary_button_enabled(
+            ui.label(
+                egui::RichText::new(tr(language, "Task Title (Optional)"))
+                    .size(13.0)
+                    .color(crate::ui::theme::text_normal()),
+            );
+            components::input_field(
                 ui,
-                tr(language, "Open media"),
-                !controller.draft_source.trim().is_empty()
-                    && (!online
-                        || controller.resource_browser.selected_resource().is_some_and(
-                            |episode| {
-                                episode.kind == crate::media_import::discovery::MediaKind::Recorded
-                            },
-                        )),
-            )
-            .clicked()
+                &mut controller.draft_title,
+                tr(language, "Task Title (Optional)"),
+            );
+            ui.add_space(12.0);
+            let can_open = !controller.draft_source.trim().is_empty()
+                && (!online
+                    || controller
+                        .resource_browser
+                        .selected_resource()
+                        .is_some_and(|episode| {
+                            episode.kind == crate::media_import::discovery::MediaKind::Recorded
+                        }));
+            let submit_enter = can_open
+                && !egui::Popup::is_any_open(ui.ctx())
+                && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            if components::primary_button_enabled(ui, tr(language, "Open media"), can_open)
+                .clicked()
+                || submit_enter
             {
                 if let Err(error) = controller.start_draft_task() {
                     controller.error = Some(error);

@@ -72,24 +72,6 @@ fn render_fullscreen(
     if interaction {
         controller.fullscreen_last_interaction = std::time::Instant::now();
     }
-    if !ui.ctx().text_edit_focused() {
-        for (key, offset) in [
-            (egui::Key::ArrowLeft, -5_000),
-            (egui::Key::ArrowRight, 5_000),
-        ] {
-            if !ui.ctx().egui_wants_keyboard_input()
-                && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key))
-            {
-                let duration = controller.get_duration_ms();
-                if duration > 0 {
-                    controller.seek_to(
-                        (controller.get_time_ms() + offset).clamp(0, duration),
-                        false,
-                    );
-                }
-            }
-        }
-    }
     let visible = controller.get_status() != PlaybackStatus::Playing
         || controller.fullscreen_last_interaction.elapsed() < std::time::Duration::from_secs(3);
     let video_rect = ui.available_rect_before_wrap();
@@ -120,9 +102,13 @@ fn render_fullscreen(
 
 fn video_surface(controller: &mut MediaController, size: egui::Vec2, ui: &mut egui::Ui) {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.painter().rect_filled(rect, 0, egui::Color32::BLACK);
     if response.double_clicked() {
+        controller.toggle_play();
         fullscreen(controller, ui);
+    } else if response.clicked() {
+        controller.toggle_play();
     }
     if let Some(backend) = &mut controller.backend {
         if ui.is_rect_visible(rect) {
@@ -148,6 +134,24 @@ fn video_surface(controller: &mut MediaController, size: egui::Vec2, ui: &mut eg
             }
         } else {
             backend.set_video_visible(false);
+        }
+    }
+    if controller.get_status() != PlaybackStatus::Playing && response.hovered() {
+        let center = rect.center();
+        let radius = 26.0_f32.min(rect.height() * 0.28);
+        if radius >= 14.0 {
+            ui.painter().circle(
+                center,
+                radius,
+                egui::Color32::from_black_alpha(128),
+                egui::Stroke::new(1.2, egui::Color32::from_white_alpha(160)),
+            );
+            egui::Image::new(xrtranslate_client_core::ui::icon!("media-play.svg"))
+                .tint(egui::Color32::WHITE)
+                .paint_at(
+                    ui,
+                    egui::Rect::from_center_size(center, egui::Vec2::splat(radius * 0.95)),
+                );
         }
     }
 }

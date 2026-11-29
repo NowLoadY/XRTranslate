@@ -293,6 +293,57 @@ pub fn paint_guidance(
     }
 }
 
+/// Highlight one live control recorded in the current frame by its `egui::Id`.
+/// Reuses the same wordless outer-border guidance renderer without layout side effects.
+pub fn paint_control_guidance(
+    painter: &egui::Painter,
+    id: Id,
+    anchor: Option<(Pos2, f32)>,
+    accent: Color32,
+    age: f32,
+    animated: bool,
+) -> bool {
+    let id_hex = format!("{:016x}", id.value());
+    let effect = if animated {
+        Effect::Pending
+    } else {
+        Effect::Read
+    };
+    let items: Vec<_> = super::driver()
+        .rendered_snapshot()
+        .elements
+        .into_iter()
+        .filter(|control| control.id_hex == id_hex)
+        .filter_map(|control| {
+            let rect = control.visible_rect()?.intersect(painter.clip_rect());
+            rect.is_positive().then(|| LocatedFeedback {
+                feedback: control.feedback(effect.clone()),
+                rect: Some(rect),
+            })
+        })
+        .take(1)
+        .collect();
+    if items.is_empty() {
+        return false;
+    }
+    if animated {
+        let interval = if age < 0.24 { 16 } else { 33 };
+        painter
+            .ctx()
+            .request_repaint_after(std::time::Duration::from_millis(interval));
+    }
+    paint_items(
+        painter,
+        &items,
+        anchor,
+        accent,
+        age,
+        ease(age / 0.16),
+        animated,
+    );
+    true
+}
+
 fn paint_items(
     painter: &egui::Painter,
     items: &[LocatedFeedback],
@@ -311,7 +362,7 @@ fn paint_items(
         {
             let (color, width, lift) = match item.feedback.effect {
                 Effect::Read => (accent, 1.2, 0.0),
-                Effect::Pending => (accent, 1.3 + 0.12 * (age * 4.0).sin(), 0.0),
+                Effect::Pending => (accent, 1.55 + 0.25 * (age * 3.8).sin(), 0.0),
                 Effect::Failed(_) => {
                     let recoil = (age * 18.0).sin().abs() * (-age * 5.0).exp();
                     (
@@ -498,5 +549,46 @@ mod tests {
         let read = Feedback::new(8, "", Effect::Read);
         show_in(&ctx, [read.clone()]);
         assert_eq!(current(&ctx)[0].feedback, read);
+    }
+
+    #[test]
+    fn control_guidance_highlights_recorded_control_by_id() {
+        let ctx = egui::Context::default();
+        let driver = super::super::driver();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(2.0),
+                ..Default::default()
+            },
+            |ui| {
+                driver.begin_frame(ui.ctx(), "translation");
+                let id = ui.make_persistent_id("mic_device_selector");
+                let rect = Rect::from_min_size(egui::pos2(12.0, 24.0), egui::vec2(160.0, 28.0));
+                super::super::Control::new(
+                    "Default microphone",
+                    super::super::ElementKind::ComboBox,
+                    super::super::ElementValue::Text("Default microphone".into()),
+                )
+                .record(ui, id, true, rect);
+
+                assert!(paint_control_guidance(
+                    ui.painter(),
+                    id,
+                    None,
+                    Color32::from_rgb(217, 119, 6),
+                    0.5,
+                    true,
+                ));
+                assert!(!paint_control_guidance(
+                    ui.painter(),
+                    ui.make_persistent_id("nonexistent_control"),
+                    None,
+                    Color32::from_rgb(217, 119, 6),
+                    0.5,
+                    true,
+                ));
+            },
+        );
+        output.textures_delta.clear();
     }
 }

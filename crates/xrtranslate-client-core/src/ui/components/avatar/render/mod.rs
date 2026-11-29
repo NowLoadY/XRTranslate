@@ -57,20 +57,24 @@ impl From<&Part> for Instance {
     }
 }
 
+struct MultiPass {
+    color: wgpu::TextureView,
+    contact_depth: wgpu::TextureView,
+    shadow: wgpu::TextureView,
+    lighting: wgpu::BindGroup,
+    occlusion: wgpu::BindGroup,
+}
+
 struct Target {
     size: u32,
     capacity: usize,
     parts: wgpu::Buffer,
-    color: wgpu::TextureView,
     #[cfg(debug_assertions)]
     texture: wgpu::Texture,
     output: wgpu::TextureView,
-    occlusion: wgpu::BindGroup,
     msaa: wgpu::TextureView,
     depth: wgpu::TextureView,
-    contact_depth: wgpu::TextureView,
-    shadow: wgpu::TextureView,
-    lighting: wgpu::BindGroup,
+    multipass: Option<MultiPass>,
     composite: wgpu::BindGroup,
     composite_params: wgpu::Buffer,
     last_composite: [f32; 5],
@@ -81,6 +85,7 @@ struct Target {
     last_batches: Vec<Batch>,
 }
 impl Target {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
@@ -90,6 +95,7 @@ impl Target {
         occlusion_layout: &wgpu::BindGroupLayout,
         size: u32,
         count: usize,
+        lightweight: bool,
     ) -> Self {
         let texture = |format, samples, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
@@ -107,28 +113,12 @@ impl Target {
                 view_formats: &[],
             })
         };
-        let color_texture = texture(
-            COLOR,
-            1,
-            wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
-        );
-        let color = color_texture.create_view(&Default::default());
         let msaa = texture(COLOR, SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT)
             .create_view(&Default::default());
         let depth = texture(
             MASKED_DEPTH,
             SAMPLES,
             wgpu::TextureUsages::RENDER_ATTACHMENT,
-        )
-        .create_view(&Default::default());
-        // Read a single-sample depth image as unfiltered floats for OpenGL compatibility.
-        // The visible model retains its multisampled color and stencil targets.
-        let contact_depth = texture(
-            DEPTH,
-            1,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         )
         .create_view(&Default::default());
         let output_texture = texture(
@@ -139,20 +129,6 @@ impl Target {
                 | wgpu::TextureUsages::COPY_SRC,
         );
         let output = output_texture.create_view(&Default::default());
-        let occlusion = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("avatar contact shadows"),
-            layout: occlusion_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&color),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&contact_depth),
-                },
-            ],
-        });
         let composite = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("avatar composite"),
             layout,
@@ -167,37 +143,76 @@ impl Target {
                 },
             ],
         });
-        let shadow_size = (size * 2).clamp(256, 768);
-        let shadow = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("avatar shadow"),
-                size: wgpu::Extent3d {
-                    width: shadow_size,
-                    height: shadow_size,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
+        let multipass = (!lightweight).then(|| {
+            let color_texture = texture(
+                COLOR,
+                1,
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+            );
+            let color = color_texture.create_view(&Default::default());
+            // Read a single-sample depth image as unfiltered floats for OpenGL compatibility.
+            // The visible model retains its multisampled color and stencil targets.
+            let contact_depth = texture(
+                DEPTH,
+                1,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            )
             .create_view(&Default::default());
-        let lighting = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("avatar lighting"),
-            layout: shadow_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&shadow),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(shadow_sampler),
-                },
-            ],
+            let occlusion = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("avatar contact shadows"),
+                layout: occlusion_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&color),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&contact_depth),
+                    },
+                ],
+            });
+            let shadow_size = (size * 2).clamp(256, 768);
+            let shadow = device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("avatar shadow"),
+                    size: wgpu::Extent3d {
+                        width: shadow_size,
+                        height: shadow_size,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: DEPTH,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default());
+            let lighting = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("avatar lighting"),
+                layout: shadow_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&shadow),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(shadow_sampler),
+                    },
+                ],
+            });
+            MultiPass {
+                color,
+                contact_depth,
+                shadow,
+                lighting,
+                occlusion,
+            }
         });
         let capacity = count.max(1).next_power_of_two();
         let parts = device.create_buffer(&wgpu::BufferDescriptor {
@@ -216,16 +231,12 @@ impl Target {
             size,
             capacity,
             parts,
-            color,
             #[cfg(debug_assertions)]
             texture: output_texture,
             output,
-            occlusion,
             msaa,
             depth,
-            contact_depth,
-            shadow,
-            lighting,
+            multipass,
             composite,
             composite_params,
             last_composite: [0.0; 5],
@@ -240,6 +251,7 @@ impl Target {
 
 struct Renderer {
     model_pipeline: wgpu::RenderPipeline,
+    fast_model_pipeline: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     contact_depth_pipeline: wgpu::RenderPipeline,
@@ -256,10 +268,19 @@ struct Renderer {
     indices: wgpu::Buffer,
     ranges: Vec<std::ops::Range<u32>>,
     targets: HashMap<u64, Target>,
+    lightweight: bool,
 }
 
 impl Renderer {
     fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        Self::new_with_mode(device, target_format, false)
+    }
+
+    fn new_with_mode(
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        lightweight: bool,
+    ) -> Self {
         let model_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("avatar 3D shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("avatar.wgsl").into()),
@@ -450,6 +471,18 @@ impl Renderer {
             None,
             None,
         );
+        let fast_model_pipeline = pipeline(
+            &model_shader,
+            &[Some(&camera_layout)],
+            "model_vertex",
+            Some("model_fragment_fast"),
+            &buffers,
+            COLOR,
+            Some(model_depth.clone()),
+            SAMPLES,
+            None,
+            None,
+        );
         let outside = wgpu::StencilFaceState {
             compare: wgpu::CompareFunction::GreaterEqual,
             ..Default::default()
@@ -588,6 +621,7 @@ impl Renderer {
         });
         Self {
             model_pipeline,
+            fast_model_pipeline,
             outline_pipeline,
             shadow_pipeline,
             contact_depth_pipeline,
@@ -604,8 +638,25 @@ impl Renderer {
             indices,
             ranges,
             targets: HashMap::new(),
+            lightweight,
         }
     }
+}
+
+pub fn is_software_adapter(info: &wgpu::AdapterInfo) -> bool {
+    software_adapter_kind(&info.name, info.device_type)
+}
+
+fn software_adapter_kind(name: &str, device_type: wgpu::DeviceType) -> bool {
+    if device_type == wgpu::DeviceType::Cpu {
+        return true;
+    }
+    let name = name.to_ascii_lowercase();
+    name.contains("llvmpipe")
+        || name.contains("softpipe")
+        || name.contains("lavapipe")
+        || name.contains("software")
+        || name.contains("microsoft basic render")
 }
 
 pub fn install(
@@ -616,6 +667,31 @@ pub fn install(
     renderer
         .callback_resources
         .insert(Renderer::new(device, format));
+}
+
+pub fn install_for_adapter(
+    device: &wgpu::Device,
+    adapter: &wgpu::AdapterInfo,
+    format: wgpu::TextureFormat,
+    renderer: &mut egui_wgpu::Renderer,
+) {
+    renderer
+        .callback_resources
+        .insert(Renderer::new_with_mode(
+            device,
+            format,
+            is_software_adapter(adapter),
+        ));
+}
+
+pub fn install_lightweight(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    renderer: &mut egui_wgpu::Renderer,
+) {
+    renderer
+        .callback_resources
+        .insert(Renderer::new_with_mode(device, format, true));
 }
 
 pub(super) fn paint(painter: &egui::Painter, id: Id, rect: Rect, model: Model) {
@@ -698,6 +774,7 @@ impl CallbackTrait for Draw {
                     &renderer.occlusion_layout,
                     size,
                     self.parts.len(),
+                    renderer.lightweight,
                 ),
             );
         }
@@ -779,98 +856,132 @@ impl CallbackTrait for Draw {
         target.last_batches.clone_from(&self.batches);
         queue.write_buffer(&target.parts, 0, bytemuck::cast_slice(&self.parts));
         let target = &renderer.targets[&self.id];
-        for (label, view, pipeline) in [
-            (
-                "avatar shadow pass",
-                &target.shadow,
-                &renderer.shadow_pipeline,
-            ),
-            (
-                "avatar contact depth pass",
-                &target.contact_depth,
-                &renderer.contact_depth_pipeline,
-            ),
-        ] {
-            let mut depth_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(label),
-                color_attachments: &[],
+        if let Some(multipass) = &target.multipass {
+            for (label, view, pipeline) in [
+                (
+                    "avatar shadow pass",
+                    &multipass.shadow,
+                    &renderer.shadow_pipeline,
+                ),
+                (
+                    "avatar contact depth pass",
+                    &multipass.contact_depth,
+                    &renderer.contact_depth_pipeline,
+                ),
+            ] {
+                let mut depth_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                depth_pass.set_pipeline(pipeline);
+                self.draw_parts(&mut depth_pass, renderer, target, false);
+            }
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("avatar 3D pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.msaa,
+                    depth_slice: None,
+                    resolve_target: Some(&multipass.color),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view,
+                    view: &target.depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
+                        store: wgpu::StoreOp::Discard,
                     }),
-                    stencil_ops: None,
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
                 }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            depth_pass.set_pipeline(pipeline);
-            self.draw_parts(&mut depth_pass, renderer, target, false);
+            pass.set_stencil_reference(1);
+            pass.set_pipeline(&renderer.model_pipeline);
+            pass.set_bind_group(1, &multipass.lighting, &[]);
+            self.draw_parts(&mut pass, renderer, target, false);
+            // Hair strands share one silhouette; their hidden expanded faces must
+            // not draw stray outlines through neighboring locks.
+            pass.set_pipeline(&renderer.outline_pipeline);
+            self.draw_parts(&mut pass, renderer, target, true);
+            drop(pass);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("avatar contact shadow pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.output,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&renderer.occlusion_pipeline);
+            pass.set_bind_group(
+                0,
+                target
+                    .camera
+                    .as_ref()
+                    .map_or(&renderer.camera, |camera| &camera.1),
+                &[],
+            );
+            pass.set_bind_group(1, &multipass.occlusion, &[]);
+            pass.draw(0..3, 0..1);
+        } else {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("avatar fast 3D pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.msaa,
+                    depth_slice: None,
+                    resolve_target: Some(&target.output),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_stencil_reference(1);
+            pass.set_pipeline(&renderer.fast_model_pipeline);
+            self.draw_parts(&mut pass, renderer, target, false);
+            pass.set_pipeline(&renderer.outline_pipeline);
+            self.draw_parts(&mut pass, renderer, target, true);
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("avatar 3D pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target.msaa,
-                depth_slice: None,
-                resolve_target: Some(&target.color),
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Discard,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &target.depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Discard,
-                }),
-                stencil_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(0),
-                    store: wgpu::StoreOp::Discard,
-                }),
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_stencil_reference(1);
-        pass.set_pipeline(&renderer.model_pipeline);
-        pass.set_bind_group(1, &target.lighting, &[]);
-        self.draw_parts(&mut pass, renderer, target, false);
-        // Hair strands share one silhouette; their hidden expanded faces must
-        // not draw stray outlines through neighboring locks.
-        pass.set_pipeline(&renderer.outline_pipeline);
-        self.draw_parts(&mut pass, renderer, target, true);
-        drop(pass);
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("avatar contact shadow pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target.output,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&renderer.occlusion_pipeline);
-        pass.set_bind_group(
-            0,
-            target
-                .camera
-                .as_ref()
-                .map_or(&renderer.camera, |camera| &camera.1),
-            &[],
-        );
-        pass.set_bind_group(1, &target.occlusion, &[]);
-        pass.draw(0..3, 0..1);
         Vec::new()
     }
     fn paint(
@@ -946,5 +1057,34 @@ impl Draw {
                 batch.instances.clone(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_cpu_and_mesa_software_renderers() {
+        assert!(software_adapter_kind(
+            "llvmpipe (LLVM 19.1.7, 256 bits)",
+            wgpu::DeviceType::Other
+        ));
+        assert!(software_adapter_kind(
+            "Mesa Lavapipe",
+            wgpu::DeviceType::Cpu
+        ));
+        assert!(software_adapter_kind(
+            "Microsoft Basic Render Driver",
+            wgpu::DeviceType::Other
+        ));
+        assert!(!software_adapter_kind(
+            "NVIDIA GeForce RTX 4070",
+            wgpu::DeviceType::DiscreteGpu
+        ));
+        assert!(!software_adapter_kind(
+            "AMD Radeon Graphics (RADV)",
+            wgpu::DeviceType::IntegratedGpu
+        ));
     }
 }

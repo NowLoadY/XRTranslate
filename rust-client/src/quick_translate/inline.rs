@@ -136,99 +136,141 @@ pub(super) fn show(
                     egui::Visuals::light()
                 };
             }
-            egui::Frame::popup(ui.style())
-                .inner_margin(12)
+            let dark = ui.visuals().dark_mode;
+            let card_fill = if dark {
+                egui::Color32::from_rgba_unmultiplied(30, 35, 44, 246)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 250)
+            };
+            let stroke_color = if dark {
+                egui::Color32::from_white_alpha(38)
+            } else {
+                crate::ui::theme::border_strong().gamma_multiply(0.5)
+            };
+            egui::Frame::new()
+                .fill(card_fill)
+                .stroke(egui::Stroke::new(1.0, stroke_color))
+                .corner_radius(16)
+                .inner_margin(14)
+                .shadow(egui::Shadow {
+                    offset: [0, 8],
+                    blur: 24,
+                    spread: 0,
+                    color: egui::Color32::from_black_alpha(if dark { 70 } else { 26 }),
+                })
                 .show(ui, |ui| {
                     ui.set_width(width);
-                    ui.label(egui::RichText::new(&view.source).strong());
-                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        let mut target = view.target_lang.clone();
-                        ui.add_enabled_ui(!view.targets.is_empty(), |ui| {
-                            egui::ComboBox::from_id_salt("lookup_target")
-                                .width((width - 122.0).max(80.0))
-                                .selected_text(crate::language_label(language, &target))
-                                .show_ui(ui, |ui| {
-                                    for code in &view.targets {
-                                        ui.selectable_value(
-                                            &mut target,
-                                            code.clone(),
-                                            crate::language_label(language, code),
-                                        );
-                                    }
-                                })
-                                .response
-                                .on_hover_text(tr(language, "Target language"));
-                        });
-                        if target != view.target_lang {
-                            lookup.folders_open = false;
-                            interaction = Some(Interaction::Action(Action::Target(target)));
-                        }
-                        let ready = !view.busy && view.error.is_none();
-                        let copied = view.copy_count > 0 && view.copy_error.is_none();
-                        if ui
-                            .add_enabled_ui(ready && !view.translated.is_empty(), |ui| {
-                                components::icon_button(
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if components::icon_button(
                                     ui,
-                                    tr(language, if copied { "Copied" } else { "Copy" }),
-                                    if copied {
-                                        egui::include_image!("../../../crates/xrtranslate-client-core/resources/icons/check.svg")
-                                    } else {
-                                        egui::include_image!("../../../crates/xrtranslate-client-core/resources/icons/copy.svg")
-                                    },
+                                    tr(language, "Close"),
+                                    egui::include_image!("../../../crates/xrtranslate-client-core/resources/icons/x.svg"),
                                 )
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            interaction = Some(Interaction::Action(Action::Copy));
-                        }
-                        let saved = view.folders.iter().any(|folder| folder.saved);
-                        let save_label = if view.saving {
-                            "Saving…"
-                        } else if saved {
-                            "Save to another wordbook"
-                        } else {
-                            "Save to vocabulary"
-                        };
-                        if ui
-                            .add_enabled_ui(ready && view.can_save && !view.saving, |ui| {
-                                components::icon_button(
-                                    ui,
-                                    tr(language, save_label),
-                                    if saved {
-                                        egui::include_image!(
-                                            "../../../crates/xrtranslate-client-core/resources/icons/star-filled.svg"
-                                        )
-                                    } else {
-                                        egui::include_image!("../../../crates/xrtranslate-client-core/resources/icons/star.svg")
-                                    },
-                                )
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            if saved {
-                                lookup.folders_open = !lookup.folders_open;
-                                if lookup.folders_open {
-                                    interaction = Some(Interaction::Action(Action::Folders));
+                                .clicked()
+                                {
+                                    interaction = Some(Interaction::Action(Action::Close));
                                 }
-                            } else {
-                                interaction =
-                                    Some(Interaction::Action(Action::Save(DEFAULT_FOLDER)));
-                            }
-                        }
-                        if components::icon_button(
-                            ui,
-                            tr(language, "Close"),
-                            egui::include_image!("../../../crates/xrtranslate-client-core/resources/icons/x.svg"),
-                        )
-                        .clicked()
-                        {
-                            interaction = Some(Interaction::Action(Action::Close));
-                        }
+                                let ready = !view.busy && view.error.is_none();
+                                let saved = view.folders.iter().any(|folder| folder.saved);
+                                let save_label = if view.saving {
+                                    "Saving…"
+                                } else if saved {
+                                    "Save to another wordbook"
+                                } else {
+                                    "Save to vocabulary"
+                                };
+                                if ui
+                                    .add_enabled_ui(ready && view.can_save && !view.saving, |ui| {
+                                        components::icon_button(
+                                            ui,
+                                            tr(language, save_label),
+                                            if saved {
+                                                egui::include_image!(
+                                                    "../../../crates/xrtranslate-client-core/resources/icons/star-filled.svg"
+                                                )
+                                            } else {
+                                                egui::include_image!("../../../crates/xrtranslate-client-core/resources/icons/star.svg")
+                                            },
+                                        )
+                                    })
+                                    .inner
+                                    .clicked()
+                                {
+                                    if saved {
+                                        lookup.folders_open = !lookup.folders_open;
+                                        if lookup.folders_open {
+                                            interaction = Some(Interaction::Action(Action::Folders));
+                                        }
+                                    } else {
+                                        interaction =
+                                            Some(Interaction::Action(Action::Save(DEFAULT_FOLDER)));
+                                    }
+                                }
+                                let copied = view.copy_count > 0 && view.copy_error.is_none();
+                                if ui
+                                    .add_enabled_ui(ready && !view.translated.is_empty(), |ui| {
+                                        components::icon_button(
+                                            ui,
+                                            tr(language, if copied { "Copied" } else { "Copy" }),
+                                            if copied {
+                                                egui::include_image!("../../../crates/xrtranslate-client-core/resources/icons/check.svg")
+                                            } else {
+                                                egui::include_image!("../../../crates/xrtranslate-client-core/resources/icons/copy.svg")
+                                            },
+                                        )
+                                    })
+                                    .inner
+                                    .clicked()
+                                {
+                                    interaction = Some(Interaction::Action(Action::Copy));
+                                }
+                                ui.with_layout(
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        let mut target = view.target_lang.clone();
+                                        ui.add_enabled_ui(!view.targets.is_empty(), |ui| {
+                                            components::combobox_ui_with_width(
+                                                ui,
+                                                "lookup_target",
+                                                crate::language_label(language, &target),
+                                                Some((ui.available_width() - 4.0).max(80.0)),
+                                                |ui| {
+                                                    for code in &view.targets {
+                                                        components::selectable_value(
+                                                            ui,
+                                                            &mut target,
+                                                            code.clone(),
+                                                            crate::language_label(language, code),
+                                                        );
+                                                    }
+                                                },
+                                            )
+                                            .response
+                                            .on_hover_text(tr(language, "Target language"));
+                                        });
+                                        if target != view.target_lang {
+                                            lookup.folders_open = false;
+                                            interaction =
+                                                Some(Interaction::Action(Action::Target(target)));
+                                        }
+                                    },
+                                );
+                            },
+                        );
                     });
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&view.source)
+                                .size(12.5)
+                                .color(ui.visuals().weak_text_color()),
+                        )
+                        .truncate(),
+                    );
+                    ui.add_space(4.0);
                     egui::ScrollArea::vertical()
                         .id_salt("lookup_result")
                         .max_height((bounds.height() * 0.55).max(40.0))
@@ -253,7 +295,15 @@ pub(super) fn show(
                                     interaction = Some(Interaction::Retry);
                                 }
                             } else {
-                                ui.add(egui::Label::new(&view.translated).wrap().selectable(true));
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&view.translated)
+                                            .size(16.0)
+                                            .strong(),
+                                    )
+                                    .wrap()
+                                    .selectable(true),
+                                );
                             }
                             for error in [&view.copy_error, &view.save_error].into_iter().flatten()
                             {
@@ -262,21 +312,21 @@ pub(super) fn show(
                                     tr_dynamic(language, error),
                                 );
                             }
-                            if view.saving {
-                                ui.weak(tr(language, "Saving…"));
-                            } else if view.folders.iter().any(|folder| folder.saved) {
-                                ui.weak(tr(language, "Saved to vocabulary"));
-                            }
                             if lookup.folders_open {
+                                ui.add_space(6.0);
                                 ui.separator();
+                                ui.add_space(4.0);
                                 for folder in &view.folders {
+                                    let text = if folder.saved {
+                                        format!("✓  {}", folder.label(language))
+                                    } else {
+                                        folder.label(language).to_owned()
+                                    };
                                     if ui
                                         .add_enabled(
                                             !folder.saved && !view.saving,
-                                            egui::Button::selectable(
-                                                folder.saved,
-                                                folder.label(language),
-                                            ),
+                                            egui::Button::selectable(folder.saved, text)
+                                                .min_size(egui::vec2(ui.available_width(), 28.0)),
                                         )
                                         .clicked()
                                     {
@@ -292,11 +342,12 @@ pub(super) fn show(
         && !had_popup
         && !egui::Popup::is_any_open(ctx)
         && ctx.input(|input| {
-            input.pointer.primary_pressed()
-                && input
-                    .pointer
-                    .interact_pos()
-                    .is_some_and(|position| !area.response.rect.contains(position))
+            input.key_pressed(egui::Key::Escape)
+                || (input.pointer.primary_pressed()
+                    && input
+                        .pointer
+                        .interact_pos()
+                        .is_some_and(|position| !area.response.rect.contains(position)))
         })
     {
         interaction = Some(Interaction::Action(Action::Close));
@@ -387,6 +438,25 @@ mod tests {
                 expected_close
             );
         }
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let mut lookup = Lookup::new(
+            "bank".into(),
+            0,
+            egui::Rect::from_min_size(egui::pos2(200.0, 200.0), egui::vec2(20.0, 20.0)),
+        );
+        let esc_action = frame(
+            &ctx,
+            &mut lookup,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(matches!(esc_action, Some(Interaction::Action(Action::Close))));
     }
 
     #[test]

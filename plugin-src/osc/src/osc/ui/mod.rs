@@ -88,11 +88,28 @@ fn render_page(
                     .color(crate::ui::theme::text_strong())
                     .strong(),
                 );
+                if plugin.game() == super::OscGame::VRChat
+                    && let Some(receiver) = &plugin.receiver
+                {
+                    let normalized = receiver.listener.to_ascii_lowercase();
+                    let icon = if normalized.contains("error") || normalized.contains("failed") {
+                        crate::ui::components::StatusIcon::Warning
+                    } else if normalized.contains("listening") || normalized.starts_with("active") {
+                        crate::ui::components::StatusIcon::Connected
+                    } else {
+                        crate::ui::components::StatusIcon::Disconnected
+                    };
+                    crate::ui::components::status_icon(
+                        ui,
+                        icon,
+                        &crate::i18n::tr_dynamic(context.language, &receiver.listener),
+                    );
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     actions.extend(settings::render_button(plugin, ui, context.language));
                 });
             });
-            ui.label(crate::i18n::tr(
+            ui.weak(crate::i18n::tr(
                 context.language,
                 match plugin.game() {
                     super::OscGame::VRChat => "In VRChat's Action Menu, turn on OSC → Enabled.",

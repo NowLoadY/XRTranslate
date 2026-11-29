@@ -47,26 +47,54 @@ pub(super) fn render(
         .id_salt(("term_rules", &node.id))
         .default_open(node.activation == CorpusActivation::OnEvidence)
         .show(ui, |ui| {
-            changed |= ui.radio_value(&mut node.activation, CorpusActivation::Always,
-                tr(language, "Match directly")).changed();
-            changed |= ui.radio_value(&mut node.activation, CorpusActivation::OnEvidence,
-                tr(language, "Use cue words")).changed();
-            if node.activation == CorpusActivation::Always {
-                ui.weak(tr(language, "Available without cue words. Relevant terms are selected within the model budget."));
-            } else {
-                ui.weak(tr(language, "Any cue word can activate this term. Recent conversation can keep it active."));
-                changed |= connections(ui, snapshot, language, node, &mut form.incoming_edges,
-                    &mut form.cue_search, GraphEdgeKind::Trigger);
+            ui.horizontal_wrapped(|ui| {
+                changed |= components::selectable_value(
+                    ui,
+                    &mut node.activation,
+                    CorpusActivation::Always,
+                    tr(language, "Match directly"),
+                )
+                .changed();
+                changed |= components::selectable_value(
+                    ui,
+                    &mut node.activation,
+                    CorpusActivation::OnEvidence,
+                    tr(language, "Use cue words"),
+                )
+                .changed();
+            });
+            if node.activation == CorpusActivation::OnEvidence {
+                changed |= connections(
+                    ui,
+                    snapshot,
+                    language,
+                    node,
+                    &mut form.incoming_edges,
+                    &mut form.cue_search,
+                    GraphEdgeKind::Trigger,
+                );
                 if !has_cue(snapshot, &form.incoming_edges) {
-                    ui.colored_label(graph_style::ERROR_BORDER,
-                        tr(language, "Choose an enabled cue word, or use direct matching."));
+                    ui.colored_label(
+                        graph_style::ERROR_BORDER,
+                        tr(language, "Choose an enabled cue word, or use direct matching."),
+                    );
                 }
                 egui::CollapsingHeader::new(tr(language, "Additional context (optional)"))
                     .id_salt(("term_context", &node.id))
                     .show(ui, |ui| {
-                        ui.weak(tr(language, "Activation also needs one of these words in the same input."));
-                        changed |= connections(ui, snapshot, language, node, &mut form.incoming_edges,
-                            &mut form.context_search, GraphEdgeKind::Context);
+                        ui.weak(tr(
+                            language,
+                            "Activation also needs one of these words in the same input.",
+                        ));
+                        changed |= connections(
+                            ui,
+                            snapshot,
+                            language,
+                            node,
+                            &mut form.incoming_edges,
+                            &mut form.context_search,
+                            GraphEdgeKind::Context,
+                        );
                     });
             }
         });
@@ -98,7 +126,7 @@ fn connections(
                 let label = source.map_or(tr(language, "Missing term"), |source| {
                     node_label(source, language)
                 });
-                changed |= ui.checkbox(&mut edge.enabled, label).changed();
+                changed |= components::checkbox(ui, &mut edge.enabled, label).changed();
                 if components::delete_button(ui, tr(language, "Remove")).clicked() {
                     remove = Some(index);
                 }

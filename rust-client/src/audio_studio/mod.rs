@@ -21,6 +21,8 @@ pub use controller::{
 };
 #[allow(unused_imports)]
 pub use default_graph::DEFAULT_AUDIO_GRAPH_ID;
+#[cfg(test)]
+pub(crate) use default_graph::default_graph;
 #[allow(unused_imports)]
 pub use graph::{
     AUDIO_GRAPH_FORMAT_VERSION, ApplicationId, ApplicationSelection, AsrInputMode, AudioGraph,

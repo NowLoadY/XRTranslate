@@ -436,6 +436,7 @@ where
     pub drag_node: Option<N>,
     pub drag_origins: HashMap<N, [f32; 2]>,
     drag_delta: Vec2,
+    drag_snap_offset: Vec2,
     pub wire_from: Option<O>,
     pub wire_from_input: Option<I>,
     pub rewire_link: Option<L>,
@@ -462,6 +463,7 @@ where
             drag_node: None,
             drag_origins: HashMap::new(),
             drag_delta: Vec2::ZERO,
+            drag_snap_offset: Vec2::ZERO,
             wire_from: None,
             wire_from_input: None,
             rewire_link: None,
@@ -540,34 +542,56 @@ where
             .filter(|(id, _)| self.selected_nodes.contains(id))
             .collect();
         self.drag_delta = Vec2::ZERO;
+        self.drag_snap_offset = Vec2::ZERO;
     }
 
     pub fn update_node_drag(&mut self, pixel_delta: Vec2) {
-        self.drag_delta = pixel_delta / self.canvas.zoom;
+        self.drag_delta += pixel_delta / self.canvas.zoom.max(0.05);
     }
 
-    pub fn display_position(&self, node_id: &N, stored: [f32; 2]) -> [f32; 2] {
+    pub fn raw_drag_position(&self, node_id: &N, stored: [f32; 2]) -> [f32; 2] {
         self.drag_origins.get(node_id).map_or(stored, |origin| {
             [origin[0] + self.drag_delta.x, origin[1] + self.drag_delta.y]
         })
     }
 
+    pub fn set_drag_snap_offset(&mut self, offset: Vec2) {
+        self.drag_snap_offset = offset;
+    }
+
+    pub fn display_position(&self, node_id: &N, stored: [f32; 2]) -> [f32; 2] {
+        let total = self.drag_delta + self.drag_snap_offset;
+        self.drag_origins.get(node_id).map_or(stored, |origin| {
+            [origin[0] + total.x, origin[1] + total.y]
+        })
+    }
+
     pub fn finish_node_drag(&mut self, snap: Option<f32>) -> Vec<NodeMove<N>> {
-        let delta = self.drag_delta;
+        let pixel_travel = (self.drag_delta * self.canvas.zoom.max(0.05)).length();
+        if pixel_travel < 1.5 {
+            self.drag_origins.clear();
+            self.drag_node = None;
+            self.drag_delta = Vec2::ZERO;
+            self.drag_snap_offset = Vec2::ZERO;
+            return Vec::new();
+        }
+        let delta = self.drag_delta + self.drag_snap_offset;
         let moves = self
             .drag_origins
             .drain()
-            .map(|(node_id, origin)| {
+            .filter_map(|(node_id, origin)| {
                 let mut position = [origin[0] + delta.x, origin[1] + delta.y];
                 if let Some(grid) = snap.filter(|grid| *grid > 0.0) {
                     position[0] = (position[0] / grid).round() * grid;
                     position[1] = (position[1] / grid).round() * grid;
                 }
-                NodeMove { node_id, position }
+                ((position[0] - origin[0]).abs() > 0.25 || (position[1] - origin[1]).abs() > 0.25)
+                    .then_some(NodeMove { node_id, position })
             })
             .collect();
         self.drag_node = None;
         self.drag_delta = Vec2::ZERO;
+        self.drag_snap_offset = Vec2::ZERO;
         moves
     }
 
@@ -758,6 +782,7 @@ where
         self.drag_node = None;
         self.drag_origins.clear();
         self.drag_delta = Vec2::ZERO;
+        self.drag_snap_offset = Vec2::ZERO;
         self.box_select_start = None;
         self.box_select_current = None;
         self.add_node_center = None;
@@ -820,12 +845,17 @@ where
             .update_wire_dragging_navigation(canvas, ui, self.wire_active());
         let space_held = ui.input(|input| input.key_down(egui::Key::Space));
         if response.dragged_by(egui::PointerButton::Middle)
+            || (self.drag_node.is_none()
+                && !self.wire_active()
+                && response.dragged_by(egui::PointerButton::Secondary))
             || (allow_primary_pan
+                && self.drag_node.is_none()
                 && (space_held || any_touches)
                 && !self.wire_active()
                 && response.dragged_by(egui::PointerButton::Primary))
         {
             self.canvas.pan += ui.input(|input| input.pointer.delta());
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
         if allow_scroll_zoom
             && ui.input(|input| {
@@ -855,7 +885,7 @@ where
         pointer_over_link: bool,
         nodes: impl IntoIterator<Item = (N, Rect)>,
     ) {
-        if self.touch_navigating {
+        if self.touch_navigating || self.drag_node.is_some() {
             return;
         }
         let space_held = ui.input(|input| input.key_down(egui::Key::Space));
@@ -1052,4 +1082,39 @@ pub(crate) fn nearest_port<P: Clone>(
         })
         .min_by(|(left, _), (right, _)| left.total_cmp(right))
         .map(|(_, port)| port)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn node_drag_accumulates_frame_deltas_and_preserves_position_on_release() {
+        let mut editor = GraphEditorState::<&str, &str>::default();
+        editor.canvas.zoom = 0.5;
+        editor.begin_node_drag("mic", [("mic", [100.0, 200.0]), ("asr", [400.0, 200.0])]);
+
+        editor.update_node_drag(Vec2::new(15.0, -10.0));
+        editor.update_node_drag(Vec2::new(25.0, 30.0));
+        // Holding mouse still on final frame(s) before lifting button produces zero delta:
+        editor.update_node_drag(Vec2::ZERO);
+
+        assert_eq!(editor.display_position(&"mic", [100.0, 200.0]), [180.0, 240.0]);
+        let moves = editor.finish_node_drag(Some(1.0));
+        assert_eq!(
+            moves,
+            vec![NodeMove {
+                node_id: "mic",
+                position: [180.0, 240.0],
+            }]
+        );
+    }
+
+    #[test]
+    fn micro_click_tremor_does_not_emit_spurious_node_move() {
+        let mut editor = GraphEditorState::<&str, &str>::default();
+        editor.begin_node_drag("mic", [("mic", [316.0, 204.0])]);
+        editor.update_node_drag(Vec2::new(0.6, -0.4));
+        assert!(editor.finish_node_drag(Some(1.0)).is_empty());
+    }
 }

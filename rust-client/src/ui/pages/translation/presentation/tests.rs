@@ -69,7 +69,7 @@ fn manual_scrolling_to_bottom_resumes_following_new_results() {
         |state: &mut Presentation, lines: &[PresentationLine], events: Vec<egui::Event>| {
             time += 0.05;
             let mut offset = 0.0;
-            let _ = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -98,6 +98,7 @@ fn manual_scrolling_to_bottom_resumes_following_new_results() {
                     .y;
                 },
             );
+            output.textures_delta.clear();
             offset
         };
     for _ in 0..12 {

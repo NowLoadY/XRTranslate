@@ -392,10 +392,20 @@ fn suffix_definition(
                     )
                 })
                 .inner;
-            ui.small(tr(
-                language,
-                "Give microphone translations a little tail, like: meow~",
-            ));
+            let suffix = settings.microphone_suffix.trim();
+            let sample = if suffix.is_empty() {
+                "Hello → Hello 喵".to_owned()
+            } else {
+                format!("Hello → Hello {suffix}")
+            };
+            ui.add_space(4.0);
+            egui::Frame::new()
+                .fill(crate::ui::theme::surface_control())
+                .corner_radius(egui::CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.weak(sample);
+                });
             changed
         },
     )

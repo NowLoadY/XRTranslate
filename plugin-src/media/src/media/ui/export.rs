@@ -34,47 +34,74 @@ pub(super) fn settings(
     let mut mix_changed = false;
     let mut export = false;
     let mut cancel = false;
-    let response = egui::Modal::new(egui::Id::unique("media_video_export")).show(ctx, |ui| {
-        ui.set_width(340.0);
-        ui.heading(tr(language, "Export video"));
-        ui.add(egui::Label::new(egui::RichText::new(&task.title).weak()).truncate());
-        ui.add_space(12.0);
-        ui.add_enabled_ui(!busy, |ui| {
-            mix_changed = super::detail::audio_tracks::controls(task, tracks, language, ui, false);
-        });
-        ui.add_space(8.0);
-        ui.add_enabled_ui(
-            task.subtitles.count() > 0 || settings.burn_subtitles,
-            |ui| {
-                components::checkbox(
+    let can_export = std::cell::Cell::new(false);
+    let closed = crate::ui::modal::dialog_with_width(
+        ctx,
+        egui::Id::unique("media_video_export"),
+        language,
+        tr(language, "Export video"),
+        380.0,
+        |ui| {
+            egui::Frame::new()
+                .fill(crate::ui::theme::surface_control())
+                .stroke(egui::Stroke::new(1.0, crate::ui::theme::border()))
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&task.title)
+                                .strong()
+                                .color(crate::ui::theme::text_strong()),
+                        )
+                        .truncate(),
+                    );
+                });
+            ui.add_space(10.0);
+            ui.add_enabled_ui(!busy, |ui| {
+                mix_changed = super::detail::audio_tracks::controls(task, tracks, language, ui, false);
+            });
+            ui.add_space(8.0);
+            ui.add_enabled_ui(
+                task.subtitles.count() > 0 || settings.burn_subtitles,
+                |ui| {
+                    components::checkbox(
+                        ui,
+                        &mut settings.burn_subtitles,
+                        tr(language, "Burn subtitles into video"),
+                    );
+                },
+            );
+            let problem = if busy {
+                Some("Finish the current task or edit first.")
+            } else {
+                settings.problem(task)
+            };
+            if let Some(problem) = problem {
+                ui.add_space(6.0);
+                ui.weak(tr(language, problem));
+            }
+            can_export.set(problem.is_none());
+        },
+        |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                export = components::primary_button_enabled(
                     ui,
-                    &mut settings.burn_subtitles,
-                    tr(language, "Burn subtitles into video"),
-                );
-            },
-        );
-        let problem = if busy {
-            Some("Finish the current task or edit first.")
-        } else {
-            settings.problem(task)
-        };
-        if let Some(problem) = problem {
-            ui.label(tr(language, problem));
-        }
-        ui.add_space(12.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            export =
-                components::primary_button_enabled(ui, tr(language, "Export"), problem.is_none())
-                    .clicked();
-            cancel = components::secondary_button(ui, tr(language, "Cancel")).clicked();
-        });
-    });
+                    tr(language, "Export"),
+                    can_export.get(),
+                )
+                .clicked();
+                cancel = components::secondary_button(ui, tr(language, "Cancel")).clicked();
+            });
+        },
+    );
     // Keep the same choices when returning to this task, just like its languages/style.
     task.video_export_settings = Some(settings);
     if mix_changed {
         controller.apply_audio_selection(false);
     }
-    if export || cancel || response.should_close() {
+    if export || cancel || closed {
         controller.pending_video_export = None;
         controller.save_active();
     }

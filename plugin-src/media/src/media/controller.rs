@@ -16,6 +16,14 @@ pub enum MediaRoute {
     Detail,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SubtitleFilter {
+    #[default]
+    All,
+    Untranslated,
+    TooLong,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SubtitleField {
     Start,
@@ -32,6 +40,8 @@ pub(super) struct SubtitleEdit {
     pub(super) retranslate_requested: bool,
     pub(super) retranslation: Option<String>,
     pub(super) dragging_time: bool,
+    pub(super) original_cursor: Option<usize>,
+    pub(super) pre_insert: Option<SubtitleTimeline>,
 }
 
 pub struct MediaController {
@@ -45,6 +55,10 @@ pub struct MediaController {
     pub backend: Option<Box<dyn MediaBackend>>,
     pub subtitles: SubtitleTimeline,
     pub(super) subtitle_edit: Option<SubtitleEdit>,
+    pub subtitle_search: String,
+    pub subtitle_filter: SubtitleFilter,
+    pub(super) pending_delete_task: Option<String>,
+    pub(super) pending_rename_task: Option<(String, String)>,
     scrub_audio: Option<ScrubAudio>,
     pub(super) speech_edit: Option<(String, i64)>,
     speech_preview_end: Option<i64>,
@@ -106,6 +120,10 @@ impl MediaController {
             backend,
             subtitles: SubtitleTimeline::new(),
             subtitle_edit: None,
+            subtitle_search: String::new(),
+            subtitle_filter: SubtitleFilter::All,
+            pending_delete_task: None,
+            pending_rename_task: None,
             scrub_audio: None,
             speech_edit: None,
             speech_preview_end: None,
@@ -163,7 +181,8 @@ impl MediaController {
             ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Fullscreen(false));
             return Some(super::MediaAction::None);
         }
-        if self.subtitle_edit.take().is_some() {
+        if self.subtitle_edit.is_some() {
+            self.cancel_subtitle_edit();
             return Some(super::MediaAction::None);
         }
         if self.route != MediaRoute::Library {
@@ -183,8 +202,12 @@ impl MediaController {
 
     pub fn open_library(&mut self) {
         self.resource_browser.invalidate();
-        self.subtitle_edit = None;
+        self.cancel_subtitle_edit();
+        self.subtitle_search.clear();
+        self.subtitle_filter = SubtitleFilter::All;
         self.pending_subtitle_change = None;
+        self.pending_delete_task = None;
+        self.pending_rename_task = None;
         if let Some(backend) = &mut self.backend {
             backend.stop();
         }
@@ -199,8 +222,12 @@ impl MediaController {
 
     pub fn open_create(&mut self) {
         self.resource_browser = Default::default();
-        self.subtitle_edit = None;
+        self.cancel_subtitle_edit();
+        self.subtitle_search.clear();
+        self.subtitle_filter = SubtitleFilter::All;
         self.pending_subtitle_change = None;
+        self.pending_delete_task = None;
+        self.pending_rename_task = None;
         if let Some(backend) = &mut self.backend {
             backend.stop();
         }
@@ -308,8 +335,12 @@ impl MediaController {
         if self.active_task_id.as_deref() != Some(task_id) {
             self.vocal_waveform = Default::default();
         }
-        self.subtitle_edit = None;
+        self.cancel_subtitle_edit();
+        self.subtitle_search.clear();
+        self.subtitle_filter = SubtitleFilter::All;
         self.pending_subtitle_change = None;
+        self.pending_delete_task = None;
+        self.pending_rename_task = None;
         self.previews = Default::default();
         self.active_task_id = Some(task_id.to_string());
         self.current_source = Some(task.source.clone());
@@ -432,12 +463,202 @@ impl MediaController {
             retranslate_requested: false,
             retranslation: None,
             dragging_time: false,
+            original_cursor: None,
+            pre_insert: None,
         });
         if let Some(backend) = &mut self.backend
             && backend.get_status() == PlaybackStatus::Playing
         {
             backend.pause();
         }
+    }
+
+    pub(super) fn begin_retranslate_subtitle(&mut self, cue_id: &str) {
+        self.begin_subtitle_edit(cue_id, SubtitleField::Translation);
+        if let Some(edit) = &mut self.subtitle_edit {
+            edit.retranslate_requested = true;
+        }
+    }
+
+    pub(super) fn cancel_subtitle_edit(&mut self) {
+        let Some(edit) = self.subtitle_edit.take() else {
+            return;
+        };
+        if let Some(pre_insert) = edit.pre_insert {
+            self.subtitles.replace(pre_insert);
+        }
+    }
+
+    pub(super) fn can_edit_subtitles(&self) -> bool {
+        self.subtitle_edit.is_none()
+            && self.speech_edit.is_none()
+            && self.speech_job.is_none()
+            && self.video_export.is_none()
+            && self.pending_subtitle_change.is_none()
+            && self
+                .active_task_id
+                .as_deref()
+                .and_then(|id| self.store.get(id))
+                .is_some_and(|task| {
+                    !task.is_task_running
+                        && task
+                            .optimization
+                            .as_ref()
+                            .is_none_or(|workspace| workspace.status != "open")
+                })
+    }
+
+    fn sync_subtitle_task_duration(&mut self) {
+        if let Some(task) = self
+            .active_task_id
+            .as_deref()
+            .and_then(|id| self.store.get_mut(id))
+            && task.media_type == super::task::MediaType::Subtitles
+        {
+            task.duration_ms = self
+                .subtitles
+                .cues()
+                .iter()
+                .map(|cue| cue.end_ms)
+                .max()
+                .unwrap_or(0);
+        }
+    }
+
+    pub(super) fn insert_subtitle(&mut self) -> bool {
+        if !self.can_edit_subtitles() {
+            return false;
+        }
+        let Some(task) = self
+            .active_task_id
+            .as_deref()
+            .and_then(|id| self.store.get(id))
+            .cloned()
+        else {
+            return false;
+        };
+        let default_span = 2_500_i64;
+        let anchor = if self.can_play() {
+            self.get_time_ms().max(0)
+        } else {
+            self.subtitles
+                .cues()
+                .len()
+                .checked_sub(1)
+                .map_or(0, |last| self.subtitles.effective_end_at(last))
+        };
+        let cues = self.subtitles.cues();
+        let mut idx = cues.partition_point(|cue| cue.start_ms <= anchor);
+        let mut start_ms = if idx > 0 && anchor < self.subtitles.effective_end_at(idx - 1) {
+            self.subtitles.effective_end_at(idx - 1)
+        } else {
+            anchor
+        };
+        while idx < cues.len() && cues[idx].start_ms <= start_ms {
+            start_ms = self.subtitles.effective_end_at(idx).max(cues[idx].start_ms);
+            idx += 1;
+        }
+        let max_end = if idx < cues.len() {
+            cues[idx].start_ms
+        } else {
+            let media_duration = self.get_duration_ms().max(task.duration_ms);
+            if !self.is_subtitle_task() && media_duration > start_ms {
+                media_duration
+            } else {
+                i64::MAX
+            }
+        };
+        let end_ms = start_ms
+            .saturating_add(default_span)
+            .min(max_end)
+            .max(start_ms);
+        let pre_insert = self.subtitles.clone();
+        let cue = SubtitleCue {
+            id: format!("cue_{}", uuid::Uuid::new_v4()),
+            start_ms,
+            end_ms,
+            speaker_name: None,
+            original_text: String::new(),
+            translated_text: None,
+            source_language: if task.source_language == "auto" {
+                String::new()
+            } else {
+                task.source_language.clone()
+            },
+            target_language: task.target_language.clone(),
+        };
+        self.subtitles.insert_blank_cue(cue.clone());
+        self.subtitle_search.clear();
+        self.subtitle_filter = SubtitleFilter::All;
+        self.subtitle_edit = Some(SubtitleEdit {
+            task_id: task.id,
+            cue,
+            focus: Some(SubtitleField::Original),
+            retranslate_requested: false,
+            retranslation: None,
+            dragging_time: false,
+            original_cursor: None,
+            pre_insert: Some(pre_insert),
+        });
+        if let Some(backend) = &mut self.backend
+            && backend.get_status() == PlaybackStatus::Playing
+        {
+            backend.pause();
+        }
+        true
+    }
+
+    pub(super) fn split_edited_subtitle(&mut self) -> bool {
+        let Some(mut edit) = self.subtitle_edit.clone() else {
+            return false;
+        };
+        if edit.retranslation.is_some()
+            || self.active_task_id.as_deref() != Some(edit.task_id.as_str())
+            || self
+                .store
+                .get(&edit.task_id)
+                .is_none_or(|task| task.is_task_running)
+        {
+            return false;
+        }
+        let Some(index) = self
+            .subtitles
+            .cues()
+            .iter()
+            .position(|cue| cue.id == edit.cue.id)
+        else {
+            self.error = Some("Subtitle not found".into());
+            return false;
+        };
+        let bounds = self.subtitle_time_bounds(index);
+        edit.cue.start_ms = edit.cue.start_ms.clamp(*bounds.start(), *bounds.end());
+        edit.cue.end_ms = edit.cue.end_ms.clamp(edit.cue.start_ms, *bounds.end());
+        let Some(parts) = super::subtitle_split::interactive_split(
+            &edit.cue,
+            edit.cue.end_ms,
+            edit.original_cursor,
+        ) else {
+            self.error = Some("Cannot split this subtitle here.".into());
+            return false;
+        };
+        let current = self.subtitles.clone();
+        let was_dirty = self.dirty;
+        self.subtitles.replace_split(index, parts.into());
+        self.sync_subtitle_task_duration();
+        self.error = None;
+        self.dirty = true;
+        self.save_active();
+        if self.dirty {
+            self.subtitles = current;
+            self.sync_subtitle_task_duration();
+            if let Some(task) = self.store.get_mut(&edit.task_id) {
+                task.subtitles = self.subtitles.clone();
+            }
+            self.dirty = was_dirty;
+            return false;
+        }
+        self.subtitle_edit = None;
+        true
     }
 
     pub(super) fn save_subtitle_edit(&mut self) {
@@ -476,12 +697,14 @@ impl MediaController {
             self.error = Some("Subtitle not found".into());
             return;
         };
+        self.sync_subtitle_task_duration();
         let was_dirty = self.dirty;
         self.error = None;
         self.dirty = true;
         self.save_active();
         if self.dirty {
             self.subtitles.restore_cue(previous.0.clone(), previous.1);
+            self.sync_subtitle_task_duration();
             if let Some(task) = self.store.get_mut(&edit.task_id) {
                 task.subtitles.restore_cue(previous.0, previous.1);
             }
@@ -498,13 +721,31 @@ impl MediaController {
                 .as_deref()
                 .and_then(|id| self.store.get(id))
                 .is_none_or(|task| task.is_task_running)
-            || !self.subtitles.merge_adjacent(source_id, target_id)
         {
             return false;
         }
+        let previous = self.subtitles.clone();
+        if !self.subtitles.merge_adjacent(source_id, target_id) {
+            return false;
+        }
+        let was_dirty = self.dirty;
+        self.sync_subtitle_task_duration();
         self.error = None;
         self.dirty = true;
         self.save_active();
+        if self.dirty {
+            self.subtitles = previous;
+            self.sync_subtitle_task_duration();
+            if let Some(task) = self
+                .active_task_id
+                .as_deref()
+                .and_then(|id| self.store.get_mut(id))
+            {
+                task.subtitles = self.subtitles.clone();
+            }
+            self.dirty = was_dirty;
+            return false;
+        }
         true
     }
 
@@ -561,12 +802,14 @@ impl MediaController {
                 track.rendered = false;
             }
         }
+        self.sync_subtitle_task_duration();
         let was_dirty = self.dirty;
         self.error = None;
         self.dirty = true;
         self.save_active();
         if self.dirty {
             self.subtitles = previous;
+            self.sync_subtitle_task_duration();
             if let Some(task) = self
                 .active_task_id
                 .as_deref()
@@ -585,6 +828,28 @@ impl MediaController {
         }
         self.last_auto_scrolled_cue_id = None;
         self.last_manual_scroll = Some(Instant::now());
+        true
+    }
+
+    pub fn rename_task(&mut self, task_id: &str, title: &str) -> bool {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let Some(task) = self.store.get_mut(task_id) else {
+            return false;
+        };
+        if task.title == trimmed {
+            return true;
+        }
+        let previous = std::mem::replace(&mut task.title, trimmed.to_owned());
+        if let Err(error) = self.store.save_to_dir(&self.storage_dir) {
+            if let Some(task) = self.store.get_mut(task_id) {
+                task.title = previous;
+            }
+            self.error = Some(error.to_string());
+            return false;
+        }
         true
     }
 
@@ -634,7 +899,7 @@ impl MediaController {
     }
 
     pub fn start_task(&mut self) {
-        self.subtitle_edit = None;
+        self.cancel_subtitle_edit();
         self.pending_subtitle_change = None;
         self.previews = Default::default();
         self.error = None;
@@ -1192,5 +1457,75 @@ mod subtitle_edit_tests {
         let serialized = std::fs::read_to_string(storage.path().join("video_tasks.json")).unwrap();
         assert!(!serialized.contains("srt_0"));
         assert_eq!(std::fs::read_dir(storage.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn insert_split_and_rename_immediately_persist_and_cancelled_insert_discards_blank_cue() {
+        let storage = tempfile::tempdir().unwrap();
+        let mut controller = MediaController::open(storage.path().into(), None);
+        controller.backend = None;
+        controller.storage_dir = storage.path().to_owned();
+        controller.store.tasks.clear();
+        let mut task = MediaTask::new_with_media_type(
+            "Subtitle workflow".into(),
+            MediaSource::LocalFile("test.srt".into()),
+            super::super::task::MediaType::Subtitles,
+            "en".into(),
+            "zh".into(),
+            SubtitleMode::None,
+            Default::default(),
+        );
+        task.subtitles =
+            SubtitleTimeline::parse("1\n00:00:00,000 --> 00:00:04,000\nFirst sentence.\n").unwrap();
+        task.duration_ms = 4_000;
+        controller.active_task_id = Some(task.id.clone());
+        controller.subtitles = task.subtitles.clone();
+        controller.store.add_or_update(task);
+        controller.save_active();
+
+        // Cancelling a newly inserted blank subtitle restores the timeline without persisting it.
+        assert!(controller.insert_subtitle());
+        assert_eq!(controller.subtitles.count(), 2);
+        controller.cancel_subtitle_edit();
+        assert_eq!(controller.subtitles.count(), 1);
+        assert_eq!(
+            MediaTaskStore::load_from_dir(storage.path()).tasks[0]
+                .subtitles
+                .count(),
+            1
+        );
+
+        // Inserting and saving a new subtitle immediately persists to disk.
+        assert!(controller.insert_subtitle());
+        controller.subtitle_edit.as_mut().unwrap().cue.original_text =
+            "Second cue. Third cue.".into();
+        controller.save_subtitle_edit();
+        assert!(controller.subtitle_edit.is_none());
+        assert_eq!(controller.subtitles.count(), 2);
+        assert_eq!(
+            MediaTaskStore::load_from_dir(storage.path()).tasks[0]
+                .subtitles
+                .count(),
+            2
+        );
+
+        // Splitting an edited subtitle immediately persists the resulting cues.
+        let second_id = controller.subtitles.cues()[1].id.clone();
+        controller.begin_subtitle_edit(&second_id, SubtitleField::Original);
+        assert!(controller.split_edited_subtitle());
+        assert_eq!(controller.subtitles.count(), 3);
+        let saved = MediaTaskStore::load_from_dir(storage.path());
+        assert_eq!(saved.tasks[0].subtitles.cues(), controller.subtitles.cues());
+        assert_eq!(saved.tasks[0].subtitles.cues()[1].original_text, "Second cue.");
+        assert_eq!(saved.tasks[0].subtitles.cues()[2].original_text, "Third cue.");
+
+        // Renaming trims whitespace, immediately persists to disk, and ignores blank titles.
+        let id = controller.active_task_id.clone().unwrap();
+        assert!(!controller.rename_task(&id, "   "));
+        assert!(controller.rename_task(&id, "  Renamed Lecture  "));
+        assert_eq!(
+            MediaTaskStore::load_from_dir(storage.path()).tasks[0].title,
+            "Renamed Lecture"
+        );
     }
 }
