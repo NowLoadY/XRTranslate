@@ -2363,7 +2363,7 @@ fn render_onboarding_download(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui
         app.request_resource_deletion(id, &label);
     }
 
-    let requires_runtime = requirements.llama_cpp || requirements.onnx_tts || requirements.onnx_cpu;
+    let requires_runtime = requirements.llama_cpp || requirements.onnx_cuda || requirements.onnx_cpu;
     if requires_runtime {
         ui.add_space(16.0);
         render_runtime_installation_section(app, ui, language, &project_root);

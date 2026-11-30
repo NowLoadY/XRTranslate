@@ -45,7 +45,7 @@ pub(crate) fn initialize_managed_onnx_runtime(
     }
 
     let requirements = config.runtime_requirements();
-    if requirements.onnx_tts {
+    if requirements.onnx_cuda {
         let resolved = marker
             .as_ref()
             .filter(|marker| marker.onnx_backend == Some(NativeRuntimeBackend::Cuda))
@@ -57,7 +57,7 @@ pub(crate) fn initialize_managed_onnx_runtime(
             resolved
                 .provider_dir
                 .as_ref()
-                .map(|directory| directory.join(RuntimeLayout::ONNX_CORE_LIBRARY))
+                .map(|directory| directory.join(RuntimeLayout::ONNX_CUDA_CORE_LIBRARY))
         });
         let core = core
             .as_ref()

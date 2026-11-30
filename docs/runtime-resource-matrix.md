@@ -9,7 +9,7 @@
 | 类型 | 所有者 | 存储位置 | 交付方式 | 更新与校验 |
 | --- | --- | --- | --- | --- |
 | 模型包 | `xrtranslate-assets` | `models/<package>` | Windows/Linux 标准发布包按需下载；可选离线打包只复制所选的已校验模型包 | 每文件固定 revision、大小；支持 `models_directory` 自定义 |
-| 推理引擎核心 | `xrtranslate-config` / release packager | `<runtime_root>/<engine>` | Windows/Linux 标准发布包内置 CPU ONNX 核心；llama.cpp 与 CUDA ONNX provider 按需下载 | 固定版本、归档大小、必需文件集合；旧 `runtime_directory` 配置保留读取兼容 |
+| 推理引擎核心 | `xrtranslate-config` / release packager | `<runtime_root>/<engine>` 与 `bin/` | Windows/Linux 标准发布包内置 CPU ONNX 核心与 Sherpa CUDA C API；llama.cpp 与 CUDA ONNX provider 按需下载 | 固定版本、归档大小、必需文件集合；旧 `runtime_directory` 配置保留读取兼容 |
 | 设备加速包 | `xrtranslate-config` | `<runtime_root>/cuda/<version>` 与 `<runtime_root>/cudnn/<major>` | 仅兼容 NVIDIA 设备按需下载 | CUDA ABI 与驱动能力匹配；llama.cpp 与 ONNX 复用 CUDA，ONNX 另消费匹配 major 的 cuDNN |
 | 应用启动依赖 | `xrtranslate-config` / release packager | 应用根目录与 `bin/` | Windows 随包携带 VS 正式可分发 MSVC CRT，不能等应用启动后下载 | 共享必需/可选文件声明、PE x64 校验，发布清单记录每项大小；更新器随应用文件替换 |
 
@@ -43,6 +43,7 @@ ASR、翻译与 TTS 模型切换入口只在欢迎流程；设置页保留 provi
 | --- | --- | --- | --- | --- |
 | ASR `qwen3-gguf` small | Qwen3-ASR 0.6B Q8_0 GGUF + mmproj，合计 1,019,141,728 B | llama.cpp server | CUDA / Vulkan / CPU，至少 3 GiB | 在欢迎页下载或修复 |
 | ASR `qwen3-gguf` normal | Qwen3-ASR 1.7B Q4_K_M GGUF + mmproj，合计 1,924,209,664 B | llama.cpp server | CUDA / Vulkan / CPU，至少 7 GiB | 在欢迎页下载或修复 |
+| ASR `fireredasr2-aed-onnx` | FireRedASR2-AED FP32 ONNX，`models/FireRedASR2-AED-ONNX`，4,688,349,388 B | Sherpa-ONNX 2.0.1 CUDA C API，复用 ONNX CUDA 运行时 | Windows/Linux x64，NVIDIA 至少 7 GiB，支持普通话、粤语与英语 | 在欢迎页下载或修复 |
 | 翻译 `hunyuan` small | Hy-MT2 1.8B imatrix Q2_K GGUF，777,483,264 B | 与 ASR 共用 llama.cpp | CUDA / Vulkan / CPU，至少 3 GiB | 在欢迎页下载或修复 |
 | 翻译 `hunyuan` normal | Hy-MT2 1.8B Q4_K_M GGUF，1,133,080,448 B | 与 ASR 共用 llama.cpp | CUDA / Vulkan / CPU，至少 7 GiB | 在欢迎页下载或修复 |
 | 翻译 `hunyuan` 大 | Hy-MT2 7B Q4 GGUF，4,624,648,896 B | 与 ASR 共用 llama.cpp | 同上 | 欢迎页下载/修复 |
@@ -56,8 +57,7 @@ ASR、翻译与 TTS 模型切换入口只在欢迎流程；设置页保留 provi
 
 ## 设备到下载计划
 
-下表及下文的 CUDA 版本和归档大小适用于 Windows。Linux x86_64 的 NVIDIA 计划使用
-llama.cpp CUDA 12.8、ONNX Runtime 1.28 CUDA 12 及匹配的 cuDNN 9。
+Windows 与 Linux 共享统一的运行时规划、归档版本契约（ONNX Runtime 1.28.2、cuDNN 9、收据校验与旧版本自动清理），仅在操作系统动态库文件名与上游 CUDA 发行号边界分化（Windows 提供 CUDA 12.4 / 13.1 / 13.3，Linux x86_64 提供覆盖 Turing 至 Blackwell 的 CUDA 12.8）。
 
 | 用户设备 | ONNX 计划 | llama.cpp 计划 | 额外下载 |
 | --- | --- | --- | --- |
@@ -65,19 +65,13 @@ llama.cpp CUDA 12.8、ONNX Runtime 1.28 CUDA 12 及匹配的 cuDNN 9。
 | 可用 Vulkan GPU，报告显存至少 1 GiB | CPU ONNX 模型使用 CPU core | 按 GPU 报告的显存和各模型门槛选择 | 按需下载 Vulkan 运行时和所选模型 |
 | NVIDIA GPU，报告显存 3 至 < 7 GiB | 按实际启用的功能选择；TTS 仍需 7 GiB | 首次欢迎流程默认 small ASR + small 翻译，normal/big 按各自门槛禁用 | 模型与运行时照常按需下载 |
 | NVIDIA GPU，报告显存 >= 7 GiB | 按实际启用的功能选择 | 首次欢迎流程保持 normal ASR + normal 翻译默认值 | 可手动选择其他满足门槛的模型 |
-| NVIDIA + 驱动支持 CUDA 12 | ORT 1.28 CUDA12 同源核心/provider + cuDNN 9 CUDA12 | CUDA 12.4 server | CUDA 12.4 共享包只下载一次；另下载匹配的 cuDNN12 |
-| NVIDIA + 驱动/GPU 支持 CUDA 13 | ORT 1.28 CUDA13 同源核心/provider + cuDNN 9 CUDA13 | 驱动支持时优先 CUDA 13.3，否则选择 CUDA 13.1 | 匹配版本的共享 CUDA 包只下载一次；另下载匹配的 cuDNN13 |
-| NVIDIA Blackwell (50 系, CC 12.0+) | ORT 1.28 CUDA13 同源核心/provider + cuDNN 9 CUDA13 | 驱动 13.1/13.2 选择 b8913 CUDA 13.1；驱动 >= 13.3 优先 CUDA 13.3 | 最低 CUDA 12.8，绝不选 12.4；使用 13.1 时仍提示通过 NVIDIA App 升级驱动 |
+| NVIDIA + 驱动支持 CUDA 12 | ORT 1.28.2 CUDA12 同源核心/provider + cuDNN 9 CUDA12 | Windows: CUDA 12.4；Linux: CUDA 12.8 | 共享 CUDA 包只下载一次；另下载匹配的 cuDNN12 |
+| NVIDIA + 驱动/GPU 支持 CUDA 13 (Windows) | ORT 1.28.2 CUDA13 同源核心/provider + cuDNN 9 CUDA13 | 驱动支持时优先 CUDA 13.3，否则选择 CUDA 13.1 | 匹配版本的共享 CUDA 包只下载一次；另下载匹配的 cuDNN13 |
+| NVIDIA Blackwell (50 系, CC 12.0+) | Windows: ORT 1.28.2 CUDA13；Linux: ORT 1.28.2 CUDA12 | Windows 选 CUDA 13.1/13.3；Linux 选 CUDA 12.8 | 最低 CUDA 12.8，绝不选 12.4；Windows 使用 13.1 时仍提示通过 NVIDIA App 升级驱动 |
 | NVIDIA 存在但无完整兼容归档 | 小型内置 ONNX 仍使用 CPU core | 大型本地模型不可用 | 计划失败并显示明确的驱动/归档修复原因 |
 
-Windows CPU ONNX 核心为 16,277,856 B，取自官方
-`onnxruntime-win-x64-gpu_cuda13-1.28.0.zip` 的 `onnxruntime.dll`；该核心本身可独立
-执行 CPU session，随 release 提供并由 packager 校验文件类型和大小。
-Windows CUDA12 provider 归档为 455,344,532 B，CUDA13 为 365,825,268 B；cuDNN
-9.20.0.48 CUDA12 归档为 634,960,681 B，CUDA13 为 349,802,474 B。它们只在
-TTS 请求 CUDA 时下载。共享 CUDA 12.4/13.1/13.3 归档按所选版本使用资源并集去重，
-不会因同时启用 llama.cpp 与 TTS 下载两次；cuDNN 是 ONNX 独立依赖，不放入共享
-CUDA 目录。
+标准发布包内置独立 CPU ONNX 核心（Windows `onnxruntime.dll` 16,277,856 B，Linux `libonnxruntime.so.1.28.0` 24,268,848 B），由 packager 校验文件类型和大小；源码或缺失恢复场景回退至 1.28.2 CPU 归档（Windows 5,936,487 B，Linux 9,307,967 B）或直接复用本地已安装的 1.28.2 CUDA 核心。
+CUDA ONNX 1.28.2 provider 归档（Windows CUDA12 597,231,017 B / CUDA13 480,541,871 B；Linux CUDA12 423,749,731 B）与 cuDNN 9 归档（Windows CUDA12 634,960,681 B / CUDA13 349,802,474 B；Linux CUDA12 647,833,391 B）在 ASR 或 TTS 请求 CUDA ONNX 时按需下载。共享 CUDA 归档按所选版本使用资源并集去重，不会因同时启用 llama.cpp 与 ONNX CUDA 下载两次；cuDNN 是 ONNX 独立依赖，不放入共享 CUDA 目录。每个受管目录通过 `.xrtranslate-archive.json` 记录归档版本收据，升级时仅替换发生变更的槽位并自动清理旧版本目录与临时 staging。
 
 ### TTS 包选择语义
 
@@ -138,8 +132,8 @@ runtime/cudnn/
 - 检测旧版平铺在 `runtime/llama.cpp/` 下的 DLL 并依据文件名后缀（`_13` 或 `_12`）迁移至 `runtime/cuda/13.3/` 或 `runtime/cuda/12.4/`；
 - 检测旧版平铺在 `runtime/onnxruntime/` 根目录下的 DLL 并安全归档迁移至 `runtime/onnxruntime/cuda-13/`，无需用户重新下载。
 
-Windows 运行时规划在后台优先修复缺失的 CPU 核心：若配置声明的 CUDA 目录中已有
-与受支持配置声明相符且大小一致的 `onnxruntime.dll`，将其复制至
+桌面端运行时规划在后台优先修复缺失的 CPU 核心：若配置声明的 CUDA 目录中已有
+与受支持配置声明相符且大小一致的独立核心（Windows `onnxruntime.dll` / Linux `libonnxruntime.so`），将其复制至
 `onnxruntime/cpu/`。保留 CUDA 原件、选择清单和已存在的 CPU 核心，遵循自定义
 `runtime_directory`。OCR 独立加载 CPU 目录；后端继续按清单加载 CUDA 核心，
 两者都能创建 CPU session，无需为同一核心重复下载归档。

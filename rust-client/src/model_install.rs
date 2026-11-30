@@ -816,20 +816,61 @@ fn discover_models(
             if let Err(error) = xrtranslate_assets::ensure_bundled_gtcrn(&assets) {
                 return NativeModelTaskResult::Failed(error.to_string());
             }
+            for manifest in xrtranslate_assets::MODEL_ASSET_CATALOG {
+                let asset = assets.asset(manifest.id);
+                let installed = asset.check().is_empty();
+                prune_model_staging(
+                    asset.directory(),
+                    manifest.id.as_str(),
+                    manifest.source.revision,
+                    installed,
+                );
+            }
             let mut ready = assets
                 .installed_assets()
                 .map(|asset| ResourceId::BuiltIn(asset.manifest().id))
                 .collect::<Vec<_>>();
-            ready.extend(
-                plugins
-                    .iter()
-                    .filter(|(_, model)| model.package.check(&model.directory).unwrap_or(false))
-                    .map(|(id, _)| id.clone()),
-            );
+            for (id, model) in plugins {
+                let installed = model.package.check(&model.directory).unwrap_or(false);
+                prune_model_staging(
+                    &model.directory,
+                    &model.package.id,
+                    &model.package.revision,
+                    installed,
+                );
+                if installed {
+                    ready.push(id.clone());
+                }
+            }
             NativeModelTaskResult::Detected(ready)
         }
         Err(error) => NativeModelTaskResult::Failed(error),
     }
+}
+
+fn prune_model_staging(directory: &std::path::Path, id: &str, revision: &str, installed: bool) {
+    let Some(parent) = directory.parent() else {
+        return;
+    };
+    let staging_parent = parent.join(".xrtranslate-staging");
+    if !staging_parent.is_dir() || staging_parent.join(format!("{id}.lock")).exists() {
+        return;
+    }
+    let prefix = format!("{id}-");
+    let current = format!("{id}-{revision}");
+    if let Ok(entries) = std::fs::read_dir(&staging_parent) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let should_remove = name.starts_with(&prefix)
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && (installed || name != current);
+            if should_remove {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(&staging_parent);
 }
 
 fn install_model(
@@ -1434,5 +1475,23 @@ mod tests {
         }
         assert!(!manager.is_busy());
         assert!(!manager.use_mirror());
+    }
+
+    #[test]
+    fn model_staging_cleanup_removes_obsolete_revisions_and_installed_remnants() {
+        let root = tempfile::tempdir().unwrap();
+        let model_dir = root.path().join("models/Example");
+        let staging_parent = root.path().join("models/.xrtranslate-staging");
+        std::fs::create_dir_all(staging_parent.join("example-oldrev")).unwrap();
+        std::fs::create_dir_all(staging_parent.join("example-newrev")).unwrap();
+
+        // While incomplete, keep resumable staging for the current revision only.
+        prune_model_staging(&model_dir, "example", "newrev", false);
+        assert!(!staging_parent.join("example-oldrev").exists());
+        assert!(staging_parent.join("example-newrev").is_dir());
+
+        // Once installed, remove remaining staging and empty parent folder.
+        prune_model_staging(&model_dir, "example", "newrev", true);
+        assert!(!staging_parent.exists());
     }
 }

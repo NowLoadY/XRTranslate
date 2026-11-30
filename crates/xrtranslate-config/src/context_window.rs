@@ -20,7 +20,7 @@ fn is_local(settings: &Value) -> bool {
         && settings
             .get("transport")
             .and_then(Value::as_str)
-            .is_none_or(|transport| matches!(transport, "local" | "onnx-cpu"))
+            .is_none_or(crate::is_local_model_transport)
 }
 
 pub fn context_model_id(settings: &Value) -> Option<&str> {

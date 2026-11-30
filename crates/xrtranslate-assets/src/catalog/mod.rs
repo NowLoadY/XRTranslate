@@ -2,13 +2,13 @@ include!(concat!(env!("OUT_DIR"), "/model_ids.rs"));
 mod types;
 
 pub use types::{
-    AsrDelivery, AsrPromptStyle, CPU_MODEL_HARDWARE, MANAGED_LOCAL_MODEL_HARDWARE,
-    MANAGED_LOCAL_MODEL_MINIMUM_VRAM_BYTES, MANAGED_SMALL_MODEL_HARDWARE,
-    MANAGED_SMALL_MODEL_MINIMUM_VRAM_BYTES, ModelAccelerator, ModelArchiveEntry,
-    ModelArchiveSource, ModelAssetManifest, ModelAudioOutput, ModelAudioSampleFormat,
-    ModelBenchmark, ModelCapability, ModelFileRole, ModelFileSource, ModelHardwareRequirements,
-    ModelLevel, ModelRuntime, ModelSource, ModelVoicePreset, RequiredModelFile, SherpaOfflineModel,
-    TranslationPromptProfile,
+    AsrDelivery, AsrLanguageScore, AsrPromptStyle, CPU_MODEL_HARDWARE,
+    MANAGED_LOCAL_MODEL_HARDWARE, MANAGED_LOCAL_MODEL_MINIMUM_VRAM_BYTES,
+    MANAGED_SMALL_MODEL_HARDWARE, MANAGED_SMALL_MODEL_MINIMUM_VRAM_BYTES, ModelAccelerator,
+    ModelArchiveEntry, ModelArchiveSource, ModelAssetManifest, ModelAudioOutput,
+    ModelAudioSampleFormat, ModelBenchmark, ModelCapability, ModelFileRole, ModelFileSource,
+    ModelHardwareRequirements, ModelLevel, ModelRuntime, ModelSource, ModelVoicePreset,
+    RequiredModelFile, SherpaOfflineModel, TranslationPromptProfile,
 };
 
 // All model cards, including download artifacts and language capabilities,

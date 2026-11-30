@@ -142,6 +142,17 @@ impl AppUpdateManager {
         self.state.is_busy()
     }
 
+    pub fn cleanup_completed(&self, project_root: PathBuf) {
+        let Ok(current) = parse_version(crate::version::APP_VERSION) else {
+            return;
+        };
+        let _ = thread::Builder::new()
+            .name("app-update-cleanup".into())
+            .spawn(move || {
+                cleanup_completed_updates(&project_root, &current);
+            });
+    }
+
     pub fn check(&mut self) -> Result<(), String> {
         if !Self::is_supported() || self.is_busy() {
             return Ok(());
@@ -623,6 +634,7 @@ async fn download_and_stage(
     {
         return Err("The update package name is invalid.".into());
     }
+    prune_other_update_artifacts(&updates_root, &asset.name, &asset.version);
     let archive = download_dir.join(&asset.name);
     let client = DownloadClient::with_proxy(USER_AGENT, proxy_url)
         .map_err(|error| format!("Cannot initialize update download: {error}"))?;
@@ -667,6 +679,8 @@ async fn download_and_stage(
         extract_zip(&archive, &payload)?;
         let source = release_source_directory(&payload, &archive)?;
         let updater_entrypoint = validate_staged_release(&source, &archive)?;
+        let _ = fs::remove_file(&archive);
+        let _ = fs::remove_dir(&download_dir);
         Ok(PreparedUpdate {
             source,
             project_root,
@@ -910,7 +924,6 @@ fn reset_directory(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|error| format!("Cannot create {}: {error}", path.display()))
 }
 
-#[cfg(not(target_os = "android"))]
 fn safe_path_segment(value: &str) -> String {
     value
         .chars()
@@ -922,6 +935,121 @@ fn safe_path_segment(value: &str) -> String {
             }
         })
         .collect()
+}
+
+fn cleanup_completed_updates(project_root: &Path, current: &semver::Version) {
+    let data_updates = xrtranslate_config::data_root(project_root)
+        .join("runtime")
+        .join("updates");
+    cleanup_updates_directory(&data_updates, current);
+    let local_updates = project_root.join("runtime").join("updates");
+    if local_updates != data_updates {
+        cleanup_updates_directory(&local_updates, current);
+    }
+}
+
+fn cleanup_updates_directory(updates_root: &Path, current: &semver::Version) {
+    if !updates_root.is_dir() {
+        return;
+    }
+    let download_dir = updates_root.join("downloads");
+    if let Ok(entries) = fs::read_dir(&download_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let should_remove = version_from_update_filename(&name)
+                .map_or(true, |version| &version <= current);
+            if should_remove {
+                remove_update_entry_with_retry(&path);
+            }
+        }
+        let _ = fs::remove_dir(&download_dir);
+    }
+    if let Ok(entries) = fs::read_dir(updates_root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if let Some(version_segment) =
+                name.strip_prefix('v').and_then(|rest| rest.strip_suffix("-staging"))
+            {
+                let should_remove = parse_version(version_segment)
+                    .map_or(true, |version| &version <= current);
+                if should_remove {
+                    remove_update_entry_with_retry(&path);
+                }
+            }
+        }
+    }
+    let _ = fs::remove_dir(updates_root);
+}
+
+fn prune_other_update_artifacts(updates_root: &Path, active_asset_name: &str, active_version: &str) {
+    let active_partial = format!("{active_asset_name}.part");
+    let download_dir = updates_root.join("downloads");
+    if let Ok(entries) = fs::read_dir(&download_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name != active_asset_name && name != active_partial {
+                remove_update_entry_with_retry(&entry.path());
+            }
+        }
+    }
+    let active_staging = format!("v{}-staging", safe_path_segment(active_version));
+    if let Ok(entries) = fs::read_dir(updates_root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('v') && name.ends_with("-staging") && name != active_staging {
+                remove_update_entry_with_retry(&entry.path());
+            }
+        }
+    }
+}
+
+fn version_from_update_filename(filename: &str) -> Option<semver::Version> {
+    let base = filename
+        .strip_suffix(".part")
+        .or_else(|| filename.strip_suffix(".PART"))
+        .unwrap_or(filename);
+    let prefix = "xrtranslate-v";
+    if base.len() <= prefix.len() || !base[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    let rest = &base[prefix.len()..];
+    for suffix in [
+        "-win-x64-setup.exe",
+        "-win-x64.zip",
+        "-linux-x64.zip",
+        "-android-arm64.apk",
+        "-android-x64.apk",
+        "-android-universal.apk",
+    ] {
+        if rest.len() > suffix.len()
+            && rest[rest.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        {
+            return parse_version(&rest[..rest.len() - suffix.len()]).ok();
+        }
+    }
+    None
+}
+
+fn remove_update_entry_with_retry(path: &Path) {
+    for attempt in 0..8 {
+        let result = match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+            Ok(_) => fs::remove_file(path),
+            Err(_) => return,
+        };
+        match result {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if attempt < 7 => thread::sleep(Duration::from_millis(250)),
+            Err(_) => return,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -937,6 +1065,45 @@ mod tests {
             parse_version("1.0.0").unwrap()
         );
         assert!(parse_version("1.0.0-alpha.1").is_err());
+    }
+
+    #[test]
+    fn completed_and_older_update_artifacts_are_cleaned_while_newer_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let updates = root.path().join("runtime/updates");
+        let downloads = updates.join("downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        fs::write(
+            downloads.join("XRTranslate-v0.4.7-win-x64-setup.exe"),
+            b"old setup",
+        )
+        .unwrap();
+        fs::write(
+            downloads.join("XRTranslate-v0.4.8-linux-x64.zip.part"),
+            b"current partial",
+        )
+        .unwrap();
+        fs::write(
+            downloads.join("XRTranslate-v0.4.9-beta.1-linux-x64.zip"),
+            b"newer staged download",
+        )
+        .unwrap();
+        fs::create_dir_all(updates.join("v0.4.8-staging/payload")).unwrap();
+        fs::write(updates.join("v0.4.8-staging/payload/XRTranslate"), b"bin").unwrap();
+        fs::create_dir_all(updates.join("v0.4.9-beta.1-staging/payload")).unwrap();
+
+        let current = parse_version("0.4.8").unwrap();
+        cleanup_updates_directory(&updates, &current);
+
+        assert!(!downloads.join("XRTranslate-v0.4.7-win-x64-setup.exe").exists());
+        assert!(!downloads.join("XRTranslate-v0.4.8-linux-x64.zip.part").exists());
+        assert!(!updates.join("v0.4.8-staging").exists());
+        assert!(downloads.join("XRTranslate-v0.4.9-beta.1-linux-x64.zip").is_file());
+        assert!(updates.join("v0.4.9-beta.1-staging").is_dir());
+
+        let newer = parse_version("0.4.9").unwrap();
+        cleanup_updates_directory(&updates, &newer);
+        assert!(!updates.exists());
     }
 
     #[test]

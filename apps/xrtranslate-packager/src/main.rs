@@ -64,6 +64,27 @@ struct OnnxCpuMetadata {
     notices_bytes: u64,
 }
 
+fn sherpa_cuda_library(client: &Path) -> (&'static str, &'static [u8]) {
+    if client
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+    {
+        (
+            "bin/sherpa-onnx-c-api.dll",
+            include_bytes!(
+                "../../../third_party/sherpa-onnx/cuda/windows-x86_64/sherpa-onnx-c-api.dll"
+            ),
+        )
+    } else {
+        (
+            "bin/libsherpa-onnx-c-api.so",
+            include_bytes!(
+                "../../../third_party/sherpa-onnx/cuda/linux-x86_64/libsherpa-onnx-c-api.so"
+            ),
+        )
+    }
+}
+
 fn onnx_cpu_metadata(client: &Path) -> OnnxCpuMetadata {
     if client
         .extension()
@@ -482,6 +503,13 @@ fn package(plan: &ReleasePlan) -> Result<PathBuf, PackageError> {
                 )?),
         )?;
         copy_vc_runtime(&plan.vc_runtime, &staging)?;
+        let (sherpa_cuda_path, sherpa_cuda_bytes) = sherpa_cuda_library(&plan.rust_client_bin);
+        fs::write(staging.join(sherpa_cuda_path), sherpa_cuda_bytes).map_err(|source| {
+            PackageError::Io {
+                context: format!("cannot write bundled Sherpa library {sherpa_cuda_path}"),
+                source,
+            }
+        })?;
         copy_native_directory(&plan.resources_dir, &staging.join("resources"))?;
         copy_file_to(&plan.seed_database, &staging.join(CORPUS_SEED_PATH))?;
         copy_file_to(&plan.license, &staging.join("LICENSE"))?;
@@ -659,6 +687,7 @@ fn release_manifest(
     vc_runtime: &[VcRuntimeFile],
 ) -> Value {
     let onnx = onnx_cpu_metadata(rust_client);
+    let (sherpa_cuda_path, sherpa_cuda_bytes) = sherpa_cuda_library(rust_client);
     let model_packages = assets
         .iter()
         .iter()
@@ -700,6 +729,12 @@ fn release_manifest(
                 "provider_directory": RuntimeLayout::ONNX_RUNTIME_DIRECTORY,
                 "cuda_directory": RuntimeLayout::CUDA_RUNTIME_DIRECTORY,
                 "delivery": "managed-download"
+            },
+            "sherpa_cuda": {
+                "included": true,
+                "path": sherpa_cuda_path,
+                "release": "2.0.1",
+                "bytes": sherpa_cuda_bytes.len()
             },
             "onnx_cpu": {
                 "included": true,

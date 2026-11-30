@@ -11,6 +11,8 @@ in the workspace `Cargo.toml` and `Cargo.lock` to the same release.
 | Linux x64 | `sherpa-onnx-v2.0.1-linux-x64-static-lib.tar.bz2` | 22,694,241 |
 | Linux ARM64 | `sherpa-onnx-v2.0.1-linux-aarch64-static-lib.tar.bz2` | 21,076,492 |
 | Windows x64 | `sherpa-onnx-v2.0.1-win-x64-static-MD-Release-lib.tar.xz` | 52,738,232 |
+| Linux x64 CUDA C API | `cuda/linux-x86_64/libsherpa-onnx-c-api.so` | 4,897,568 |
+| Windows x64 CUDA C API | `cuda/windows-x86_64/sherpa-onnx-c-api.dll` | 4,294,656 |
 
 The source archive is the unchanged [snapshot of the revision above](https://codeload.github.com/k2-fsa/sherpa-onnx/tar.gz/af2d8d81dbfa61c4cea4c568da78f3982edca005).
 Native archives are the official release assets. Windows is recompressed from
@@ -19,6 +21,13 @@ Windows uses the dynamic MSVC runtime (`/MD`), matching Rust's default Windows
 MSVC target; Sherpa itself is statically linked.
 Linux also links Sherpa statically. Android uses the shared C API and ONNX Runtime
 libraries for `arm64-v8a` and `x86_64` from its one upstream multi-ABI archive.
+
+The CUDA C API files are unmodified `lib/` members of the official v2.0.1
+`cuda-12.x-cudnn-9.x-onnxruntime1.28.2-linux-x64-gpu` and
+`cuda-13.x-cudnn-9.x-onnxruntime1.28.2-win-x64-cuda` archives. Each desktop release
+includes its C API library in `bin/`. The backend loads it after the runtime
+manager selects the ONNX Runtime 1.28.2 CUDA core and its CUDA and cuDNN dependencies
+uniformly across Windows and Linux.
 
 ## Building
 

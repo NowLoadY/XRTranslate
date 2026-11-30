@@ -22,6 +22,7 @@ backups/
 # Rust build artifacts
 *.pdb
 *.dll
+!/third_party/sherpa-onnx/cuda/windows-x86_64/sherpa-onnx-c-api.dll
 *.exe
 *.d
 !rust-client/resources/bin/mpv-2.zip

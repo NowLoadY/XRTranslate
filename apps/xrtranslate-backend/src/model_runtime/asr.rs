@@ -91,6 +91,7 @@ pub(super) fn local_adapter(
     asset: &ResolvedModelAsset,
     http: ReqwestClient,
     endpoint: &str,
+    sherpa_cuda_library: Option<&std::path::Path>,
 ) -> Result<NativeAsrAdapter, InferenceError> {
     match runtime {
         ModelRuntime::LlamaAudioChat {
@@ -102,7 +103,8 @@ pub(super) fn local_adapter(
         ModelRuntime::SherpaOfflineAsr {
             delivery: AsrDelivery::Utterance,
             ..
-        } => SherpaOfflineAsrAdapter::new(asset).map(NativeAsrAdapter::SherpaOffline),
+        } => SherpaOfflineAsrAdapter::with_cuda_library(asset, sherpa_cuda_library)
+            .map(NativeAsrAdapter::SherpaOffline),
         _ => Err(InferenceError::InvalidConfiguration {
             field: "asr.model_asset.runtime",
             message: "this ASR execution mode is not supported by the current pipeline".into(),

@@ -45,7 +45,7 @@ impl AppConfig {
             let local = settings
                 .get("transport")
                 .and_then(serde_json::Value::as_str)
-                .is_none_or(|transport| matches!(transport, "local" | "onnx-cpu"));
+                .is_none_or(crate::is_local_model_transport);
             let models: Vec<String> = if local {
                 xrtranslate_assets::manifests_for_capability(ModelCapability::Translation)
                     .filter(|model| model.provider == provider)
@@ -151,12 +151,11 @@ impl AppConfig {
             }
             return self.with_model_assets(&[id]);
         }
-        if matches!(
-            provider
-                .get("transport")
-                .and_then(serde_json::Value::as_str),
-            Some("local" | "onnx-cpu")
-        ) {
+        if provider
+            .get("transport")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(crate::is_local_model_transport)
+        {
             return Err("Select a local model from the catalogue".into());
         }
         let mut raw = self.raw.clone();

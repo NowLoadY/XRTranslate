@@ -284,7 +284,7 @@ pub(crate) fn resolve(
     } else {
         RemoteConnector::from_transport(section, transport, url)
     };
-    if connector.is_none() && !matches!(transport, "local" | "onnx-cpu") {
+    if connector.is_none() && !crate::is_local_model_transport(transport) {
         issues.push(format!(
             "{path}.connector does not support {section} with transport {transport:?}"
         ));

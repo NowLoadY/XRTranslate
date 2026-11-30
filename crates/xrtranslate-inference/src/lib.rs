@@ -5,7 +5,7 @@
 //! Its transport is a trait so session code can use a real [`ReqwestClient`]
 //! while tests exercise the exact JSON contract without a running model.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod asr;
 pub mod diagnostics;

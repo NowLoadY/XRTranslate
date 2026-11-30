@@ -9,7 +9,7 @@ description = "llama.cpp and OpenAI-compatible inference adapters for XRTranslat
 [features]
 default = []
 managed-ort = ["ort/load-dynamic"]
-sherpa = ["dep:sherpa-onnx"]
+sherpa = ["dep:libloading", "dep:sherpa-onnx", "dep:sherpa-onnx-sys"]
 
 [dependencies]
 xrtranslate-protocol = { path = "../xrtranslate-protocol" }
@@ -20,6 +20,7 @@ futures-util = "0.3.33"
 half = "2.7.1"
 httpdate = "1.0.3"
 jieba-rs = "0.11.0"
+libloading = { version = "0.8.9", optional = true }
 ndarray = "0.17"
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "ndarray", "tracing", "download-binaries", "tls-rustls", "api-27", "half", "cuda", "preload-dylibs"] }
 reqwest = { version = "0.13.4", features = ["json", "multipart"] }
@@ -27,6 +28,7 @@ rustfft = "6.4.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 sherpa-onnx = { workspace = true, optional = true }
+sherpa-onnx-sys = { version = "=2.0.1", optional = true }
 tokio = { version = "1.47.1", features = ["macros", "rt", "sync", "time"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-native-roots"] }
 tokenizers = { version = "0.22.2", default-features = false, features = ["onig"] }

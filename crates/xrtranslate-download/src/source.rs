@@ -23,12 +23,12 @@ mod tests {
         assert_eq!(
             DownloadSource::Mirror
                 .resolve("https://raw.githubusercontent.com/org/repo/rev/assets/model"),
-            "https://ghfast.top/https://raw.githubusercontent.com/org/repo/rev/assets/model"
+            "https://gh-proxy.com/https://raw.githubusercontent.com/org/repo/rev/assets/model"
         );
         assert_eq!(
             DownloadSource::Mirror
                 .resolve("https://github.com/org/repo/releases/download/tag/file"),
-            "https://ghfast.top/https://github.com/org/repo/releases/download/tag/file"
+            "https://gh-proxy.com/https://github.com/org/repo/releases/download/tag/file"
         );
         assert_eq!(
             DownloadSource::Mirror.resolve("https://example.com/file"),
@@ -57,7 +57,7 @@ impl DownloadSource {
         if official_url.starts_with("https://github.com/")
             || official_url.starts_with("https://raw.githubusercontent.com/")
         {
-            return Cow::Owned(format!("https://ghfast.top/{official_url}"));
+            return Cow::Owned(format!("https://gh-proxy.com/{official_url}"));
         }
         Cow::Borrowed(official_url)
     }

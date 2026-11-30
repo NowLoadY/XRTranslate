@@ -1,9 +1,10 @@
 //! Declarative online service catalogue and the wire contracts implemented by
 //! XRTranslate. Provider names are configuration identities, never dispatch keys.
 
-use crate::ModelCapability;
+use crate::{AsrLanguageScore, ModelCapability};
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
+use std::{collections::BTreeMap, sync::OnceLock};
+use xrtranslate_engine::language::SupportedLanguage;
 
 /// A connector names a request/response format, independently of its host.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -269,6 +270,9 @@ pub struct RemoteModelManifest {
     pub connector: RemoteConnector,
     #[serde(default)]
     pub languages: Vec<String>,
+    /// Quality estimates keyed by spoken ASR source language.
+    #[serde(default)]
+    pub asr_language_scores: BTreeMap<String, AsrLanguageScore>,
     #[serde(default)]
     pub language_aliases: Vec<(String, String)>,
     pub capabilities: RemoteCapabilities,
@@ -276,6 +280,22 @@ pub struct RemoteModelManifest {
     pub native_text_polishing: Option<bool>,
     #[serde(default)]
     pub tts: Option<TtsCapabilities>,
+}
+
+impl RemoteModelManifest {
+    #[must_use]
+    pub fn asr_language_score(&self, language: SupportedLanguage) -> Option<AsrLanguageScore> {
+        let base = language.base_code();
+        let code = self
+            .language_aliases
+            .iter()
+            .find_map(|(alias, canonical)| (alias == base).then_some(canonical.as_str()))
+            .unwrap_or(base);
+        self.asr_language_scores
+            .get(language.code())
+            .or_else(|| self.asr_language_scores.get(code))
+            .copied()
+    }
 }
 
 #[derive(Debug, Deserialize)]

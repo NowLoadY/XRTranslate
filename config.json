@@ -241,70 +241,72 @@
       "release_page": "https://github.com/ggml-org/llama.cpp/releases/tag/b10333"
     },
     "onnxruntime": {
-      "release": "1.28.0",
+      "release": "1.28.2",
       "cpu_downloads": [
         {
-          "archive_directory": "onnxruntime-linux-x64-1.28.0/lib",
-          "archive_format": "tar-gz",
-          "bytes": 9125960,
-          "name": "onnxruntime-linux-x64-1.28.0.tgz",
+          "archive_directory": "onnxruntime-linux-x64-glibc2_28-Release-1.28.2/lib",
+          "archive_format": "zip",
+          "bytes": 9307967,
+          "name": "onnxruntime-linux-x64-glibc2_28-Release-1.28.2.zip",
           "required_files": [
-            "libonnxruntime.so.1.28.0"
+            "libonnxruntime.so"
           ],
           "target": "linux-x86_64",
-          "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.28.0/onnxruntime-linux-x64-1.28.0.tgz"
+          "url": "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.28.2/onnxruntime-linux-x64-glibc2_28-Release-1.28.2.zip"
         },
         {
-          "archive_directory": "onnxruntime-win-x64-1.28.0/lib",
-          "bytes": 78796801,
-          "name": "onnxruntime-win-x64-1.28.0.zip",
+          "archive_directory": "onnxruntime-win-x64-MD-Release-1.28.2/lib",
+          "archive_format": "tar-bz2",
+          "bytes": 5936487,
+          "name": "onnxruntime-win-x64-MD-Release-1.28.2.tar.bz2",
           "required_files": [
             "onnxruntime.dll"
           ],
           "target": "windows-x86_64",
-          "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.28.0/onnxruntime-win-x64-1.28.0.zip"
+          "url": "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.28.2/onnxruntime-win-x64-MD-Release-1.28.2.tar.bz2"
         }
       ],
       "downloads": [
         {
-          "archive_directory": "onnxruntime-win-x64-gpu_cuda12-1.28.0/lib",
-          "bytes": 455344532,
+          "archive_directory": "sherpa-onnx-v2.0.1-cuda-12.x-cudnn-9.x-onnxruntime1.28.2-win-x64-cuda/bin",
+          "archive_format": "tar-bz2",
+          "bytes": 597231017,
           "cuda_version": "12",
-          "name": "onnxruntime-win-x64-gpu_cuda12-1.28.0.zip",
+          "name": "sherpa-onnx-v2.0.1-cuda-12.x-cudnn-9.x-onnxruntime1.28.2-win-x64-cuda.tar.bz2",
           "required_files": [
             "onnxruntime.dll",
             "onnxruntime_providers_shared.dll",
             "onnxruntime_providers_cuda.dll"
           ],
           "target": "windows-x86_64",
-          "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.28.0/onnxruntime-win-x64-gpu_cuda12-1.28.0.zip"
+          "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-cuda-12.x-cudnn-9.x-onnxruntime1.28.2-win-x64-cuda.tar.bz2"
         },
         {
-          "archive_directory": "onnxruntime-win-x64-gpu_cuda13-1.28.0/lib",
-          "bytes": 365825268,
+          "archive_directory": "sherpa-onnx-v2.0.1-cuda-13.x-cudnn-9.x-onnxruntime1.28.2-win-x64-cuda/bin",
+          "archive_format": "tar-bz2",
+          "bytes": 480541871,
           "cuda_version": "13",
-          "name": "onnxruntime-win-x64-gpu_cuda13-1.28.0.zip",
+          "name": "sherpa-onnx-v2.0.1-cuda-13.x-cudnn-9.x-onnxruntime1.28.2-win-x64-cuda.tar.bz2",
           "required_files": [
             "onnxruntime.dll",
             "onnxruntime_providers_shared.dll",
             "onnxruntime_providers_cuda.dll"
           ],
           "target": "windows-x86_64",
-          "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.28.0/onnxruntime-win-x64-gpu_cuda13-1.28.0.zip"
+          "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-cuda-13.x-cudnn-9.x-onnxruntime1.28.2-win-x64-cuda.tar.bz2"
         },
         {
-          "archive_directory": "onnxruntime-linux-x64-gpu_cuda12-1.28.0/lib",
-          "archive_format": "tar-gz",
-          "bytes": 423724908,
+          "archive_directory": "onnxruntime-linux-x64-gpu_cuda12-1.28.2-patched/lib",
+          "bytes": 423749731,
           "cuda_version": "12",
-          "name": "onnxruntime-linux-x64-gpu_cuda12-1.28.0.tgz",
+          "name": "onnxruntime-linux-x64-gpu_cuda12-1.28.2-patched.zip",
           "required_files": [
-            "libonnxruntime.so.1.28.0",
+            "libonnxruntime.so",
             "libonnxruntime_providers_shared.so",
             "libonnxruntime_providers_cuda.so"
           ],
           "target": "linux-x86_64",
-          "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.28.0/onnxruntime-linux-x64-gpu_cuda12-1.28.0.tgz"
+          "url": "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.28.2/onnxruntime-linux-x64-gpu_cuda12-1.28.2-patched.zip"
         }
       ],
       "cuda_dependency_downloads": [
@@ -410,7 +412,7 @@
         "label": "Silero VAD",
         "name": "silero_vad.onnx",
         "relative_path": "models/silero-vad/src/silero_vad/data/silero_vad.onnx",
-        "url": "https://raw.githubusercontent.com/snakers4/silero-vad/master/src/silero_vad/data/silero_vad.onnx"
+        "url": "https://raw.githubusercontent.com/snakers4/silero-vad/v6.2.1/src/silero_vad/data/silero_vad.onnx"
       },
       {
         "archive_format": "zip",

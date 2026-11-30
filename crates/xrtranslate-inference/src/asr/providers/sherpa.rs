@@ -3,14 +3,39 @@
 use crate::asr::types::parse_language;
 use crate::{AsrTranscript, InferenceError};
 use sherpa_onnx::{
-    OfflineRecognizer, OfflineRecognizerConfig, OfflineSenseVoiceModelConfig,
-    OfflineTransducerModelConfig,
+    OfflineFireRedAsrModelConfig, OfflineRecognizer, OfflineRecognizerConfig,
+    OfflineSenseVoiceModelConfig, OfflineTransducerModelConfig,
 };
-use std::{collections::HashMap, sync::mpsc, thread};
+use std::{collections::HashMap, path::Path, sync::mpsc, thread};
 use xrtranslate_assets::{
     ModelAssetManifest, ModelFileRole, ModelRuntime, ResolvedModelAsset, SherpaOfflineModel,
 };
 use xrtranslate_engine::language::LanguageSet;
+
+#[allow(unsafe_code)]
+mod cuda;
+
+enum Recognizer {
+    Cpu(OfflineRecognizer),
+    Cuda(cuda::Recognizer),
+}
+
+impl Recognizer {
+    fn recognize(&self, samples: &[f32]) -> Result<String, String> {
+        match self {
+            Self::Cpu(recognizer) => {
+                let stream = recognizer.create_stream();
+                stream.accept_waveform(16_000, samples);
+                recognizer.decode(&stream);
+                stream
+                    .get_result()
+                    .map(|result| result.text)
+                    .ok_or_else(|| "recognizer returned no result".into())
+            }
+            Self::Cuda(recognizer) => recognizer.recognize(samples),
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct SherpaOfflineAsrAdapter {
@@ -29,6 +54,13 @@ struct RecognitionRequest {
 
 impl SherpaOfflineAsrAdapter {
     pub fn new(asset: &ResolvedModelAsset) -> Result<Self, InferenceError> {
+        Self::with_cuda_library(asset, None)
+    }
+
+    pub fn with_cuda_library(
+        asset: &ResolvedModelAsset,
+        cuda_library: Option<&Path>,
+    ) -> Result<Self, InferenceError> {
         let manifest = asset.manifest();
         let Some(ModelRuntime::SherpaOfflineAsr {
             model,
@@ -53,6 +85,18 @@ impl SherpaOfflineAsrAdapter {
         let mut config = OfflineRecognizerConfig::default();
         config.model_config.tokens = Some(path(ModelFileRole::Tokenizer)?);
         config.model_config.provider = Some("cpu".into());
+        let cuda_library = if model == SherpaOfflineModel::FireRedAed {
+            Some(
+                cuda_library
+                    .ok_or_else(|| InferenceError::InvalidConfiguration {
+                        field: "asr.sherpa_cuda",
+                        message: "FireRedASR2-AED requires the bundled Sherpa CUDA library".into(),
+                    })?
+                    .to_path_buf(),
+            )
+        } else {
+            None
+        };
         match model {
             SherpaOfflineModel::SenseVoice => {
                 config.model_config.num_threads = 2;
@@ -72,12 +116,19 @@ impl SherpaOfflineAsrAdapter {
                     joiner: Some(path(ModelFileRole::JoinerGraph)?),
                 };
             }
+            SherpaOfflineModel::FireRedAed => {
+                config.model_config.num_threads = 2;
+                config.model_config.fire_red_asr = OfflineFireRedAsrModelConfig {
+                    encoder: Some(path(ModelFileRole::EncoderGraph)?),
+                    decoder: Some(path(ModelFileRole::DecoderGraph)?),
+                };
+            }
         }
         let (requests, receiver) = mpsc::channel::<RecognitionRequest>();
         thread::Builder::new()
             .name(format!("asr-{}", manifest.id.as_str()))
             .spawn(move || {
-                let mut recognizers: HashMap<&'static str, OfflineRecognizer> = HashMap::new();
+                let mut recognizers = HashMap::new();
                 for request in receiver {
                     let result = (|| {
                         if let std::collections::hash_map::Entry::Vacant(entry) =
@@ -87,29 +138,24 @@ impl SherpaOfflineAsrAdapter {
                                 config.model_config.sense_voice.language =
                                     Some(request.language.into());
                             }
-                            let recognizer = OfflineRecognizer::create(&config).ok_or_else(|| {
-                                format!(
-                                    "cannot create {} recognizer (language={}, config={config:?}); \
-                                     check the model files and sherpa-onnx diagnostics in \
-                                     runtime/logs/backend_startup.log",
-                                    manifest.label, request.language,
-                                )
-                            })?;
+                            let recognizer = if let Some(library) = &cuda_library {
+                                let recognizer = cuda::Recognizer::create(library, &config)?;
+                                tracing::info!(model = manifest.id.as_str(), provider = "cuda", "Sherpa ASR recognizer initialized");
+                                Recognizer::Cuda(recognizer)
+                            } else {
+                                Recognizer::Cpu(OfflineRecognizer::create(&config).ok_or_else(|| {
+                                    format!("cannot create {} recognizer (language={}); check sherpa-onnx diagnostics in runtime/logs/backend_startup.log", manifest.label, request.language)
+                                })?)
+                            };
                             entry.insert(recognizer);
                         }
-                        let recognizer = &recognizers[&request.language];
-                        let stream = recognizer.create_stream();
-                        stream.accept_waveform(16_000, &request.samples);
-                        recognizer.decode(&stream);
-                        let result = stream
-                            .get_result()
-                            .ok_or_else(|| format!("{} returned no result", manifest.label))?;
+                        let text = recognizers[&request.language].recognize(&request.samples)?;
                         Ok(match model {
                             // NeMo's tokenizer omits this special token; sherpa exposes it.
                             SherpaOfflineModel::NemoTransducer => {
-                                result.text.replace("<unk>", "").trim().to_owned()
+                                text.replace("<unk>", "").trim().to_owned()
                             }
-                            SherpaOfflineModel::SenseVoice => result.text,
+                            SherpaOfflineModel::SenseVoice | SherpaOfflineModel::FireRedAed => text,
                         })
                     })();
                     let _ = request.reply.send(result);
@@ -157,11 +203,11 @@ impl SherpaOfflineAsrAdapter {
                 _ => None,
             }
         });
-        // Only SenseVoice consumes a language hint. NeMo shares one recognizer
-        // for automatic and explicit routes through the same model.
+        // Only SenseVoice consumes a language hint. Other models share the
+        // recognizer for automatic and explicit language choices.
         let recognizer_language = match self.model {
             SherpaOfflineModel::SenseVoice => language.unwrap_or("auto"),
-            SherpaOfflineModel::NemoTransducer => "auto",
+            SherpaOfflineModel::NemoTransducer | SherpaOfflineModel::FireRedAed => "auto",
         };
         let mut samples = vec![0.0; self.leading_silence_ms as usize * 16];
         samples.extend(

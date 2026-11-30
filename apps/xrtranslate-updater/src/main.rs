@@ -176,45 +176,9 @@ fn apply_update(source: &Path, target: &Path) -> Result<(), Box<dyn Error>> {
     if let Err(error) = result {
         return Err(error.into());
     }
-    reset_app_state_first_run(target)?;
     let _ = fs::remove_dir_all(&backup);
-    Ok(())
-}
-
-fn reset_app_state_first_run(target: &Path) -> Result<(), Box<dyn Error>> {
-    let runtime_dir = target.join("runtime");
-    if !runtime_dir.exists() {
-        fs::create_dir_all(&runtime_dir)?;
-    }
-
-    let app_state_path = runtime_dir.join("app_state.json");
-    let mut app_state: serde_json::Map<String, serde_json::Value> = if app_state_path.is_file() {
-        fs::read_to_string(&app_state_path)
-            .ok()
-            .and_then(|contents| serde_json::from_str(&contents).ok())
-            .unwrap_or_default()
-    } else {
-        serde_json::Map::new()
-    };
-    app_state.insert("first_run".to_string(), serde_json::Value::Bool(true));
-    if let Ok(serialized) = serde_json::to_string_pretty(&app_state) {
-        let _ = fs::write(&app_state_path, serialized);
-    }
-
-    let settings_path = runtime_dir.join("rust-client-settings.json");
-    if settings_path.is_file() {
-        if let Ok(contents) = fs::read_to_string(&settings_path) {
-            if let Ok(mut settings_val) = serde_json::from_str::<serde_json::Value>(&contents) {
-                if let Some(obj) = settings_val.as_object_mut() {
-                    obj.insert("first_run".to_string(), serde_json::Value::Bool(true));
-                    if let Ok(serialized) = serde_json::to_string_pretty(&settings_val) {
-                        let _ = fs::write(&settings_path, serialized);
-                    }
-                }
-            }
-        }
-    }
-
+    let _ = fs::remove_dir(target.join("runtime").join("updates"));
+    let _ = fs::remove_dir(target.join("runtime"));
     Ok(())
 }
 
@@ -706,9 +670,11 @@ mod tests {
             &fs::read(target.join("runtime/rust-client-settings.json")).unwrap(),
         )
         .unwrap();
+        assert_eq!(settings["first_run"], false);
         assert_eq!(
             settings["plugin_preferences"]["enabled"]["video_player"],
             false
         );
+        assert!(!target.join("runtime/updates").exists());
     }
 }

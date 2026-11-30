@@ -427,32 +427,13 @@ impl RuntimeInstaller {
             return false;
         };
         let layout = config.runtime_layout(project_root);
-        if !paths_refer_to_same_location(
-            layout.runtime_root(),
-            &project_root.join(RuntimeLayout::DEFAULT_RUNTIME_DIRECTORY),
-        ) {
+        if !is_managed_runtime_root(&layout, project_root) {
             return false;
         }
         layout.llama_cpp_directory().is_dir()
-            || config
-                .model_manager
-                .llama_cpp
-                .downloads
-                .iter()
-                .filter_map(|asset| asset.cuda_version.as_deref())
-                .any(|version| layout.cuda_runtime_directory(version).is_dir())
-            || config
-                .model_manager
-                .onnxruntime
-                .downloads
-                .iter()
-                .any(|asset| layout.onnx_runtime_directory(&asset.cuda_version).is_dir())
-            || config
-                .model_manager
-                .onnxruntime
-                .cudnn_downloads
-                .iter()
-                .any(|asset| layout.cudnn_runtime_directory(&asset.cuda_version).is_dir())
+            || directory_has_managed_subdirs(&layout.runtime_root().join("cuda"), &[])
+            || directory_has_managed_subdirs(&layout.runtime_root().join("onnxruntime"), &["cpu"])
+            || directory_has_managed_subdirs(&layout.runtime_root().join("cudnn"), &[])
     }
 
     /// Removes every runtime component managed by the download catalogue while
@@ -464,8 +445,7 @@ impl RuntimeInstaller {
         }
         let config = load_app_config(project_root)?;
         let layout = config.runtime_layout(project_root);
-        let managed_root = project_root.join(RuntimeLayout::DEFAULT_RUNTIME_DIRECTORY);
-        if !paths_refer_to_same_location(layout.runtime_root(), &managed_root) {
+        if !is_managed_runtime_root(&layout, project_root) {
             return Err(
                 "The selected runtime directory is external and will not be deleted automatically."
                     .into(),
@@ -473,42 +453,15 @@ impl RuntimeInstaller {
         }
 
         remove_managed_directory(&layout.llama_cpp_directory())?;
-        let cuda_versions = config
-            .model_manager
-            .llama_cpp
-            .downloads
-            .iter()
-            .filter_map(|asset| asset.cuda_version.as_deref())
-            .collect::<HashSet<_>>();
-        for version in cuda_versions {
-            remove_managed_directory(&layout.cuda_runtime_directory(version))?;
-        }
-        let onnx_versions = config
-            .model_manager
-            .onnxruntime
-            .downloads
-            .iter()
-            .map(|asset| asset.cuda_version.as_str())
-            .collect::<HashSet<_>>();
-        for version in onnx_versions {
-            remove_managed_directory(&layout.onnx_runtime_directory(version))?;
-        }
-        let cudnn_versions = config
-            .model_manager
-            .onnxruntime
-            .cudnn_downloads
-            .iter()
-            .map(|asset| asset.cuda_version.as_str())
-            .collect::<HashSet<_>>();
-        for version in cudnn_versions {
-            remove_managed_directory(&layout.cudnn_runtime_directory(version))?;
-        }
+        remove_managed_directory(&layout.runtime_root().join("cuda"))?;
+        remove_managed_directory(&layout.runtime_root().join("cudnn"))?;
+        remove_managed_subdirs_except(&layout.runtime_root().join("onnxruntime"), &["cpu"])?;
         match fs::remove_file(layout.native_runtime_selection_file()) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("Cannot remove native runtime marker: {error}")),
         }
-        clear_runtime_staging(project_root)?;
+        clear_all_runtime_staging(layout.runtime_root())?;
         self.state = RuntimeInstallState::Idle;
         self.events = None;
         self.selection = None;
@@ -637,6 +590,193 @@ impl RuntimeInstaller {
     }
 }
 
+const ARCHIVE_RECEIPT_FILE: &str = ".xrtranslate-archive.json";
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+struct InstalledRuntimeReceipt {
+    #[serde(default)]
+    slots: std::collections::BTreeMap<String, ArchiveStamp>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+struct ArchiveStamp {
+    name: String,
+    bytes: u64,
+}
+
+fn load_archive_receipt(directory: &Path) -> Option<InstalledRuntimeReceipt> {
+    let bytes = fs::read(directory.join(ARCHIVE_RECEIPT_FILE)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn slot_matches_or_legacy_untracked(
+    directory: &Path,
+    slot: &str,
+    name: &str,
+    bytes: u64,
+) -> bool {
+    let Some(receipt) = load_archive_receipt(directory) else {
+        return true;
+    };
+    receipt
+        .slots
+        .get(slot)
+        .is_none_or(|stamp| stamp.name == name && stamp.bytes == bytes)
+}
+
+fn slot_matches_recorded(directory: &Path, slot: &str, name: &str, bytes: u64) -> bool {
+    load_archive_receipt(directory)
+        .and_then(|receipt| receipt.slots.get(slot).cloned())
+        .is_some_and(|stamp| stamp.name == name && stamp.bytes == bytes)
+}
+
+fn record_archive_receipt(directory: &Path, entries: &[(&str, &str, u64)]) -> Result<(), String> {
+    if !directory.is_dir() {
+        return Ok(());
+    }
+    let mut receipt = load_archive_receipt(directory).unwrap_or_default();
+    let mut changed = !directory.join(ARCHIVE_RECEIPT_FILE).is_file();
+    for &(slot, name, bytes) in entries {
+        let stamp = ArchiveStamp {
+            name: name.to_owned(),
+            bytes,
+        };
+        if receipt.slots.get(slot) != Some(&stamp) {
+            receipt.slots.insert(slot.to_owned(), stamp);
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(());
+    }
+    let mut serialized = serde_json::to_vec_pretty(&receipt)
+        .map_err(|error| format!("Cannot serialize runtime archive receipt: {error}"))?;
+    serialized.push(b'\n');
+    let path = directory.join(ARCHIVE_RECEIPT_FILE);
+    let temporary = directory.join(format!(".xrtranslate-archive.json.tmp-{}", std::process::id()));
+    fs::write(&temporary, serialized)
+        .map_err(|error| format!("Cannot write {}: {error}", path.display()))?;
+    atomic_replace_file(&temporary, &path)
+}
+
+fn has_obsolete_onnx_versioned_core(directory: &Path, required_files: &[String]) -> bool {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        name.starts_with("libonnxruntime.so.")
+            && !required_files.iter().any(|required| required == name.as_ref())
+    })
+}
+
+fn llama_server_is_ready(layout: &RuntimeLayout, selection: &RuntimeSelection) -> bool {
+    let directory = layout.llama_cpp_directory();
+    let server_assets = selection
+        .assets
+        .iter()
+        .filter(|asset| asset.kind != LlamaCppAssetKind::CudaRuntime)
+        .collect::<Vec<_>>();
+    if !server_assets
+        .iter()
+        .all(|asset| slot_matches_or_legacy_untracked(&directory, "server", &asset.name, asset.size))
+    {
+        return false;
+    }
+    let server_files = server_assets
+        .iter()
+        .flat_map(|asset| asset.required_files.iter().cloned())
+        .collect::<Vec<_>>();
+    let server_prefixes = server_assets
+        .iter()
+        .flat_map(|asset| asset.required_file_prefixes.iter().cloned())
+        .collect::<Vec<_>>();
+    let cuda_version = selection
+        .assets
+        .iter()
+        .find(|asset| asset.kind == LlamaCppAssetKind::CudaRuntime)
+        .and_then(|asset| asset.cuda_version.as_deref());
+    validate_runtime_files(
+        &directory,
+        &selection.executable,
+        &server_files,
+        &server_prefixes,
+    )
+    .is_ok()
+        && installed_llama_backend_matches(layout, selection.backend, cuda_version)
+}
+
+fn cuda_runtime_is_ready(directory: &Path, asset: &ReleaseAsset) -> bool {
+    slot_matches_or_legacy_untracked(directory, "cuda_runtime", &asset.name, asset.size)
+        && validate_required_prefixes(directory, &asset.required_file_prefixes).is_ok()
+}
+
+fn cuda_dependency_is_ready(directory: &Path, asset: &ManagedRuntimeAsset) -> bool {
+    slot_matches_or_legacy_untracked(directory, "cuda_dependency", &asset.name, asset.size)
+        && validate_required_files(directory, &asset.required_files).is_ok()
+}
+
+fn cudnn_runtime_is_ready(directory: &Path, asset: &ManagedRuntimeAsset) -> bool {
+    slot_matches_or_legacy_untracked(directory, "cudnn", &asset.name, asset.size)
+        && validate_required_files(directory, &asset.required_files).is_ok()
+}
+
+fn onnx_provider_is_ready(directory: &Path, asset: &ManagedRuntimeAsset) -> bool {
+    slot_matches_recorded(directory, "onnx_provider", &asset.name, asset.size)
+        && validate_required_files(directory, &asset.required_files).is_ok()
+        && !has_obsolete_onnx_versioned_core(directory, &asset.required_files)
+}
+
+fn is_managed_runtime_root(layout: &RuntimeLayout, project_root: &Path) -> bool {
+    paths_refer_to_same_location(
+        layout.runtime_root(),
+        RuntimeLayout::for_project_root(project_root).runtime_root(),
+    )
+}
+
+fn directory_has_managed_subdirs(parent: &Path, ignored: &[&str]) -> bool {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        !name.starts_with('.')
+            && !ignored.iter().any(|skip| *skip == name.as_ref())
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+    })
+}
+
+fn remove_managed_subdirs_except(parent: &Path, keep: &[&str]) -> Result<(), String> {
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(format!(
+                "Cannot inspect managed runtime folder {}: {error}",
+                parent.display()
+            ));
+        }
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            format!(
+                "Cannot inspect managed runtime entry in {}: {error}",
+                parent.display()
+            )
+        })?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let keep_entry = keep.iter().any(|allowed| *allowed == name.as_ref());
+        if !keep_entry && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            remove_managed_directory(&entry.path())?;
+        }
+    }
+    let _ = fs::remove_dir(parent);
+    Ok(())
+}
+
 fn paths_refer_to_same_location(left: &Path, right: &Path) -> bool {
     let left = std::path::absolute(left).unwrap_or_else(|_| left.to_path_buf());
     let right = std::path::absolute(right).unwrap_or_else(|_| right.to_path_buf());
@@ -757,28 +897,15 @@ async fn install_onnx_runtime(
     let cuda_directory = layout.cuda_runtime_directory(cuda_version);
     let cudnn_directory = layout.cudnn_runtime_directory(&cudnn.cuda_version);
     let provider_directory = layout.onnx_runtime_directory(&provider.cuda_version);
-    let cuda_ready =
-        validate_required_prefixes(&cuda_directory, &cuda_runtime.required_file_prefixes).is_ok();
-    let cuda_dependency_ready =
-        validate_required_files(&cuda_directory, &cuda_dependency.required_files).is_ok();
-    let provider_ready =
-        validate_required_files(&provider_directory, &provider.required_files).is_ok();
-    let cudnn_ready = validate_required_files(&cudnn_directory, &cudnn.required_files).is_ok();
+    let cuda_ready = cuda_runtime_is_ready(&cuda_directory, cuda_runtime);
+    let cuda_dependency_ready = cuda_dependency_is_ready(&cuda_directory, cuda_dependency);
+    let provider_ready = onnx_provider_is_ready(&provider_directory, provider);
+    let cudnn_ready = cudnn_runtime_is_ready(&cudnn_directory, cudnn);
 
     let release = load_onnx_runtime_config(&project_root)?.release;
     let runtime_root = layout.runtime_root().to_path_buf();
     let staging = runtime_root.join(format!(".onnxruntime-{release}-staging"));
     prune_named_runtime_staging(&runtime_root, &staging, ".onnxruntime-")?;
-    let downloads = staging.join("downloads");
-    let payload = staging.join("payload");
-    fs::create_dir_all(&downloads)
-        .map_err(|error| format!("Cannot create ONNX runtime staging folder: {error}"))?;
-    if payload.exists() {
-        fs::remove_dir_all(&payload)
-            .map_err(|error| format!("Cannot reset ONNX runtime extraction folder: {error}"))?;
-    }
-    fs::create_dir_all(&payload)
-        .map_err(|error| format!("Cannot create ONNX runtime extraction folder: {error}"))?;
     let client = DownloadClient::with_proxy_source_and_cancellation(
         "XRTranslate ONNX runtime installer",
         proxy_url,
@@ -788,158 +915,215 @@ async fn install_onnx_runtime(
     .map_err(|error| error.to_string())?;
     let mut completed = 0_u64;
 
-    if !cuda_ready || !cuda_dependency_ready {
-        let staged_cuda = payload.join("cuda");
-        if cuda_ready {
-            fs::create_dir_all(&staged_cuda)
-                .map_err(|error| format!("Cannot create staged CUDA folder: {error}"))?;
-            for source in
-                resolve_required_prefixes(&cuda_directory, &cuda_runtime.required_file_prefixes)?
-            {
-                let filename = source
-                    .file_name()
-                    .ok_or_else(|| format!("Invalid CUDA runtime file: {}", source.display()))?;
-                fs::copy(&source, staged_cuda.join(filename)).map_err(|error| {
-                    format!(
-                        "Cannot stage existing CUDA file {}: {error}",
-                        source.display()
-                    )
-                })?;
-            }
-        } else {
-            let archive = downloads.join(&cuda_runtime.name);
-            download_file(
-                &client,
+    if !cuda_ready || !cuda_dependency_ready || !cudnn_ready || !provider_ready {
+        let downloads = staging.join("downloads");
+        let payload = staging.join("payload");
+        fs::create_dir_all(&downloads)
+            .map_err(|error| format!("Cannot create ONNX runtime staging folder: {error}"))?;
+        prune_staging_downloads(
+            &downloads,
+            &[
                 &cuda_runtime.name,
-                &cuda_runtime.browser_download_url,
-                cuda_runtime.size,
-                &archive,
-                progress_base.saturating_add(completed),
-                progress_total,
-                &sender,
-            )
-            .await?;
-            completed = completed.saturating_add(cuda_runtime.size);
-            let extracted_cuda = payload.join("cuda-archive");
-            fs::create_dir_all(&extracted_cuda)
-                .map_err(|error| format!("Cannot create CUDA extraction folder: {error}"))?;
-            extract_archive(&archive, &extracted_cuda, cuda_runtime.archive_format)?;
-            let archive_directory = Path::new(&cuda_runtime.archive_directory);
-            let cuda_contents = if archive_directory.as_os_str().is_empty() {
-                extracted_cuda
-            } else {
-                safe_archive_path(&extracted_cuda, archive_directory)?
-            };
-            fs::rename(&cuda_contents, &staged_cuda).map_err(|error| {
-                format!(
-                    "Cannot stage CUDA runtime from {}: {error}",
-                    cuda_contents.display()
-                )
-            })?;
+                &cuda_dependency.name,
+                &cudnn.name,
+                &provider.name,
+            ],
+        );
+        if payload.exists() {
+            fs::remove_dir_all(&payload)
+                .map_err(|error| format!("Cannot reset ONNX runtime extraction folder: {error}"))?;
         }
-        if cuda_dependency_ready {
-            for source in resolve_required_files(&cuda_directory, &cuda_dependency.required_files)?
-            {
-                let filename = source
-                    .file_name()
-                    .ok_or_else(|| format!("Invalid CUDA dependency file: {}", source.display()))?;
-                fs::copy(&source, staged_cuda.join(filename)).map_err(|error| {
+        fs::create_dir_all(&payload)
+            .map_err(|error| format!("Cannot create ONNX runtime extraction folder: {error}"))?;
+
+        if !cuda_ready || !cuda_dependency_ready {
+            let staged_cuda = payload.join("cuda");
+            if cuda_ready {
+                fs::create_dir_all(&staged_cuda)
+                    .map_err(|error| format!("Cannot create staged CUDA folder: {error}"))?;
+                for source in resolve_required_prefixes(
+                    &cuda_directory,
+                    &cuda_runtime.required_file_prefixes,
+                )? {
+                    let filename = source.file_name().ok_or_else(|| {
+                        format!("Invalid CUDA runtime file: {}", source.display())
+                    })?;
+                    fs::copy(&source, staged_cuda.join(filename)).map_err(|error| {
+                        format!(
+                            "Cannot stage existing CUDA file {}: {error}",
+                            source.display()
+                        )
+                    })?;
+                }
+            } else {
+                let archive = downloads.join(&cuda_runtime.name);
+                download_file(
+                    &client,
+                    &cuda_runtime.name,
+                    &cuda_runtime.browser_download_url,
+                    cuda_runtime.size,
+                    &archive,
+                    progress_base.saturating_add(completed),
+                    progress_total,
+                    &sender,
+                )
+                .await?;
+                completed = completed.saturating_add(cuda_runtime.size);
+                let extracted_cuda = payload.join("cuda-archive");
+                fs::create_dir_all(&extracted_cuda)
+                    .map_err(|error| format!("Cannot create CUDA extraction folder: {error}"))?;
+                extract_archive(&archive, &extracted_cuda, cuda_runtime.archive_format)?;
+                let archive_directory = Path::new(&cuda_runtime.archive_directory);
+                let cuda_contents = if archive_directory.as_os_str().is_empty() {
+                    extracted_cuda
+                } else {
+                    safe_archive_path(&extracted_cuda, archive_directory)?
+                };
+                fs::rename(&cuda_contents, &staged_cuda).map_err(|error| {
                     format!(
-                        "Cannot stage existing CUDA dependency {}: {error}",
-                        source.display()
+                        "Cannot stage CUDA runtime from {}: {error}",
+                        cuda_contents.display()
                     )
                 })?;
             }
-        } else {
-            let archive = downloads.join(&cuda_dependency.name);
+            if cuda_dependency_ready {
+                for source in
+                    resolve_required_files(&cuda_directory, &cuda_dependency.required_files)?
+                {
+                    let filename = source.file_name().ok_or_else(|| {
+                        format!("Invalid CUDA dependency file: {}", source.display())
+                    })?;
+                    fs::copy(&source, staged_cuda.join(filename)).map_err(|error| {
+                        format!(
+                            "Cannot stage existing CUDA dependency {}: {error}",
+                            source.display()
+                        )
+                    })?;
+                }
+            } else {
+                let archive = downloads.join(&cuda_dependency.name);
+                download_file(
+                    &client,
+                    &cuda_dependency.name,
+                    &cuda_dependency.browser_download_url,
+                    cuda_dependency.size,
+                    &archive,
+                    progress_base.saturating_add(completed),
+                    progress_total,
+                    &sender,
+                )
+                .await?;
+                completed = completed.saturating_add(cuda_dependency.size);
+                extract_declared_files(
+                    &archive,
+                    cuda_dependency.archive_format,
+                    Path::new(&cuda_dependency.archive_directory),
+                    &cuda_dependency.required_files,
+                    &staged_cuda,
+                )?;
+            }
+            validate_required_prefixes(&staged_cuda, &cuda_runtime.required_file_prefixes)?;
+            validate_required_files(&staged_cuda, &cuda_dependency.required_files)?;
+            record_archive_receipt(
+                &staged_cuda,
+                &[
+                    ("cuda_runtime", &cuda_runtime.name, cuda_runtime.size),
+                    (
+                        "cuda_dependency",
+                        &cuda_dependency.name,
+                        cuda_dependency.size,
+                    ),
+                ],
+            )?;
+            client
+                .ensure_not_cancelled("CUDA runtime")
+                .map_err(|error| error.to_string())?;
+            activate_runtime_directory(&staged_cuda, &cuda_directory)?;
+        }
+
+        if !cudnn_ready {
+            let archive = downloads.join(&cudnn.name);
             download_file(
                 &client,
-                &cuda_dependency.name,
-                &cuda_dependency.browser_download_url,
-                cuda_dependency.size,
+                &cudnn.name,
+                &cudnn.browser_download_url,
+                cudnn.size,
                 &archive,
                 progress_base.saturating_add(completed),
                 progress_total,
                 &sender,
             )
             .await?;
-            completed = completed.saturating_add(cuda_dependency.size);
+            completed = completed.saturating_add(cudnn.size);
+            let staged_cudnn = payload.join("cudnn");
+            fs::create_dir_all(&staged_cudnn)
+                .map_err(|error| format!("Cannot create staged cuDNN folder: {error}"))?;
             extract_declared_files(
                 &archive,
-                cuda_dependency.archive_format,
-                Path::new(&cuda_dependency.archive_directory),
-                &cuda_dependency.required_files,
-                &staged_cuda,
+                cudnn.archive_format,
+                Path::new(&cudnn.archive_directory),
+                &cudnn.required_files,
+                &staged_cudnn,
             )?;
+            validate_required_files(&staged_cudnn, &cudnn.required_files)?;
+            record_archive_receipt(&staged_cudnn, &[("cudnn", &cudnn.name, cudnn.size)])?;
+            client
+                .ensure_not_cancelled(&cudnn.name)
+                .map_err(|error| error.to_string())?;
+            activate_runtime_directory(&staged_cudnn, &cudnn_directory)?;
         }
-        validate_required_prefixes(&staged_cuda, &cuda_runtime.required_file_prefixes)?;
-        validate_required_files(&staged_cuda, &cuda_dependency.required_files)?;
-        client
-            .ensure_not_cancelled("CUDA runtime")
-            .map_err(|error| error.to_string())?;
-        activate_runtime_directory(&staged_cuda, &cuda_directory)?;
+
+        if !provider_ready {
+            let archive = downloads.join(&provider.name);
+            download_file(
+                &client,
+                &provider.name,
+                &provider.browser_download_url,
+                provider.size,
+                &archive,
+                progress_base.saturating_add(completed),
+                progress_total,
+                &sender,
+            )
+            .await?;
+            let staged_provider = payload.join("provider");
+            fs::create_dir_all(&staged_provider)
+                .map_err(|error| format!("Cannot create staged ONNX provider folder: {error}"))?;
+            extract_declared_files(
+                &archive,
+                provider.archive_format,
+                Path::new(&provider.archive_directory),
+                &provider.required_files,
+                &staged_provider,
+            )?;
+            validate_required_files(&staged_provider, &provider.required_files)?;
+            record_archive_receipt(
+                &staged_provider,
+                &[("onnx_provider", &provider.name, provider.size)],
+            )?;
+            client
+                .ensure_not_cancelled(&provider.name)
+                .map_err(|error| error.to_string())?;
+            activate_runtime_directory(&staged_provider, &provider_directory)?;
+        }
     }
 
-    if !cudnn_ready {
-        let archive = downloads.join(&cudnn.name);
-        download_file(
-            &client,
-            &cudnn.name,
-            &cudnn.browser_download_url,
-            cudnn.size,
-            &archive,
-            progress_base.saturating_add(completed),
-            progress_total,
-            &sender,
-        )
-        .await?;
-        completed = completed.saturating_add(cudnn.size);
-        let staged_cudnn = payload.join("cudnn");
-        fs::create_dir_all(&staged_cudnn)
-            .map_err(|error| format!("Cannot create staged cuDNN folder: {error}"))?;
-        extract_declared_files(
-            &archive,
-            cudnn.archive_format,
-            Path::new(&cudnn.archive_directory),
-            &cudnn.required_files,
-            &staged_cudnn,
-        )?;
-        validate_required_files(&staged_cudnn, &cudnn.required_files)?;
-        client
-            .ensure_not_cancelled(&cudnn.name)
-            .map_err(|error| error.to_string())?;
-        activate_runtime_directory(&staged_cudnn, &cudnn_directory)?;
-    }
-
-    if !provider_ready {
-        let archive = downloads.join(&provider.name);
-        download_file(
-            &client,
-            &provider.name,
-            &provider.browser_download_url,
-            provider.size,
-            &archive,
-            progress_base.saturating_add(completed),
-            progress_total,
-            &sender,
-        )
-        .await?;
-        let staged_provider = payload.join("provider");
-        fs::create_dir_all(&staged_provider)
-            .map_err(|error| format!("Cannot create staged ONNX provider folder: {error}"))?;
-        extract_declared_files(
-            &archive,
-            provider.archive_format,
-            Path::new(&provider.archive_directory),
-            &provider.required_files,
-            &staged_provider,
-        )?;
-        validate_required_files(&staged_provider, &provider.required_files)?;
-        client
-            .ensure_not_cancelled(&provider.name)
-            .map_err(|error| error.to_string())?;
-        activate_runtime_directory(&staged_provider, &provider_directory)?;
-    }
+    record_archive_receipt(
+        &cuda_directory,
+        &[
+            ("cuda_runtime", &cuda_runtime.name, cuda_runtime.size),
+            (
+                "cuda_dependency",
+                &cuda_dependency.name,
+                cuda_dependency.size,
+            ),
+        ],
+    )?;
+    record_archive_receipt(&cudnn_directory, &[("cudnn", &cudnn.name, cudnn.size)])?;
+    record_archive_receipt(
+        &provider_directory,
+        &[("onnx_provider", &provider.name, provider.size)],
+    )?;
 
     let mut preload_libraries =
         resolve_required_prefixes(&cuda_directory, &cuda_runtime.required_file_prefixes)?;
@@ -951,7 +1135,7 @@ async fn install_onnx_runtime(
         &cudnn_directory,
         &cudnn.required_files,
     )?);
-    let onnx_core_library = provider_directory.join(RuntimeLayout::ONNX_CORE_LIBRARY);
+    let onnx_core_library = provider_directory.join(RuntimeLayout::ONNX_CUDA_CORE_LIBRARY);
     let existing = load_native_runtime_selection(&layout)?;
     let marker = NativeRuntimeSelection {
         schema_version: 1,
@@ -1017,21 +1201,28 @@ fn file_has_expected_size(path: &Path, expected: Option<u64>) -> bool {
     })
 }
 
-fn expected_cpu_core_bytes(config: &AppConfig) -> Option<u64> {
-    // The Windows packaged constant describes the CUDA core, while its CPU
-    // download is a different build whose extracted size is not catalogued.
-    if cfg!(windows) {
-        return None;
+fn cpu_core_is_ready(layout: &RuntimeLayout, config: &AppConfig) -> bool {
+    #[cfg(any(not(target_os = "android"), test))]
+    {
+        bundled_cpu::cpu_core_is_ready(layout, config)
     }
-    let target = current_runtime_target();
-    let configured = config.model_manager.onnxruntime.resolved_cpu_downloads();
-    let defaults = OnnxRuntimeConfig::default_cpu_downloads();
-    let expected = defaults.iter().find(|archive| archive.target == target)?;
-    (configured
-        .iter()
-        .find(|archive| archive.target.trim() == target)
-        == Some(expected))
-    .then_some(RuntimeLayout::ONNX_CPU_CORE_LINUX_BYTES)
+    #[cfg(all(target_os = "android", not(test)))]
+    {
+        let _ = config;
+        file_has_expected_size(&layout.onnx_cpu_core_library(), None)
+    }
+}
+
+fn expected_downloaded_cpu_core_bytes(config: &AppConfig) -> Option<u64> {
+    #[cfg(any(not(target_os = "android"), test))]
+    {
+        bundled_cpu::expected_downloaded_cpu_core_bytes(config)
+    }
+    #[cfg(all(target_os = "android", not(test)))]
+    {
+        let _ = config;
+        None
+    }
 }
 
 fn expected_bundled_model_bytes(asset: &xrtranslate_config::BundledModelAsset) -> Option<u64> {
@@ -1081,10 +1272,7 @@ async fn install_base_bundled_resources(
     let layout = config.runtime_layout(project_root);
     let target = current_runtime_target();
 
-    if !file_has_expected_size(
-        &layout.onnx_cpu_core_library(),
-        expected_cpu_core_bytes(config),
-    ) {
+    if !cpu_core_is_ready(&layout, config) {
         if let Some(archive) = config
             .model_manager
             .onnxruntime
@@ -1130,17 +1318,22 @@ async fn install_base_bundled_resources(
                     &archive.required_files,
                     &payload,
                 )?;
+                let extracted_core = archive
+                    .required_files
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or(RuntimeLayout::ONNX_CUDA_CORE_LIBRARY);
                 validate_extracted_file(
                     &archive_file,
-                    &payload.join(RuntimeLayout::ONNX_CORE_LIBRARY),
-                    expected_cpu_core_bytes(config),
+                    &payload.join(extracted_core),
+                    expected_downloaded_cpu_core_bytes(config),
                 )?;
 
                 #[cfg(unix)]
                 {
                     let link = payload.join("libonnxruntime.so");
-                    let symlink_target = Path::new(RuntimeLayout::ONNX_CORE_LIBRARY);
-                    if !link.exists() {
+                    let symlink_target = Path::new(extracted_core);
+                    if extracted_core != "libonnxruntime.so" && !link.exists() {
                         let _ = std::os::unix::fs::symlink(symlink_target, &link);
                     }
                 }
@@ -1319,6 +1512,8 @@ async fn install_runtime_plan(
 
     let mut llama_executable = None;
     let mut runtime_marker = None;
+    let planned_llama = plan.llama_cpp.clone();
+    let planned_onnx = plan.onnx.clone();
     if let Some(selection) = plan.llama_cpp {
         let llama_bytes = missing_runtime_bytes(&project_root, Some(&selection), None);
         llama_executable = Some(
@@ -1350,10 +1545,7 @@ async fn install_runtime_plan(
             )
             .await?,
         );
-    } else if file_has_expected_size(
-        &layout.onnx_cpu_core_library(),
-        expected_cpu_core_bytes(&config),
-    ) {
+    } else if cpu_core_is_ready(&layout, &config) {
         runtime_marker = Some(persist_cpu_onnx_marker(&layout, None)?);
     }
     #[cfg(not(target_os = "android"))]
@@ -1366,6 +1558,13 @@ async fn install_runtime_plan(
     if llama_executable.is_none() && runtime_marker.is_none() {
         return Err("No native runtime is required by the selected providers.".into());
     }
+    prune_superseded_managed_runtimes(
+        &layout,
+        &project_root,
+        &config,
+        planned_llama.as_ref(),
+        planned_onnx.as_ref(),
+    );
     Ok(llama_executable)
 }
 
@@ -1402,22 +1601,19 @@ async fn install(
         .find(|asset| asset.kind == LlamaCppAssetKind::CudaRuntime);
     let cuda_version = cuda_asset.and_then(|asset| asset.cuda_version.as_deref());
     let cuda_directory = cuda_version.map(|version| layout.cuda_runtime_directory(version));
-    let server_ready = validate_runtime_files(
-        &target,
-        &selection.executable,
-        &server_required_files,
-        &server_required_prefixes,
-    )
-    .is_ok()
-        && installed_llama_backend_matches(&layout, selection.backend);
+    let server_ready = llama_server_is_ready(&layout, &selection);
     let cuda_ready = match (cuda_asset, cuda_directory.as_deref()) {
-        (Some(asset), Some(directory)) => {
-            validate_required_prefixes(directory, &asset.required_file_prefixes).is_ok()
-        }
+        (Some(asset), Some(directory)) => cuda_runtime_is_ready(directory, asset),
         (None, None) => true,
         _ => false,
     };
     if server_ready && cuda_ready {
+        if let Some(asset) = server_assets.first() {
+            record_archive_receipt(&target, &[("server", &asset.name, asset.size)])?;
+        }
+        if let (Some(asset), Some(directory)) = (cuda_asset, cuda_directory.as_deref()) {
+            record_archive_receipt(directory, &[("cuda_runtime", &asset.name, asset.size)])?;
+        }
         persist_llama_runtime_marker(
             &layout,
             selection.backend,
@@ -1454,6 +1650,12 @@ async fn install(
     let payload = staging.join("payload");
     fs::create_dir_all(&downloads)
         .map_err(|error| format!("Cannot create runtime staging folder: {error}"))?;
+    let active_names = selection
+        .assets
+        .iter()
+        .map(|asset| asset.name.as_str())
+        .collect::<Vec<_>>();
+    prune_staging_downloads(&downloads, &active_names);
     let mut completed = 0_u64;
     for asset in selection.assets.iter().filter(|asset| {
         (asset.kind == LlamaCppAssetKind::CudaRuntime && !cuda_ready)
@@ -1512,6 +1714,14 @@ async fn install(
             &server_required_files,
             &server_required_prefixes,
         )?;
+        record_archive_receipt(
+            &staged_server,
+            &[(
+                "server",
+                &server_assets[0].name,
+                server_assets[0].size,
+            )],
+        )?;
         client
             .ensure_not_cancelled("llama.cpp runtime")
             .map_err(|error| error.to_string())?;
@@ -1531,7 +1741,9 @@ async fn install(
             asset.archive_format,
         )?;
         let staged_cuda = safe_archive_path(&extracted_cuda, Path::new(&asset.archive_directory))?;
+        preserve_shared_cuda_dependencies(&project_root, directory, &staged_cuda, cuda_version);
         validate_required_prefixes(&staged_cuda, &asset.required_file_prefixes)?;
+        record_archive_receipt(&staged_cuda, &[("cuda_runtime", &asset.name, asset.size)])?;
         client
             .ensure_not_cancelled("CUDA runtime")
             .map_err(|error| error.to_string())?;
@@ -1550,6 +1762,69 @@ async fn install(
     )?;
     let _ = fs::remove_dir_all(&staging);
     crate::backend::BackendManager::persist_llama_server_path(&project_root, &executable)
+}
+
+fn preserve_shared_cuda_dependencies(
+    project_root: &Path,
+    existing_cuda_dir: &Path,
+    staged_cuda_dir: &Path,
+    cuda_version: Option<&str>,
+) {
+    if !existing_cuda_dir.is_dir() {
+        return;
+    }
+    let Some(major) = cuda_version.and_then(|version| version.split('.').next()) else {
+        return;
+    };
+    let Ok(onnx) = load_onnx_runtime_config(project_root) else {
+        return;
+    };
+    let target = current_runtime_target();
+    for dep in onnx
+        .cuda_dependency_downloads
+        .iter()
+        .filter(|dep| dep.target.trim() == target && dep.cuda_version.trim() == major)
+    {
+        if let Ok(files) = resolve_required_files(existing_cuda_dir, &dep.required_files) {
+            for source in files {
+                if let Some(name) = source.file_name() {
+                    let dest = staged_cuda_dir.join(name);
+                    if !dest.exists() {
+                        let _ = fs::copy(&source, &dest);
+                    }
+                }
+            }
+            if let Some(receipt) = load_archive_receipt(existing_cuda_dir)
+                && let Some(stamp) = receipt.slots.get("cuda_dependency")
+            {
+                let _ = record_archive_receipt(
+                    staged_cuda_dir,
+                    &[("cuda_dependency", &stamp.name, stamp.bytes)],
+                );
+            }
+        }
+    }
+}
+
+fn prune_staging_downloads(downloads_dir: &Path, active_names: &[&str]) {
+    let Ok(entries) = fs::read_dir(downloads_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let keep = active_names.iter().any(|active| {
+            name == *active || name.strip_suffix(".part") == Some(*active)
+        });
+        if !keep {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let _ = fs::remove_dir_all(&path);
+            } else {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1676,6 +1951,7 @@ fn extract_archive(
     match format {
         LlamaCppArchiveFormat::Zip => extract_zip(archive, destination),
         LlamaCppArchiveFormat::TarGz => extract_tar_gz(archive, destination),
+        LlamaCppArchiveFormat::TarBz2 => extract_tar_bz2(archive, destination),
     }
 }
 
@@ -1716,51 +1992,80 @@ fn extract_declared_files(
             LlamaCppArchiveFormat::TarGz => {
                 let input = fs::File::open(archive)
                     .map_err(|error| format!("Cannot open {}: {error}", archive.display()))?;
-                let decoder = flate2::read::GzDecoder::new(input);
-                let mut tar = tar::Archive::new(decoder);
-                let expected = files
-                    .iter()
-                    .map(|file| (archive_directory.join(file), file))
-                    .collect::<Vec<_>>();
-                let mut found = HashSet::new();
-                for entry in tar
-                    .entries()
-                    .map_err(|error| archive_read_error(archive, error))?
-                {
-                    let mut entry = entry.map_err(|error| archive_read_error(archive, error))?;
-                    let path = entry
-                        .path()
-                        .map_err(|error| archive_read_error(archive, error))?;
-                    let Some((_, file)) = expected.iter().find(|(expected, _)| path == *expected)
-                    else {
-                        continue;
-                    };
-                    let output = destination.join(file);
-                    let mut target = fs::File::create(&output)
-                        .map_err(|error| format!("Cannot create {}: {error}", output.display()))?;
-                    let expected_bytes = entry.size();
-                    let copied = std::io::copy(&mut entry, &mut target)
-                        .map_err(|error| archive_read_error(archive, error))?;
-                    if copied != expected_bytes {
-                        return Err(ArchiveReadError::invalid(format!(
-                            "Archive entry {} was truncated.",
-                            output.display()
-                        )));
-                    }
-                    found.insert((*file).clone());
-                }
-                if let Some(missing) = files.iter().find(|file| !found.contains(*file)) {
-                    return Err(ArchiveReadError::invalid(format!(
-                        "Archive {} is missing {}",
-                        archive.display(),
-                        archive_directory.join(missing).display()
-                    )));
-                }
+                extract_declared_tar_files(
+                    archive,
+                    flate2::read::GzDecoder::new(input),
+                    archive_directory,
+                    files,
+                    destination,
+                )?;
+            }
+            LlamaCppArchiveFormat::TarBz2 => {
+                let input = fs::File::open(archive)
+                    .map_err(|error| format!("Cannot open {}: {error}", archive.display()))?;
+                extract_declared_tar_files(
+                    archive,
+                    bzip2::read::BzDecoder::new(input),
+                    archive_directory,
+                    files,
+                    destination,
+                )?;
             }
         }
         Ok(())
     })();
     result.map_err(|error| error.finish(archive))
+}
+
+fn extract_declared_tar_files<R: std::io::Read>(
+    archive: &Path,
+    decoder: R,
+    archive_directory: &Path,
+    files: &[String],
+    destination: &Path,
+) -> Result<(), ArchiveReadError> {
+    let mut tar = tar::Archive::new(decoder);
+    let expected = files
+        .iter()
+        .map(|file| (archive_directory.join(file), file))
+        .collect::<Vec<_>>();
+    let mut found = HashSet::new();
+    for entry in tar
+        .entries()
+        .map_err(|error| archive_read_error(archive, error))?
+    {
+        let mut entry = entry.map_err(|error| archive_read_error(archive, error))?;
+        let path = entry
+            .path()
+            .map_err(|error| archive_read_error(archive, error))?;
+        let Some((_, file)) = expected.iter().find(|(expected, _)| path == *expected) else {
+            continue;
+        };
+        let output = destination.join(file);
+        let mut target = fs::File::create(&output)
+            .map_err(|error| format!("Cannot create {}: {error}", output.display()))?;
+        let expected_bytes = entry.size();
+        let copied = std::io::copy(&mut entry, &mut target)
+            .map_err(|error| archive_read_error(archive, error))?;
+        if copied != expected_bytes {
+            return Err(ArchiveReadError::invalid(format!(
+                "Archive entry {} was truncated.",
+                output.display()
+            )));
+        }
+        found.insert((*file).clone());
+        if found.len() == files.len() {
+            break;
+        }
+    }
+    if let Some(missing) = files.iter().find(|file| !found.contains(*file)) {
+        return Err(ArchiveReadError::invalid(format!(
+            "Archive {} is missing {}",
+            archive.display(),
+            archive_directory.join(missing).display()
+        )));
+    }
+    Ok(())
 }
 
 fn safe_archive_path(destination: &Path, name: &Path) -> Result<PathBuf, String> {
@@ -1820,93 +2125,106 @@ fn extract_tar_gz(archive: &Path, destination: &Path) -> Result<(), String> {
     let result = (|| -> Result<(), ArchiveReadError> {
         let file = fs::File::open(archive)
             .map_err(|error| format!("Cannot open {}: {error}", archive.display()))?;
-        let decoder = flate2::read::GzDecoder::new(file);
-        let mut tar = tar::Archive::new(decoder);
-        #[cfg(unix)]
-        let mut links = Vec::new();
-        for entry in tar
-            .entries()
+        extract_tar_reader(archive, flate2::read::GzDecoder::new(file), destination)
+    })();
+    result.map_err(|error| error.finish(archive))
+}
+
+fn extract_tar_bz2(archive: &Path, destination: &Path) -> Result<(), String> {
+    let result = (|| -> Result<(), ArchiveReadError> {
+        let file = fs::File::open(archive)
+            .map_err(|error| format!("Cannot open {}: {error}", archive.display()))?;
+        extract_tar_reader(archive, bzip2::read::BzDecoder::new(file), destination)
+    })();
+    result.map_err(|error| error.finish(archive))
+}
+
+fn extract_tar_reader<R: std::io::Read>(
+    archive: &Path,
+    decoder: R,
+    destination: &Path,
+) -> Result<(), ArchiveReadError> {
+    let mut tar = tar::Archive::new(decoder);
+    #[cfg(unix)]
+    let mut links = Vec::new();
+    for entry in tar
+        .entries()
+        .map_err(|error| archive_read_error(archive, error))?
+    {
+        let mut entry = entry.map_err(|error| archive_read_error(archive, error))?;
+        let name = entry
+            .path()
             .map_err(|error| archive_read_error(archive, error))?
-        {
-            let mut entry = entry.map_err(|error| archive_read_error(archive, error))?;
-            let name = entry
-                .path()
-                .map_err(|error| archive_read_error(archive, error))?
-                .into_owned();
-            let output = safe_archive_path(destination, &name)?;
-            if entry.header().entry_type().is_dir() {
-                fs::create_dir_all(&output)
-                    .map_err(|error| format!("Cannot create {}: {error}", output.display()))?;
-                continue;
-            }
-            #[cfg(unix)]
-            if entry.header().entry_type().is_symlink() {
-                let target = entry
-                    .link_name()
-                    .map_err(|error| format!("Cannot read tar link: {error}"))?
-                    .ok_or_else(|| format!("Tar link has no target: {}", name.display()))?;
-                if target.components().count() != 1
-                    || !matches!(
-                        target.components().next(),
-                        Some(std::path::Component::Normal(_))
-                    )
-                {
-                    return Err(ArchiveReadError::invalid(format!(
-                        "Tar link leaves its directory: {}",
-                        name.display()
-                    )));
-                }
-                links.push((output, target.into_owned()));
-                continue;
-            }
-            if !entry.header().entry_type().is_file() {
+            .into_owned();
+        let output = safe_archive_path(destination, &name)?;
+        if entry.header().entry_type().is_dir() {
+            fs::create_dir_all(&output)
+                .map_err(|error| format!("Cannot create {}: {error}", output.display()))?;
+            continue;
+        }
+        #[cfg(unix)]
+        if entry.header().entry_type().is_symlink() {
+            let target = entry
+                .link_name()
+                .map_err(|error| format!("Cannot read tar link: {error}"))?
+                .ok_or_else(|| format!("Tar link has no target: {}", name.display()))?;
+            if target.components().count() != 1
+                || !matches!(
+                    target.components().next(),
+                    Some(std::path::Component::Normal(_))
+                )
+            {
                 return Err(ArchiveReadError::invalid(format!(
-                    "unsupported tar entry type: {}",
+                    "Tar link leaves its directory: {}",
                     name.display()
                 )));
             }
-            if let Some(parent) = output.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("Cannot create {}: {error}", parent.display()))?;
-            }
-            let mut file = fs::File::create(&output)
-                .map_err(|error| format!("Cannot create {}: {error}", output.display()))?;
-            std::io::copy(&mut entry, &mut file)
-                .map_err(|error| archive_read_error(archive, error))?;
-            #[cfg(unix)]
-            if let Ok(mode) = entry.header().mode() {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&output, fs::Permissions::from_mode(mode)).map_err(
-                    |error| {
-                        format!(
-                            "Cannot restore permissions for {}: {error}",
-                            output.display()
-                        )
-                    },
-                )?;
-            }
+            links.push((output, target.into_owned()));
+            continue;
         }
-        #[cfg(unix)]
-        for (output, target) in &links {
-            if let Some(parent) = output.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("Cannot create {}: {error}", parent.display()))?;
-            }
-            std::os::unix::fs::symlink(target, output)
-                .map_err(|error| format!("Cannot create {}: {error}", output.display()))?;
+        if !entry.header().entry_type().is_file() {
+            return Err(ArchiveReadError::invalid(format!(
+                "unsupported tar entry type: {}",
+                name.display()
+            )));
         }
+        if let Some(parent) = output.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("Cannot create {}: {error}", parent.display()))?;
+        }
+        let mut file = fs::File::create(&output)
+            .map_err(|error| format!("Cannot create {}: {error}", output.display()))?;
+        std::io::copy(&mut entry, &mut file).map_err(|error| archive_read_error(archive, error))?;
         #[cfg(unix)]
-        for (output, _) in &links {
-            if !output.is_file() {
-                return Err(ArchiveReadError::invalid(format!(
-                    "Tar link does not resolve to a file: {}",
+        if let Ok(mode) = entry.header().mode() {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&output, fs::Permissions::from_mode(mode)).map_err(|error| {
+                format!(
+                    "Cannot restore permissions for {}: {error}",
                     output.display()
-                )));
-            }
+                )
+            })?;
         }
-        Ok(())
-    })();
-    result.map_err(|error| error.finish(archive))
+    }
+    #[cfg(unix)]
+    for (output, target) in &links {
+        if let Some(parent) = output.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("Cannot create {}: {error}", parent.display()))?;
+        }
+        std::os::unix::fs::symlink(target, output)
+            .map_err(|error| format!("Cannot create {}: {error}", output.display()))?;
+    }
+    #[cfg(unix)]
+    for (output, _) in &links {
+        if !output.is_file() {
+            return Err(ArchiveReadError::invalid(format!(
+                "Tar link does not resolve to a file: {}",
+                output.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn activate_runtime_directory(staged: &Path, target: &Path) -> Result<(), String> {
@@ -2181,34 +2499,113 @@ fn load_app_config(project_root: &Path) -> Result<AppConfig, String> {
     })
 }
 
-/// Removes only resumable runtime staging for the releases declared by the
-/// active configuration. Final runtime directories are never touched.
-fn clear_runtime_staging(project_root: &Path) -> Result<(), String> {
-    let config = load_app_config(project_root)?;
-    let layout = load_runtime_layout(project_root);
-    let paths = [
-        layout.runtime_root().join(format!(
-            ".llama.cpp-{}-staging",
-            config.model_manager.llama_cpp.release
-        )),
-        layout.runtime_root().join(format!(
-            ".onnxruntime-{}-staging",
-            config.model_manager.onnxruntime.release
-        )),
-    ];
-    for path in paths {
-        match fs::remove_dir_all(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!(
-                    "Cannot clear runtime staging {}: {error}",
-                    path.display()
-                ));
-            }
+/// Removes resumable runtime staging and interrupted replacement backups inside
+/// the managed runtime root. Final runtime directories are never touched.
+fn clear_all_runtime_staging(runtime_root: &Path) -> Result<(), String> {
+    let entries = match fs::read_dir(runtime_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("Cannot inspect runtime staging folders: {error}")),
+    };
+    for entry in entries {
+        let entry =
+            entry.map_err(|error| format!("Cannot inspect runtime staging entry: {error}"))?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && name.starts_with('.')
+            && (name.ends_with("-staging") || name.contains(".replaced-"))
+        {
+            remove_managed_directory(&entry.path())?;
         }
     }
     Ok(())
+}
+
+fn prune_replaced_backups(parent: &Path) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.')
+            && name.contains(".replaced-")
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn prune_superseded_managed_runtimes(
+    layout: &RuntimeLayout,
+    project_root: &Path,
+    config: &AppConfig,
+    llama: Option<&RuntimeSelection>,
+    onnx: Option<&OnnxRuntimeSelection>,
+) {
+    if !is_managed_runtime_root(layout, project_root) {
+        return;
+    }
+    let runtime_root = layout.runtime_root();
+    let _ = clear_all_runtime_staging(runtime_root);
+    for family in ["cuda", "onnxruntime", "cudnn"] {
+        prune_replaced_backups(&runtime_root.join(family));
+    }
+    let active_cuda = onnx
+        .filter(|selection| selection.backend == RuntimeBackend::Cuda)
+        .and_then(|selection| selection.cuda_version.as_deref())
+        .or_else(|| {
+            llama.and_then(|selection| {
+                selection
+                    .assets
+                    .iter()
+                    .find(|asset| asset.kind == LlamaCppAssetKind::CudaRuntime)
+                    .and_then(|asset| asset.cuda_version.as_deref())
+            })
+        });
+    let Some(active_cuda) = active_cuda else {
+        return;
+    };
+    if layout.cuda_runtime_directory(active_cuda).is_dir() {
+        let _ = remove_managed_subdirs_except(&runtime_root.join("cuda"), &[active_cuda]);
+    }
+    if let Some(major) = active_cuda
+        .split('.')
+        .next()
+        .filter(|major| !major.is_empty())
+    {
+        let active_onnx = format!("cuda-{major}");
+        #[cfg(any(not(target_os = "android"), test))]
+        let keep_active_onnx = onnx
+            .is_some_and(|selection| selection.backend == RuntimeBackend::Cuda)
+            || onnx_assets_from_config(&config.model_manager.onnxruntime)
+                .ok()
+                .and_then(|assets| {
+                    let target = current_runtime_target();
+                    assets
+                        .into_iter()
+                        .find(|asset| asset.target == target && asset.cuda_version == major)
+                })
+                .is_some_and(|asset| {
+                    onnx_provider_is_ready(&layout.onnx_runtime_directory(major), &asset)
+                });
+        #[cfg(all(target_os = "android", not(test)))]
+        let keep_active_onnx = {
+            let _ = config;
+            true
+        };
+        if keep_active_onnx {
+            let _ = remove_managed_subdirs_except(
+                &runtime_root.join("onnxruntime"),
+                &["cpu", active_onnx.as_str()],
+            );
+        } else {
+            let _ = remove_managed_subdirs_except(&runtime_root.join("onnxruntime"), &["cpu"]);
+        }
+        let _ = remove_managed_subdirs_except(&runtime_root.join("cudnn"), &[major]);
+    }
 }
 
 fn configured_runtime_plan(
@@ -2231,7 +2628,7 @@ fn configured_runtime_plan(
     let preferred_gpu = config.model_manager.preferred_gpu.as_deref();
     let hardware = Hardware::detect(preferred_gpu);
     let local_models = hardware.availability.clone();
-    let requires_managed_model = requirements.llama_cpp || requirements.onnx_tts;
+    let requires_managed_model = requirements.llama_cpp || requirements.onnx_cuda;
     let mut blocking_error = requires_managed_model
         .then(|| {
             model_assets
@@ -2261,7 +2658,7 @@ fn configured_runtime_plan(
         let core = crate::android::native_executable("onnxruntime");
         let marker_ready = crate::android::resources_ready()
             && (!requirements.llama_cpp || executable.is_file())
-            && (!(requirements.onnx_tts || requirements.onnx_cpu) || core.is_file())
+            && (!(requirements.onnx_cuda || requirements.onnx_cpu) || core.is_file())
             && project_root.join("runtime/native-runtime.json").is_file();
         let llama_cpp = requirements.llama_cpp.then(|| RuntimeSelection {
             assets: Vec::new(),
@@ -2301,7 +2698,7 @@ fn configured_runtime_plan(
         } else {
             None
         };
-        let onnx = if requirements.onnx_tts && requirements.onnx_cuda && blocking_error.is_none() {
+        let onnx = if requirements.onnx_cuda && blocking_error.is_none() {
             let providers = onnx_assets_from_config(&config.model_manager.onnxruntime)?;
             let cuda_dependencies =
                 cuda_dependency_assets_from_config(&config.model_manager.onnxruntime)?;
@@ -2333,6 +2730,16 @@ fn configured_runtime_plan(
         downloads.extend(runtime_downloads);
         let marker_ready =
             runtime_marker_matches_plan(project_root, llama_cpp.as_ref(), onnx.as_ref());
+        if blocking_error.is_none() && downloads.is_empty() && marker_ready {
+            let layout = config.runtime_layout(project_root);
+            prune_superseded_managed_runtimes(
+                &layout,
+                project_root,
+                &config,
+                llama_cpp.as_ref(),
+                onnx.as_ref(),
+            );
+        }
         (llama_cpp, onnx, downloads, marker_ready)
     };
     Ok(RuntimePlan {
@@ -2435,7 +2842,7 @@ fn runtime_marker_matches_plan(
                 || resolved.onnx_core_library.as_deref()
                     != Some(
                         provider_directory
-                            .join(RuntimeLayout::ONNX_CORE_LIBRARY)
+                            .join(RuntimeLayout::ONNX_CUDA_CORE_LIBRARY)
                             .as_path(),
                     )
                 || resolved.cuda_bin_dir.as_deref() != Some(cuda_directory.as_path())
@@ -2478,11 +2885,7 @@ fn missing_base_bundled_downloads(
     let target = current_runtime_target();
     let mut downloads = Vec::new();
 
-    if !file_has_expected_size(
-        &layout.onnx_cpu_core_library(),
-        expected_cpu_core_bytes(config),
-    ) && !cpu_from_provider
-    {
+    if !bundled_cpu::cpu_core_is_ready(&layout, config) && !cpu_from_provider {
         if let Some(archive) = config
             .model_manager
             .onnxruntime
@@ -2536,34 +2939,11 @@ fn missing_runtime_downloads(
         }
     };
     if let Some(selection) = llama {
-        let server_files = selection
-            .assets
-            .iter()
-            .filter(|asset| asset.kind != LlamaCppAssetKind::CudaRuntime)
-            .flat_map(|asset| asset.required_files.iter().cloned())
-            .collect::<Vec<_>>();
-        let server_prefixes = selection
-            .assets
-            .iter()
-            .filter(|asset| asset.kind != LlamaCppAssetKind::CudaRuntime)
-            .flat_map(|asset| asset.required_file_prefixes.iter().cloned())
-            .collect::<Vec<_>>();
-        let server_ready = validate_runtime_files(
-            &layout.llama_cpp_directory(),
-            &selection.executable,
-            &server_files,
-            &server_prefixes,
-        )
-        .is_ok()
-            && installed_llama_backend_matches(&layout, selection.backend);
+        let server_ready = llama_server_is_ready(&layout, selection);
         for asset in &selection.assets {
             let ready = if asset.kind == LlamaCppAssetKind::CudaRuntime {
                 asset.cuda_version.as_deref().is_some_and(|version| {
-                    validate_required_prefixes(
-                        &layout.cuda_runtime_directory(version),
-                        &asset.required_file_prefixes,
-                    )
-                    .is_ok()
+                    cuda_runtime_is_ready(&layout.cuda_runtime_directory(version), asset)
                 })
             } else {
                 server_ready
@@ -2588,11 +2968,7 @@ fn missing_runtime_downloads(
     if let Some(selection) = onnx {
         if let Some(asset) = &selection.cuda_runtime {
             let ready = selection.cuda_version.as_deref().is_some_and(|version| {
-                validate_required_prefixes(
-                    &layout.cuda_runtime_directory(version),
-                    &asset.required_file_prefixes,
-                )
-                .is_ok()
+                cuda_runtime_is_ready(&layout.cuda_runtime_directory(version), asset)
             });
             if !ready {
                 add(
@@ -2607,11 +2983,7 @@ fn missing_runtime_downloads(
         }
         if let Some(asset) = &selection.cuda_dependency {
             let ready = selection.cuda_version.as_deref().is_some_and(|version| {
-                validate_required_files(
-                    &layout.cuda_runtime_directory(version),
-                    &asset.required_files,
-                )
-                .is_ok()
+                cuda_dependency_is_ready(&layout.cuda_runtime_directory(version), asset)
             });
             if !ready {
                 let component = if asset
@@ -2637,11 +3009,8 @@ fn missing_runtime_downloads(
             }
         }
         if let Some(asset) = &selection.cudnn {
-            let ready = validate_required_files(
-                &layout.cudnn_runtime_directory(&asset.cuda_version),
-                &asset.required_files,
-            )
-            .is_ok();
+            let ready =
+                cudnn_runtime_is_ready(&layout.cudnn_runtime_directory(&asset.cuda_version), asset);
             if !ready {
                 add(
                     format!("cuDNN (CUDA {})", asset.cuda_version),
@@ -2651,11 +3020,8 @@ fn missing_runtime_downloads(
             }
         }
         if let Some(asset) = &selection.provider {
-            let ready = validate_required_files(
-                &layout.onnx_runtime_directory(&asset.cuda_version),
-                &asset.required_files,
-            )
-            .is_ok();
+            let ready =
+                onnx_provider_is_ready(&layout.onnx_runtime_directory(&asset.cuda_version), asset);
             if !ready {
                 add(
                     format!("ONNX Runtime (CUDA {})", asset.cuda_version),
@@ -2743,6 +3109,9 @@ pub(crate) fn migrate_legacy_directory(layout: &RuntimeLayout, source_dir: &Path
                         let _ = fs::copy(&path, &target_file);
                     }
                 }
+                if target_file.is_file() {
+                    let _ = fs::remove_file(&path);
+                }
             }
         }
 
@@ -2767,6 +3136,9 @@ pub(crate) fn migrate_legacy_directory(layout: &RuntimeLayout, source_dir: &Path
                 if let Ok(()) = fs::create_dir_all(&target_dir) {
                     let _ = fs::copy(&path, &target_file);
                 }
+            }
+            if target_file.is_file() {
+                let _ = fs::remove_file(&path);
             }
         }
     }
@@ -2836,6 +3208,15 @@ fn cuda_dependency_assets_from_config(
 }
 
 #[cfg(any(not(target_os = "android"), test))]
+fn archive_name_matches_format(name: &str, format: LlamaCppArchiveFormat) -> bool {
+    match format {
+        LlamaCppArchiveFormat::Zip => name.ends_with(".zip"),
+        LlamaCppArchiveFormat::TarGz => name.ends_with(".tar.gz") || name.ends_with(".tgz"),
+        LlamaCppArchiveFormat::TarBz2 => name.ends_with(".tar.bz2") || name.ends_with(".tbz2"),
+    }
+}
+
+#[cfg(any(not(target_os = "android"), test))]
 fn managed_runtime_assets_from_config(
     config_path: &str,
     downloads: &[ManagedRuntimeArchive],
@@ -2846,12 +3227,7 @@ fn managed_runtime_assets_from_config(
         .map(|download| {
             let name = download.name.trim();
             let url = download.url.trim();
-            if name.is_empty()
-                || (download.archive_format == LlamaCppArchiveFormat::Zip
-                    && !name.ends_with(".zip"))
-                || (download.archive_format == LlamaCppArchiveFormat::TarGz
-                    && !name.ends_with(".tar.gz") && !name.ends_with(".tgz"))
-            {
+            if name.is_empty() || !archive_name_matches_format(name, download.archive_format) {
                 return Err(format!(
                     "{config_path} contains an archive name incompatible with its declared format: {:?}.",
                     download.name
@@ -2988,12 +3364,7 @@ fn release_assets_from_config(config: &LlamaCppRuntimeConfig) -> Result<Vec<Rele
         .map(|download| {
             let name = download.name.trim();
             let url = download.url.trim();
-            if name.is_empty()
-                || (download.archive_format == LlamaCppArchiveFormat::Zip
-                    && !name.ends_with(".zip"))
-                || (download.archive_format == LlamaCppArchiveFormat::TarGz
-                    && !name.ends_with(".tar.gz") && !name.ends_with(".tgz"))
-            {
+            if name.is_empty() || !archive_name_matches_format(name, download.archive_format) {
                 return Err(format!(
                     "model_manager.llama_cpp.downloads contains an archive name incompatible with its declared format: {:?}.",
                     download.name
@@ -3323,15 +3694,29 @@ fn minimum_cuda_for_compute_capability(capability: (u16, u16)) -> (u16, u16) {
     }
 }
 
-fn installed_llama_backend_matches(layout: &RuntimeLayout, requested: RuntimeBackend) -> bool {
+fn installed_llama_backend_matches(
+    layout: &RuntimeLayout,
+    requested: RuntimeBackend,
+    cuda_version: Option<&str>,
+) -> bool {
     // The CPU package's library names are also present in GPU distributions.
     // A different distribution must not be relabeled as a verified CPU install.
     match load_native_runtime_selection(layout) {
-        Ok(marker) => marker
-            .and_then(|m| m.llama_cpp_backend)
-            .map_or(requested != RuntimeBackend::Cpu, |backend| {
-                backend == requested
-            }),
+        Ok(Some(marker)) => {
+            let backend_ok = marker
+                .llama_cpp_backend
+                .map_or(requested != RuntimeBackend::Cpu, |backend| {
+                    backend == requested
+                });
+            let cuda_ok = cuda_version.is_none_or(|expected| {
+                marker
+                    .cuda_version
+                    .as_deref()
+                    .map_or(true, |installed| installed == expected)
+            });
+            backend_ok && cuda_ok
+        }
+        Ok(None) => requested != RuntimeBackend::Cpu,
         Err(_) => false,
     }
 }
@@ -3545,5 +3930,210 @@ mod download_lifecycle_tests {
         assert!(!installer.use_mirror());
         assert!(matches!(installer.state(), RuntimeInstallState::Failed(_)));
         assert!(!installer.is_busy());
+    }
+
+    #[test]
+    fn updated_archive_receipt_and_legacy_onnx_core_trigger_runtime_update() {
+        let root = tempfile::tempdir().unwrap();
+
+        // Both Windows (.dll / tar-bz2) and Linux (.so / zip) treat untracked <= v0.4.8
+        // 1.28.0 ONNX directories and mismatched receipts identically.
+        for (subdir, asset) in [
+            (
+                "runtime/onnxruntime/cuda-13",
+                ManagedRuntimeAsset {
+                    name: "sherpa-onnx-v2.0.1-cuda-13.x-cudnn-9.x-onnxruntime1.28.2-win-x64-cuda.tar.bz2".into(),
+                    browser_download_url: "https://example.com/ort-win.tar.bz2".into(),
+                    size: 480_541_871,
+                    archive_format: LlamaCppArchiveFormat::TarBz2,
+                    target: "windows-x86_64".into(),
+                    cuda_version: "13".into(),
+                    archive_directory: "bin".into(),
+                    required_files: vec![
+                        "onnxruntime.dll".into(),
+                        "onnxruntime_providers_shared.dll".into(),
+                        "onnxruntime_providers_cuda.dll".into(),
+                    ],
+                },
+            ),
+            (
+                "runtime/onnxruntime/cuda-12",
+                ManagedRuntimeAsset {
+                    name: "onnxruntime-linux-x64-gpu_cuda12-1.28.2-patched.zip".into(),
+                    browser_download_url: "https://example.com/ort-linux.zip".into(),
+                    size: 423_749_731,
+                    archive_format: LlamaCppArchiveFormat::Zip,
+                    target: "linux-x86_64".into(),
+                    cuda_version: "12".into(),
+                    archive_directory: "lib".into(),
+                    required_files: vec![
+                        "libonnxruntime.so".into(),
+                        "libonnxruntime_providers_shared.so".into(),
+                        "libonnxruntime_providers_cuda.so".into(),
+                    ],
+                },
+            ),
+        ] {
+            let provider_dir = root.path().join(subdir);
+            fs::create_dir_all(&provider_dir).unwrap();
+            for file in &asset.required_files {
+                fs::write(provider_dir.join(file), b"legacy-1.28.0").unwrap();
+            }
+
+            // Untracked <= v0.4.8 directory (1.28.0 without receipt) must update to 1.28.2.
+            assert!(!onnx_provider_is_ready(&provider_dir, &asset));
+
+            // Older receipt also triggers an update.
+            record_archive_receipt(&provider_dir, &[("onnx_provider", "legacy-1.28.0.zip", 123)])
+                .unwrap();
+            assert!(!onnx_provider_is_ready(&provider_dir, &asset));
+
+            // Matching 1.28.2 receipt marks the directory ready.
+            record_archive_receipt(
+                &provider_dir,
+                &[("onnx_provider", &asset.name, asset.size)],
+            )
+            .unwrap();
+            assert!(onnx_provider_is_ready(&provider_dir, &asset));
+        }
+    }
+
+    #[test]
+    fn tar_bz2_declared_file_extraction_extracts_selected_members() {
+        let root = tempfile::tempdir().unwrap();
+        let archive_path = root.path().join("ort-win.tar.bz2");
+        {
+            let file = fs::File::create(&archive_path).unwrap();
+            let encoder = bzip2::write::BzEncoder::new(file, bzip2::Compression::fast());
+            let mut builder = tar::Builder::new(encoder);
+            for (entry_path, payload) in [
+                ("pkg/bin/onnxruntime.dll", &b"win-ort-core"[..]),
+                ("pkg/bin/unused.dll", &b"ignored"[..]),
+                ("pkg/lib/onnxruntime.dll", &b"duplicate-lib"[..]),
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(payload.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder
+                    .append_data(&mut header, entry_path, payload)
+                    .unwrap();
+            }
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+
+        let destination = root.path().join("out");
+        fs::create_dir_all(&destination).unwrap();
+        extract_declared_files(
+            &archive_path,
+            LlamaCppArchiveFormat::TarBz2,
+            Path::new("pkg/bin"),
+            &["onnxruntime.dll".into()],
+            &destination,
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read(destination.join("onnxruntime.dll")).unwrap(),
+            b"win-ort-core"
+        );
+        assert!(!destination.join("unused.dll").exists());
+    }
+
+    #[test]
+    fn superseded_cuda_and_staging_directories_are_cleaned_automatically() {
+        let root = tempfile::tempdir().unwrap();
+        let config = AppConfig::from_json_str(include_str!("../../config.json")).unwrap();
+        let layout = config.runtime_layout(root.path());
+        fs::create_dir_all(layout.onnx_cpu_runtime_directory()).unwrap();
+        fs::write(layout.onnx_cpu_core_library(), b"cpu-core").unwrap();
+        fs::create_dir_all(layout.cuda_runtime_directory("12.4")).unwrap();
+        fs::create_dir_all(layout.cuda_runtime_directory("12.8")).unwrap();
+        fs::create_dir_all(layout.cuda_runtime_directory("13.1")).unwrap();
+        fs::create_dir_all(layout.onnx_runtime_directory("12")).unwrap();
+        fs::create_dir_all(layout.onnx_runtime_directory("13")).unwrap();
+        fs::create_dir_all(layout.cudnn_runtime_directory("12")).unwrap();
+        fs::create_dir_all(layout.cudnn_runtime_directory("13")).unwrap();
+        fs::create_dir_all(layout.runtime_root().join(".onnxruntime-1.28.0-staging")).unwrap();
+        fs::create_dir_all(layout.runtime_root().join(".llama.cpp-b8913-staging")).unwrap();
+
+        let target = current_runtime_target();
+        let active_onnx_asset = onnx_assets_from_config(&config.model_manager.onnxruntime)
+            .unwrap()
+            .into_iter()
+            .find(|asset| asset.target == target && asset.cuda_version == "12")
+            .unwrap();
+        let active_cuda_ver = if cfg!(windows) { "12.4" } else { "12.8" };
+
+        let llama = RuntimeSelection {
+            assets: vec![ReleaseAsset {
+                name: "cudart.zip".into(),
+                browser_download_url: "https://example.com/cudart.zip".into(),
+                size: 100,
+                archive_format: LlamaCppArchiveFormat::Zip,
+                archive_directory: String::new(),
+                kind: LlamaCppAssetKind::CudaRuntime,
+                target,
+                cuda_version: Some(active_cuda_ver.into()),
+                executable: String::new(),
+                required_files: Vec::new(),
+                required_file_prefixes: vec!["cudart".into()],
+            }],
+            backend: RuntimeBackend::Cuda,
+            executable: "llama-server".into(),
+            vulkan_device: None,
+            fallback_reason: None,
+        };
+
+        // First: when cuda-12 ONNX is an obsolete untracked 1.28.0 folder and ONNX CUDA
+        // is inactive, both superseded cuda-13 AND obsolete cuda-12 ONNX are cleaned.
+        prune_superseded_managed_runtimes(&layout, root.path(), &config, Some(&llama), None);
+        assert!(layout.cuda_runtime_directory(active_cuda_ver).is_dir());
+        assert!(!layout.cuda_runtime_directory("13.1").exists());
+        assert!(!layout.onnx_runtime_directory("13").exists());
+        assert!(!layout.onnx_runtime_directory("12").exists());
+        assert!(layout.onnx_cpu_core_library().is_file());
+        assert!(!layout.cudnn_runtime_directory("13").exists());
+        assert!(layout.cudnn_runtime_directory("12").is_dir());
+        assert!(!layout.runtime_root().join(".onnxruntime-1.28.0-staging").exists());
+        assert!(!layout.runtime_root().join(".llama.cpp-b8913-staging").exists());
+
+        // Second: when cuda-12 ONNX has a valid 1.28.2 receipt + files, it is preserved
+        // even while ONNX CUDA is temporarily inactive.
+        let valid_onnx_dir = layout.onnx_runtime_directory("12");
+        fs::create_dir_all(&valid_onnx_dir).unwrap();
+        for file in &active_onnx_asset.required_files {
+            fs::write(valid_onnx_dir.join(file), b"1.28.2").unwrap();
+        }
+        record_archive_receipt(
+            &valid_onnx_dir,
+            &[(
+                "onnx_provider",
+                &active_onnx_asset.name,
+                active_onnx_asset.size,
+            )],
+        )
+        .unwrap();
+        prune_superseded_managed_runtimes(&layout, root.path(), &config, Some(&llama), None);
+        assert!(valid_onnx_dir.is_dir());
+    }
+
+    #[test]
+    fn legacy_migration_removes_duplicate_dlls_from_mixed_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = RuntimeLayout::for_project_root(root.path());
+        let llama_dir = layout.llama_cpp_directory();
+        fs::create_dir_all(&llama_dir).unwrap();
+        fs::write(llama_dir.join("cudart64_12.dll"), b"cudart").unwrap();
+        let onnx_root = layout.runtime_root().join("onnxruntime");
+        fs::create_dir_all(&onnx_root).unwrap();
+        fs::write(onnx_root.join("onnxruntime.dll"), b"ort").unwrap();
+
+        migrate_legacy_runtime_layout(&layout);
+
+        assert!(layout.cuda_runtime_directory("12.4").join("cudart64_12.dll").is_file());
+        assert!(!llama_dir.join("cudart64_12.dll").exists());
+        assert!(layout.onnx_runtime_directory("12").join("onnxruntime.dll").is_file());
+        assert!(!onnx_root.join("onnxruntime.dll").exists());
     }
 }

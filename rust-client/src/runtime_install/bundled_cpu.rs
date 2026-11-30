@@ -1,7 +1,9 @@
-//! Local recovery of the separately installed, packaged CPU ONNX core.
+//! Local verification and recovery of the standalone CPU ONNX core.
 //!
-//! Reuse a compatible local core when its configured release and size match
-//! the packaged CPU core. Provider selection remains independent.
+//! Windows and Linux follow the same contract: a local CPU core is ready when
+//! it matches either the release-packaged core, the configured CPU fallback
+//! archive, or a verified standalone-capable core from an installed GPU
+//! provider archive. Provider selection remains independent.
 
 use std::{fs, io::Write, path::Path, sync::LazyLock};
 
@@ -11,7 +13,7 @@ use super::{ManagedRuntimeAsset, OnnxRuntimeSelection, RuntimeBackend, RuntimeDo
 
 struct RecoveryCatalog {
     cpu_archives: Vec<ManagedRuntimeArchive>,
-    provider: Option<ManagedRuntimeAsset>,
+    providers: Vec<ManagedRuntimeAsset>,
 }
 
 static SUPPORTED: LazyLock<Option<RecoveryCatalog>> = LazyLock::new(|| {
@@ -19,14 +21,42 @@ static SUPPORTED: LazyLock<Option<RecoveryCatalog>> = LazyLock::new(|| {
     let runtime = &config.model_manager.onnxruntime;
     Some(RecoveryCatalog {
         cpu_archives: runtime.resolved_cpu_downloads(),
-        provider: super::onnx_assets_from_config(runtime)
-            .ok()?
-            .into_iter()
-            .find(|asset| asset.name == RuntimeLayout::ONNX_CPU_CORE_WIN_SOURCE_ARCHIVE),
+        providers: super::onnx_assets_from_config(runtime).ok()?,
     })
 });
 
-fn supports_configured_cpu_archive(config: &AppConfig) -> bool {
+const fn packaged_cpu_core_bytes() -> u64 {
+    if cfg!(windows) {
+        RuntimeLayout::ONNX_CPU_CORE_WIN_BYTES
+    } else {
+        RuntimeLayout::ONNX_CPU_CORE_LINUX_BYTES
+    }
+}
+
+const fn downloaded_cpu_core_bytes() -> u64 {
+    if cfg!(windows) {
+        RuntimeLayout::ONNX_CPU_DOWNLOAD_WIN_BYTES
+    } else {
+        RuntimeLayout::ONNX_CPU_DOWNLOAD_LINUX_BYTES
+    }
+}
+
+fn expected_provider_core_bytes(archive_name: &str) -> Option<u64> {
+    match archive_name {
+        "sherpa-onnx-v2.0.1-cuda-12.x-cudnn-9.x-onnxruntime1.28.2-win-x64-cuda.tar.bz2" => {
+            Some(RuntimeLayout::ONNX_CUDA12_CORE_WIN_BYTES)
+        }
+        "sherpa-onnx-v2.0.1-cuda-13.x-cudnn-9.x-onnxruntime1.28.2-win-x64-cuda.tar.bz2" => {
+            Some(RuntimeLayout::ONNX_CUDA13_CORE_WIN_BYTES)
+        }
+        "onnxruntime-linux-x64-gpu_cuda12-1.28.2-patched.zip" => {
+            Some(RuntimeLayout::ONNX_CUDA12_CORE_LINUX_BYTES)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn supports_configured_cpu_archive(config: &AppConfig) -> bool {
     let target = super::current_runtime_target();
     let Some(supported) = SUPPORTED.as_ref() else {
         return false;
@@ -47,34 +77,63 @@ fn supports_configured_cpu_archive(config: &AppConfig) -> bool {
         == Some(expected)
 }
 
-pub(super) fn restore_cpu_core(layout: &RuntimeLayout, config: &AppConfig) -> Result<bool, String> {
-    let expected_bytes = if cfg!(windows) {
-        RuntimeLayout::ONNX_CPU_CORE_WIN_BYTES
-    } else {
-        RuntimeLayout::ONNX_CPU_CORE_LINUX_BYTES
+pub(super) fn expected_downloaded_cpu_core_bytes(config: &AppConfig) -> Option<u64> {
+    supports_configured_cpu_archive(config).then_some(downloaded_cpu_core_bytes())
+}
+
+pub(super) fn cpu_core_is_ready(layout: &RuntimeLayout, config: &AppConfig) -> bool {
+    let path = layout.onnx_cpu_core_library();
+    let Ok(metadata) = fs::metadata(&path) else {
+        return false;
     };
-    let destination = layout.onnx_cpu_core_library();
-    if super::file_has_expected_size(&destination, super::expected_cpu_core_bytes(config)) {
+    if !metadata.is_file() || metadata.len() == 0 {
+        return false;
+    }
+    if !supports_configured_cpu_archive(config) {
+        return true;
+    }
+    let len = metadata.len();
+    if len == packaged_cpu_core_bytes() || len == downloaded_cpu_core_bytes() {
+        return true;
+    }
+    let target = super::current_runtime_target();
+    SUPPORTED.as_ref().is_some_and(|catalog| {
+        catalog
+            .providers
+            .iter()
+            .filter(|provider| provider.target == target)
+            .filter_map(|provider| expected_provider_core_bytes(&provider.name))
+            .any(|expected| expected == len)
+    })
+}
+
+pub(super) fn restore_cpu_core(layout: &RuntimeLayout, config: &AppConfig) -> Result<bool, String> {
+    if cpu_core_is_ready(layout, config) {
         return Ok(true);
     }
-    // A configured CPU version/build owns its own resource requirements. The
-    // local copy is only reused for the supported release and expected size.
     if !supports_configured_cpu_archive(config) {
         return Ok(false);
     }
+    let target = super::current_runtime_target();
+    let destination = layout
+        .onnx_cpu_runtime_directory()
+        .join(RuntimeLayout::ONNX_CUDA_CORE_LIBRARY);
     for archive in &config.model_manager.onnxruntime.downloads {
-        if archive.target != super::current_runtime_target()
+        if archive.target != target
             || archive.cuda_version.is_empty()
             || !archive
                 .required_files
                 .iter()
-                .any(|file| file == RuntimeLayout::ONNX_CORE_LIBRARY)
+                .any(|file| file == RuntimeLayout::ONNX_CUDA_CORE_LIBRARY)
         {
             continue;
         }
+        let Some(expected_bytes) = expected_provider_core_bytes(&archive.name) else {
+            continue;
+        };
         let source = layout
             .onnx_runtime_directory(&archive.cuda_version)
-            .join(RuntimeLayout::ONNX_CORE_LIBRARY);
+            .join(RuntimeLayout::ONNX_CUDA_CORE_LIBRARY);
         if !fs::metadata(&source)
             .is_ok_and(|metadata| metadata.is_file() && metadata.len() == expected_bytes)
         {
@@ -94,7 +153,7 @@ pub(super) fn restore_cpu_core(layout: &RuntimeLayout, config: &AppConfig) -> Re
                 .map_err(|error| format!("Cannot remove incomplete CPU ONNX core: {error}"))?;
         }
         publish_missing_core(&destination, &bytes)?;
-        log::info!("Restored bundled CPU ONNX core from {}", source.display());
+        log::info!("Restored CPU ONNX core from {}", source.display());
         return Ok(true);
     }
     Ok(false)
@@ -115,9 +174,6 @@ fn publish_missing_core(destination: &Path, bytes: &[u8]) -> Result<(), String> 
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        // Publish the complete staged copy without replacing a CPU core another
-        // process may have installed. Windows moves without REPLACE_EXISTING;
-        // Unix links the staged copy. Neither shares identity with the GPU core.
         match super::publish_file_if_absent(&staging, destination) {
             Ok(()) => Ok(()),
             Err(error)
@@ -137,15 +193,14 @@ fn publish_missing_core(destination: &Path, bytes: &[u8]) -> Result<(), String> 
     })
 }
 
-/// Defer the CPU copy only when this plan will actually install its known
-/// source archive. Compare the complete pinned declaration, so a custom URL,
-/// version or extraction layout cannot accidentally suppress a CPU download.
+/// Defer the CPU copy only when this plan will actually install a known
+/// verified GPU provider archive whose standalone core can satisfy CPU sessions.
 pub(super) fn provider_download_supplies_cpu_core(
     config: &AppConfig,
     onnx: Option<&OnnxRuntimeSelection>,
     downloads: &[RuntimeDownload],
 ) -> bool {
-    if !cfg!(windows) || !supports_configured_cpu_archive(config) {
+    if !supports_configured_cpu_archive(config) {
         return false;
     }
     let Some(selection) = onnx.filter(|selection| selection.backend == RuntimeBackend::Cuda) else {
@@ -154,93 +209,46 @@ pub(super) fn provider_download_supplies_cpu_core(
     let Some(provider) = &selection.provider else {
         return false;
     };
-    SUPPORTED
-        .as_ref()
-        .and_then(|catalog| catalog.provider.as_ref())
-        == Some(provider)
+    expected_provider_core_bytes(&provider.name).is_some()
+        && SUPPORTED
+            .as_ref()
+            .is_some_and(|catalog| catalog.providers.iter().any(|item| item == provider))
         && downloads
             .iter()
             .any(|download| download.archive_name == provider.name)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
-    struct Fixture {
-        root: PathBuf,
-        config: AppConfig,
-        layout: RuntimeLayout,
-        source: PathBuf,
-    }
-
-    impl Fixture {
-        fn new() -> Self {
-            let root = std::env::temp_dir()
-                .join(format!("xrtranslate-cpu-recovery-{}", uuid::Uuid::new_v4()));
-            let config = AppConfig::from_json_str(include_str!("../../../config.json")).unwrap();
-            let layout = config.runtime_layout(&root);
-            let archive = config
-                .model_manager
-                .onnxruntime
-                .downloads
-                .iter()
-                .find(|archive| archive.target == super::super::current_runtime_target())
-                .unwrap();
-            let source = layout
-                .onnx_runtime_directory(&archive.cuda_version)
-                .join(RuntimeLayout::ONNX_CORE_LIBRARY);
-            fs::create_dir_all(source.parent().unwrap()).unwrap();
-            fs::write(
-                layout.native_runtime_selection_file(),
-                b"preserve CUDA selection",
-            )
-            .unwrap();
-            Self {
-                root,
-                config,
-                layout,
-                source,
-            }
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
-
-    #[cfg(windows)]
     #[test]
-    #[ignore = "requires the repository's locally installed official CUDA ONNX core"]
-    fn installed_cuda_core_restores_cpu_without_download() {
-        let project_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let config = super::super::load_app_config(project_root).unwrap();
-        let actual_layout = config.runtime_layout(project_root);
+    fn verified_gpu_core_restores_cpu_core_uniformly_across_platforms() {
+        let root = tempfile::tempdir().unwrap();
+        let config = AppConfig::from_json_str(include_str!("../../../config.json")).unwrap();
+        let layout = config.runtime_layout(root.path());
+        let target = super::super::current_runtime_target();
         let archive = config
             .model_manager
             .onnxruntime
             .downloads
             .iter()
-            .find(|archive| archive.name == RuntimeLayout::ONNX_CPU_CORE_WIN_SOURCE_ARCHIVE)
+            .find(|archive| archive.target == target)
             .unwrap();
-        let actual_core = actual_layout
+        let expected_bytes = expected_provider_core_bytes(&archive.name).unwrap();
+        let source = layout
             .onnx_runtime_directory(&archive.cuda_version)
-            .join(RuntimeLayout::ONNX_CORE_LIBRARY);
-        let fixture = Fixture::new();
-        fs::copy(actual_core, &fixture.source).unwrap();
+            .join(RuntimeLayout::ONNX_CUDA_CORE_LIBRARY);
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        let file = fs::File::create(&source).unwrap();
+        file.set_len(expected_bytes).unwrap();
 
-        assert!(restore_cpu_core(&fixture.layout, &fixture.config).unwrap());
+        assert!(restore_cpu_core(&layout, &config).unwrap());
+        assert!(cpu_core_is_ready(&layout, &config));
         assert!(
-            !super::super::missing_base_bundled_downloads(&fixture.root, &fixture.config, false)
+            !super::super::missing_base_bundled_downloads(root.path(), &config, false)
                 .iter()
                 .any(|download| download.label == "ONNX Runtime (CPU)")
-        );
-        assert_eq!(
-            fs::read(fixture.layout.native_runtime_selection_file()).unwrap(),
-            b"preserve CUDA selection"
         );
     }
 }

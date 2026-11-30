@@ -50,6 +50,38 @@
       "mk",
       "ro"
     ],
+    "asr_language_scores": {
+      "ar": 0.77,
+      "cs": 0.78,
+      "da": 0.82,
+      "de": 0.95,
+      "el": 0.72,
+      "en": 0.96,
+      "es": 0.96,
+      "fa": 0.70,
+      "fi": 0.75,
+      "fil": 0.76,
+      "fr": 0.95,
+      "hi": 0.83,
+      "hu": 0.66,
+      "id": 0.95,
+      "it": 0.96,
+      "ja": 0.93,
+      "ko": 0.96,
+      "mk": 0.81,
+      "ms": 0.90,
+      "nl": 0.93,
+      "pl": 0.87,
+      "pt": 0.95,
+      "ro": 0.79,
+      "ru": 0.93,
+      "sv": 0.81,
+      "th": 0.94,
+      "tr": 0.91,
+      "vi": 0.94,
+      "yue": 0.93,
+      "zh": 0.96
+    },
     "voice_presets": [],
     "hardware": {
       "accelerator": "LlamaGpu",
@@ -142,6 +174,38 @@
       "mk",
       "ro"
     ],
+    "asr_language_scores": {
+      "ar": 0.68,
+      "cs": 0.52,
+      "da": 0.70,
+      "de": 0.93,
+      "el": 0.50,
+      "en": 0.95,
+      "es": 0.94,
+      "fa": 0.46,
+      "fi": 0.53,
+      "fil": 0.64,
+      "fr": 0.91,
+      "hi": 0.81,
+      "hu": 0.41,
+      "id": 0.92,
+      "it": 0.92,
+      "ja": 0.90,
+      "ko": 0.95,
+      "mk": 0.63,
+      "ms": 0.82,
+      "nl": 0.86,
+      "pl": 0.75,
+      "pt": 0.92,
+      "ro": 0.56,
+      "ru": 0.89,
+      "sv": 0.64,
+      "th": 0.92,
+      "tr": 0.84,
+      "vi": 0.91,
+      "yue": 0.92,
+      "zh": 0.95
+    },
     "voice_presets": [],
     "hardware": {
       "accelerator": "LlamaGpu",
@@ -215,6 +279,19 @@
       "es",
       "ar"
     ],
+    "asr_language_scores": {
+      "ar": 0.86,
+      "de": 0.91,
+      "en": 0.94,
+      "es": 0.96,
+      "fr": 0.94,
+      "it": 0.93,
+      "ja": 0.91,
+      "ko": 0.92,
+      "pt": 0.93,
+      "ru": 0.92,
+      "zh": 0.95
+    },
     "voice_presets": [],
     "hardware": {
       "accelerator": "LlamaGpu",
@@ -289,6 +366,13 @@
       "ko",
       "yue"
     ],
+    "asr_language_scores": {
+      "en": 0.92,
+      "ja": 0.91,
+      "ko": 0.92,
+      "yue": 0.93,
+      "zh": 0.94
+    },
     "voice_presets": [],
     "hardware": {
       "accelerator": "Cpu",
@@ -357,6 +441,9 @@
     "languages": [
       "en"
     ],
+    "asr_language_scores": {
+      "en": 0.95
+    },
     "voice_presets": [],
     "hardware": {
       "accelerator": "Cpu",
@@ -422,6 +509,92 @@
       "delivery": "utterance",
       "model": "nemo-transducer",
       "leading_silence_ms": 250
+    }
+  },
+  {
+    "id": "fireredasr2-aed-onnx",
+    "default_context_window_tokens": 4800,
+    "rust_variant": "FireRedAsr2AedOnnx",
+    "const_name": "FIRE_RED_ASR2_AED_ONNX",
+    "label": "FireRedASR2-AED · FP32 ONNX",
+    "capability": "asr",
+    "level": "normal",
+    "tier_default": false,
+    "estimated_vram_bytes": 6442450944,
+    "parameters_millions": 1100,
+    "benchmark": {
+      "benchmark": "Mandarin (4 public test sets)",
+      "metric": "CER",
+      "score_centipercent": 305,
+      "source_url": "https://github.com/FireRedTeam/FireRedASR2S#evaluation",
+      "note": "Original AED model result, not measured on this ONNX package."
+    },
+    "provider": "qwen3-gguf",
+    "languages": ["zh", "yue", "en"],
+    "asr_language_scores": {
+      "en": 0.94,
+      "yue": 0.93,
+      "zh": 0.97
+    },
+    "voice_presets": [],
+    "hardware": {
+      "accelerator": "NvidiaCuda",
+      "minimum_memory_bytes": 7516192768
+    },
+    "audio_output": null,
+    "relative_directory": "FireRedASR2-AED-ONNX",
+    "required_files": [
+      {
+        "role": "EncoderGraph",
+        "relative_path": "encoder.onnx",
+        "purpose": "FireRedASR2-AED ONNX encoder",
+        "bytes": 696607
+      },
+      {
+        "role": "EncoderGraphData",
+        "relative_path": "encoder.weights",
+        "purpose": "External tensor data used by encoder.onnx",
+        "bytes": 3103167616
+      },
+      {
+        "role": "DecoderGraph",
+        "relative_path": "decoder.onnx",
+        "purpose": "FireRedASR2-AED ONNX decoder",
+        "bytes": 1584394636
+      },
+      {
+        "role": "Tokenizer",
+        "relative_path": "tokens.txt",
+        "purpose": "FireRedASR2-AED token vocabulary",
+        "bytes": 79172
+      },
+      {
+        "role": "License",
+        "relative_path": "LICENSE",
+        "purpose": "FireRedASR2-AED Apache 2.0 license",
+        "bytes": 11357
+      }
+    ],
+    "source": {
+      "repository": "csukuangfj2/sherpa-onnx-fire-red-asr2-zh_en-2026-02-26",
+      "revision": "54e7d658026fff7805acc5a7ad7ee7dd4ca35072",
+      "remote_directory": "",
+      "include_patterns": ["encoder.onnx", "encoder.weights", "decoder.onnx", "tokens.txt"],
+      "file_overrides": [
+        {
+          "DirectUrl": {
+            "relative_path": "LICENSE",
+            "url": "https://raw.githubusercontent.com/FireRedTeam/FireRedASR2S/4e7d9aaf4482a47cec1724807026b9b151926eb5/LICENSE"
+          }
+        }
+      ],
+      "archive": null
+    },
+    "runtime": {
+      "kind": "sherpa-offline-asr",
+      "delivery": "utterance",
+      "model": "fire-red-aed",
+      "leading_silence_ms": 0
     }
   },
   {

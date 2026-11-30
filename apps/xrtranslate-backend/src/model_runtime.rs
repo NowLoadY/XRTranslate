@@ -11,12 +11,13 @@ mod tts;
 use std::{
     ffi::OsString,
     net::{IpAddr, Ipv4Addr},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 use xrtranslate_assets::{
     ModelAssetId, ModelCapability, ModelFileRole, ModelRuntime, ResolvedModelAsset,
-    ResolvedModelAssets,
+    ResolvedModelAssets, SherpaOfflineModel,
 };
 use xrtranslate_config::{
     AppConfig, AsrPromptMode, LocalModelRuntimeConfig, NativeModelRouteConfig,
@@ -45,6 +46,8 @@ pub(crate) struct NativeProviderPlan {
     translation_profile: TranslationProfile,
     tts_profile: Option<TtsProfile>,
     native_runtime: Option<ResolvedNativeRuntimeSelection>,
+    sherpa_cuda_library: Option<PathBuf>,
+    sherpa_cuda_asr: Arc<Mutex<Option<NativeAsrAdapter>>>,
 }
 
 impl NativeProviderPlan {
@@ -131,6 +134,8 @@ impl NativeProviderPlan {
             translation_profile,
             tts_profile,
             native_runtime,
+            sherpa_cuda_library: runtime_layout.sherpa_cuda_library(),
+            sherpa_cuda_asr: Default::default(),
         })
     }
 
@@ -382,7 +387,36 @@ impl NativeProviderPlan {
                         field: "asr.model_asset.runtime",
                         message: "selected ASR model card has no runtime".into(),
                     })?;
-            return asr::local_adapter(runtime, asset, http, self.asr_url());
+            let create = || {
+                asr::local_adapter(
+                    runtime,
+                    asset,
+                    http,
+                    self.asr_url(),
+                    self.sherpa_cuda_library.as_deref(),
+                )
+            };
+            if matches!(
+                runtime,
+                ModelRuntime::SherpaOfflineAsr {
+                    model: SherpaOfflineModel::FireRedAed,
+                    ..
+                }
+            ) {
+                let mut cached = self.sherpa_cuda_asr.lock().map_err(|error| {
+                    InferenceError::InvalidConfiguration {
+                        field: "asr.sherpa",
+                        message: error.to_string(),
+                    }
+                })?;
+                if let Some(adapter) = cached.as_ref() {
+                    return Ok(adapter.clone());
+                }
+                let adapter = create()?;
+                *cached = Some(adapter.clone());
+                return Ok(adapter);
+            }
+            return create();
         }
         self.asr_profile.adapter(
             http,

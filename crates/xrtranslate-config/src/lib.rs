@@ -146,6 +146,10 @@ impl RuntimeLayout {
     pub const ONNX_CORE_LIBRARY: &'static str = "onnxruntime.dll";
     #[cfg(not(windows))]
     pub const ONNX_CORE_LIBRARY: &'static str = "libonnxruntime.so.1.28.0";
+    #[cfg(windows)]
+    pub const ONNX_CUDA_CORE_LIBRARY: &'static str = Self::ONNX_CORE_LIBRARY;
+    #[cfg(not(windows))]
+    pub const ONNX_CUDA_CORE_LIBRARY: &'static str = "libonnxruntime.so";
     pub const NATIVE_RUNTIME_SELECTION_FILE: &'static str = "runtime/native-runtime.json";
     pub const VOICE_CLONES_DIRECTORY: &'static str = "runtime/voice_clones";
 
@@ -161,11 +165,15 @@ impl RuntimeLayout {
     pub const DENOISE_MODEL_BYTES: u64 = 535_638;
 
     pub const ONNX_CPU_CORE_WIN_BYTES: u64 = 16_277_856;
-    /// The official CUDA archive also supplies the independently usable CPU core.
     pub const ONNX_CPU_CORE_WIN_SOURCE_ARCHIVE: &'static str =
-        "onnxruntime-win-x64-gpu_cuda13-1.28.0.zip";
+        "onnxruntime-1.28.0-windows-x86_64.zip";
+    pub const ONNX_CPU_DOWNLOAD_WIN_BYTES: u64 = 17_136_128;
+    pub const ONNX_CUDA12_CORE_WIN_BYTES: u64 = 16_283_448;
+    pub const ONNX_CUDA13_CORE_WIN_BYTES: u64 = 16_283_488;
 
     pub const ONNX_CPU_CORE_LINUX_BYTES: u64 = 24_268_848;
+    pub const ONNX_CPU_DOWNLOAD_LINUX_BYTES: u64 = 27_912_889;
+    pub const ONNX_CUDA12_CORE_LINUX_BYTES: u64 = 27_691_993;
 
     #[must_use]
     pub fn for_project_root(project_root: impl AsRef<Path>) -> Self {
@@ -236,18 +244,37 @@ impl RuntimeLayout {
 
     #[must_use]
     pub fn onnx_cpu_core_library(&self) -> PathBuf {
-        let managed = self
-            .onnx_cpu_runtime_directory()
-            .join(Self::ONNX_CORE_LIBRARY);
-        let bundled = self
-            .project_root
-            .join("runtime/onnxruntime/cpu")
-            .join(Self::ONNX_CORE_LIBRARY);
-        if managed.is_file() || !bundled.is_file() {
-            managed
-        } else {
-            bundled
+        let managed_dir = self.onnx_cpu_runtime_directory();
+        for name in [Self::ONNX_CORE_LIBRARY, Self::ONNX_CUDA_CORE_LIBRARY] {
+            let candidate = managed_dir.join(name);
+            if candidate.is_file() {
+                return candidate;
+            }
         }
+        let bundled_dir = self.project_root.join("runtime/onnxruntime/cpu");
+        for name in [Self::ONNX_CORE_LIBRARY, Self::ONNX_CUDA_CORE_LIBRARY] {
+            let candidate = bundled_dir.join(name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        managed_dir.join(Self::ONNX_CUDA_CORE_LIBRARY)
+    }
+
+    #[must_use]
+    pub fn sherpa_cuda_library(&self) -> Option<PathBuf> {
+        let (target, name) = match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("linux", "x86_64") => ("linux-x86_64", "libsherpa-onnx-c-api.so"),
+            ("windows", "x86_64") => ("windows-x86_64", "sherpa-onnx-c-api.dll"),
+            _ => return None,
+        };
+        let bundled = self.project_root.join("bin").join(name);
+        let source = self
+            .project_root
+            .join("third_party/sherpa-onnx/cuda")
+            .join(target)
+            .join(name);
+        [bundled, source].into_iter().find(|path| path.is_file())
     }
 
     #[must_use]
@@ -554,8 +581,6 @@ pub struct AppConfig {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RuntimeRequirements {
     pub llama_cpp: bool,
-    /// The selected TTS provider uses the in-process ONNX runtime.
-    pub onnx_tts: bool,
     /// A selected model uses the shared CPU ONNX runtime.
     pub onnx_cpu: bool,
     /// Managed ONNX model packages require the shared CUDA/cuDNN closure.
@@ -598,10 +623,7 @@ impl AppConfig {
             match provider.get("transport").and_then(Value::as_str) {
                 Some("local") | None => requirements.llama_cpp = true,
                 Some("onnx-cpu") => requirements.onnx_cpu = true,
-                Some("onnx") => {
-                    requirements.onnx_tts = true;
-                    requirements.onnx_cuda = true;
-                }
+                Some("onnx" | "onnx-cuda") => requirements.onnx_cuda = true,
                 Some(_) => {
                     let account = provider
                         .get("connector")
@@ -626,7 +648,6 @@ impl AppConfig {
             agent.agent.model = None;
             let extra = agent.runtime_requirements();
             requirements.llama_cpp |= extra.llama_cpp;
-            requirements.onnx_tts |= extra.onnx_tts;
             requirements.onnx_cpu |= extra.onnx_cpu;
             requirements.onnx_cuda |= extra.onnx_cuda;
             requirements.missing_api_key |= extra.missing_api_key;
@@ -1114,7 +1135,7 @@ fn provider_runtime_config(
         .and_then(|provider| provider.get("transport"))
         .and_then(Value::as_str)
     {
-        None | Some("local" | "onnx-cpu") => 32_768,
+        None | Some("local" | "onnx-cpu" | "onnx-cuda") => 32_768,
         Some(_) => 1_048_576.max(default_context_window(section, provider, settings)),
     };
     let mut value = |field: &str, default: u32, minimum: u32, maximum: u32| {
@@ -1436,6 +1457,7 @@ pub enum LlamaCppArchiveFormat {
     #[default]
     Zip,
     TarGz,
+    TarBz2,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1492,7 +1514,7 @@ impl ModelManagerConfig {
                 label: "Silero VAD".into(),
                 relative_path: RuntimeLayout::VAD_MODEL_PATH.into(),
                 bytes: RuntimeLayout::VAD_MODEL_BYTES,
-                url: "https://raw.githubusercontent.com/snakers4/silero-vad/master/src/silero_vad/data/silero_vad.onnx".into(),
+                url: "https://raw.githubusercontent.com/snakers4/silero-vad/v6.2.1/src/silero_vad/data/silero_vad.onnx".into(),
                 target: None,
                 archive_format: None,
                 archive_path: None,
@@ -1526,23 +1548,23 @@ impl OnnxRuntimeConfig {
     pub fn default_cpu_downloads() -> Vec<ManagedRuntimeArchive> {
         vec![
             ManagedRuntimeArchive {
-                name: "onnxruntime-linux-x64-1.28.0.tgz".into(),
-                url: "https://github.com/microsoft/onnxruntime/releases/download/v1.28.0/onnxruntime-linux-x64-1.28.0.tgz".into(),
-                archive_format: LlamaCppArchiveFormat::TarGz,
-                bytes: 9_125_960,
+                name: "onnxruntime-linux-x64-glibc2_28-Release-1.28.2.zip".into(),
+                url: "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.28.2/onnxruntime-linux-x64-glibc2_28-Release-1.28.2.zip".into(),
+                archive_format: LlamaCppArchiveFormat::Zip,
+                bytes: 9_307_967,
                 target: "linux-x86_64".into(),
                 cuda_version: String::new(),
-                archive_directory: "onnxruntime-linux-x64-1.28.0/lib".into(),
-                required_files: vec!["libonnxruntime.so.1.28.0".into()],
+                archive_directory: "onnxruntime-linux-x64-glibc2_28-Release-1.28.2/lib".into(),
+                required_files: vec!["libonnxruntime.so".into()],
             },
             ManagedRuntimeArchive {
-                name: "onnxruntime-win-x64-1.28.0.zip".into(),
-                url: "https://github.com/microsoft/onnxruntime/releases/download/v1.28.0/onnxruntime-win-x64-1.28.0.zip".into(),
-                archive_format: LlamaCppArchiveFormat::Zip,
-                bytes: 78_796_801,
+                name: "onnxruntime-win-x64-MD-Release-1.28.2.tar.bz2".into(),
+                url: "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.28.2/onnxruntime-win-x64-MD-Release-1.28.2.tar.bz2".into(),
+                archive_format: LlamaCppArchiveFormat::TarBz2,
+                bytes: 5_936_487,
                 target: "windows-x86_64".into(),
                 cuda_version: String::new(),
-                archive_directory: "onnxruntime-win-x64-1.28.0/lib".into(),
+                archive_directory: "onnxruntime-win-x64-MD-Release-1.28.2/lib".into(),
                 required_files: vec!["onnxruntime.dll".into()],
             },
         ]
@@ -1799,10 +1821,10 @@ fn active_native_provider(
         });
     if !matches!(
         transport.as_str(),
-        "local" | "onnx-cpu" | "openai" | "dashscope" | "websocket"
+        "local" | "onnx-cpu" | "onnx-cuda" | "openai" | "dashscope" | "websocket"
     ) {
         issues.push(format!(
-            "{path}.transport must be \"local\", \"onnx-cpu\", \"openai\", \"dashscope\", or \"websocket\""
+            "{path}.transport must be \"local\", \"onnx-cpu\", \"onnx-cuda\", \"openai\", \"dashscope\", or \"websocket\""
         ));
     }
     if let Some(url) = url.as_deref() {
@@ -1823,7 +1845,7 @@ fn active_native_provider(
         .map(str::trim)
         .unwrap_or_default()
         .to_owned();
-    if !matches!(transport.as_str(), "local" | "onnx-cpu") && model.is_empty() {
+    if !is_local_model_transport(&transport) && model.is_empty() {
         issues.push(format!(
             "{path}.model must be a non-empty string for remote providers"
         ));
@@ -1841,8 +1863,7 @@ fn active_native_provider(
                 .ok()
         })
         .and_then(|connector| connector.account_provider());
-    if !matches!(transport.as_str(), "local" | "onnx-cpu") && account.is_none() && api_key.is_none()
-    {
+    if !is_local_model_transport(&transport) && account.is_none() && api_key.is_none() {
         issues.push(format!(
             "{path}.api_key is required for remote API providers"
         ));
@@ -1908,6 +1929,10 @@ fn active_native_provider(
     } else {
         None
     }
+}
+
+fn is_local_model_transport(transport: &str) -> bool {
+    matches!(transport, "local" | "onnx-cpu" | "onnx-cuda")
 }
 
 impl NativeProviderConfig {
@@ -1997,7 +2022,7 @@ impl NativeProviderConfig {
 
     #[must_use]
     pub fn uses_local_runtime(&self) -> bool {
-        matches!(self.transport.as_str(), "local" | "onnx-cpu")
+        is_local_model_transport(&self.transport)
     }
 }
 const fn default_speaker_switch_margin() -> f64 {

@@ -725,6 +725,7 @@ struct XRTranslateApp {
     quick_translation_settings: desktop_shortcut::Settings,
     pending_resource_deletion: Option<PendingResourceDeletion>,
     pub first_run: bool,
+    checked_runtime_update_on_startup: bool,
     pub model_defaults_initialized: bool,
     pub usage_guidelines_accepted: bool,
     pub onboarding_page: usize,
@@ -1888,6 +1889,7 @@ impl Default for XRTranslateApp {
             // Completed setup stays complete. Each task checks its own resources
             // when started, so missing audio models do not block independent inputs.
             first_run: settings.first_run,
+            checked_runtime_update_on_startup: settings.first_run,
             model_defaults_initialized: settings.model_defaults_initialized || !settings.first_run,
             usage_guidelines_accepted: settings.usage_guidelines_accepted,
             onboarding_page: 0,
@@ -1913,6 +1915,7 @@ impl Default for XRTranslateApp {
             overlay_font_size_atomic,
         };
         let _ = app.sync_translation_input_to_audio_studio();
+        app.app_update_manager.cleanup_completed(app.project_root());
         app.check_for_updates();
         app
     }
@@ -3384,9 +3387,6 @@ impl XRTranslateApp {
                 return;
             }
         };
-        if matches!(install, app_update::AppUpdateInstall::Portable { .. }) {
-            self.first_run = true;
-        }
         let _ = self.save_settings();
         self.stop();
         self.backend_start_deadline = None;
@@ -5481,6 +5481,31 @@ impl eframe::App for XRTranslateApp {
                 .prepare_for(self.project_root(), runtime_requirements)
         {
             self.last_error = Some(error);
+        }
+        if !self.checked_runtime_update_on_startup
+            && !self.runtime_installer.is_busy()
+            && self
+                .runtime_installer
+                .plan_matches(runtime_requirements, &model_assets)
+        {
+            self.checked_runtime_update_on_startup = true;
+            let requires_runtime = runtime_requirements.llama_cpp
+                || runtime_requirements.onnx_cuda
+                || runtime_requirements.onnx_cpu;
+            if !self.first_run
+                && requires_runtime
+                && matches!(
+                    self.runtime_installer.state(),
+                    runtime_install::RuntimeInstallState::Ready
+                )
+                && !self.runtime_installer.planned_downloads().is_empty()
+                && self
+                    .runtime_installer
+                    .managed_resources_are_present(&self.project_root())
+            {
+                self.first_run = true;
+                self.onboarding_page = 3;
+            }
         }
         self.poll_app_update();
         self.poll_inference_mode();

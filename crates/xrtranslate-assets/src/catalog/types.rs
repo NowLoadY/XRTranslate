@@ -1,6 +1,7 @@
 //! Shared model-catalog schema.
 
 use serde::{Deserialize, Serialize};
+use xrtranslate_engine::language::SupportedLanguage;
 
 use super::ModelAssetId;
 
@@ -117,6 +118,7 @@ pub enum AsrPromptStyle {
 pub enum SherpaOfflineModel {
     SenseVoice,
     NemoTransducer,
+    FireRedAed,
 }
 
 pub use xrtranslate_prompt::TranslationPromptProfile;
@@ -184,6 +186,10 @@ impl ModelRuntime {
             Self::LlamaAudioChat { .. }
             | Self::LlamaTextChat { .. }
             | Self::LlamaVisionChat { .. } => "local",
+            Self::SherpaOfflineAsr {
+                model: SherpaOfflineModel::FireRedAed,
+                ..
+            } => "onnx-cuda",
             Self::SherpaOfflineAsr { .. }
             | Self::PaddleOcrOnnx
             | Self::UvrMdxOnnx
@@ -211,6 +217,7 @@ impl ModelRuntime {
 pub enum ModelFileRole {
     Weights,
     EncoderGraph,
+    EncoderGraphData,
     DecoderGraph,
     JoinerGraph,
     MultimodalProjection,
@@ -386,6 +393,45 @@ pub struct ModelBenchmark {
     pub note: &'static str,
 }
 
+/// Estimated recognition quality for one spoken language. Hundredths preserve
+/// exact ties, and catalogue consumers serialize the score as a fraction.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(try_from = "f64", into = "f32")]
+pub struct AsrLanguageScore(u8);
+
+impl AsrLanguageScore {
+    pub(crate) const fn from_hundredths(value: u8) -> Self {
+        assert!(value <= 100);
+        Self(value)
+    }
+}
+
+impl From<AsrLanguageScore> for f32 {
+    fn from(score: AsrLanguageScore) -> Self {
+        f32::from(score.0) / 100.0
+    }
+}
+
+impl TryFrom<f64> for AsrLanguageScore {
+    type Error = &'static str;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        let hundredths = (value * 100.0).round();
+        if (0.0..=1.0).contains(&value) && (value * 100.0 - hundredths).abs() < 1e-9 {
+            Ok(Self::from_hundredths(hundredths as u8))
+        } else {
+            Err("ASR language scores must be between 0 and 1 in hundredths")
+        }
+    }
+}
+
+fn serialize_asr_language_scores<S: serde::Serializer>(
+    scores: &[(&str, AsrLanguageScore)],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(scores.iter().copied())
+}
+
 /// Static description of one locally-installed model package.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct ModelAssetManifest {
@@ -407,6 +453,9 @@ pub struct ModelAssetManifest {
     /// Supported BCP-47 language tags. `zh-Hant` denotes Traditional Chinese;
     /// the legacy UI value `zh-TW` is normalized when checking routes.
     pub languages: &'static [&'static str],
+    /// Quality estimates keyed by spoken ASR source language.
+    #[serde(serialize_with = "serialize_asr_language_scores")]
+    pub asr_language_scores: &'static [(&'static str, AsrLanguageScore)],
     pub voice_presets: &'static [ModelVoicePreset],
     pub hardware: ModelHardwareRequirements,
     pub audio_output: Option<ModelAudioOutput>,
@@ -420,6 +469,19 @@ pub struct ModelAssetManifest {
 }
 
 impl ModelAssetManifest {
+    #[must_use]
+    pub fn asr_language_score(&self, language: SupportedLanguage) -> Option<AsrLanguageScore> {
+        self.asr_language_scores
+            .iter()
+            .find(|(code, _)| *code == language.code())
+            .or_else(|| {
+                self.asr_language_scores
+                    .iter()
+                    .find(|(code, _)| *code == language.base_code())
+            })
+            .map(|(_, score)| *score)
+    }
+
     /// Bytes transferred by the shared installer. Archive-backed packages use
     /// the compressed archive size plus independently sourced file overrides.
     #[must_use]

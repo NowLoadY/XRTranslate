@@ -129,6 +129,76 @@ fn benchmark(value: &Value) -> String {
         string(field(value, "note"))
     )
 }
+
+fn asr_language_scores<'a>(card: &'a Value, id: &str, is_asr: bool) -> Vec<(&'a str, u8)> {
+    if !is_asr {
+        assert!(
+            card.get("asr_language_scores").is_none(),
+            "{id} is not an ASR model"
+        );
+        return Vec::new();
+    }
+
+    let scores = field(card, "asr_language_scores")
+        .as_object()
+        .unwrap_or_else(|| panic!("{id}: expected an ASR language score map"));
+    assert!(!scores.is_empty(), "{id}: missing ASR language scores");
+    if let Some(languages) = card
+        .get("languages")
+        .and_then(Value::as_array)
+        .filter(|languages| !languages.is_empty())
+    {
+        assert!(
+            languages.len() == scores.len()
+                && languages
+                    .iter()
+                    .all(|language| scores.contains_key(language.as_str().expect("language code"))),
+            "{id}: scores must match every declared ASR language"
+        );
+    }
+    scores
+        .iter()
+        .map(|(language, score)| {
+            let score = score
+                .as_f64()
+                .unwrap_or_else(|| panic!("{id}: {language} score must be a number"));
+            let hundredths = (score * 100.0).round();
+            assert!(
+                (0.0..=1.0).contains(&score) && (score * 100.0 - hundredths).abs() < 1e-9,
+                "{id}: {language} score must be between 0 and 1 in hundredths"
+            );
+            (language.as_str(), hundredths as u8)
+        })
+        .collect()
+}
+
+fn validate_remote_asr_scores(catalog: &Value) {
+    let asr_connectors: HashSet<_> = field(catalog, "providers")
+        .as_array()
+        .expect("remote providers")
+        .iter()
+        .flat_map(|provider| {
+            field(provider, "services")
+                .as_array()
+                .expect("remote services")
+        })
+        .filter(|service| field(service, "capability").as_str() == Some("asr"))
+        .map(|service| {
+            field(field(service, "defaults"), "connector")
+                .as_str()
+                .expect("ASR connector")
+        })
+        .collect();
+    for card in field(catalog, "models")
+        .as_array()
+        .expect("remote model cards")
+    {
+        let id = field(card, "model").as_str().expect("remote model id");
+        let connector = field(card, "connector").as_str().expect("remote connector");
+        asr_language_scores(card, id, asr_connectors.contains(connector));
+    }
+}
+
 fn audio_output(value: &Value) -> String {
     if value.is_null() {
         return "None".into();
@@ -202,6 +272,14 @@ fn runtime(card: &Value) -> String {
                     );
                     "SherpaOfflineModel::NemoTransducer"
                 }
+                "fire-red-aed" => {
+                    assert!(
+                        has_role("EncoderGraph")
+                            && has_role("EncoderGraphData")
+                            && has_role("DecoderGraph")
+                    );
+                    "SherpaOfflineModel::FireRedAed"
+                }
                 other => panic!("unknown Sherpa model {other}"),
             };
             assert_eq!(delivery(), "AsrDelivery::Utterance");
@@ -270,7 +348,8 @@ fn manifest(value: &Value, variant: &str) -> String {
         "ultra" => "ModelLevel::Ultra",
         level => panic!("unknown model level {level}"),
     };
-    let capability = match field(value, "capability").as_str().expect("capability") {
+    let kind = field(value, "capability").as_str().expect("capability");
+    let capability = match kind {
         "asr" => "ModelCapability::Asr",
         "translation" => "ModelCapability::Translation",
         "tts" => "ModelCapability::Tts",
@@ -279,6 +358,14 @@ fn manifest(value: &Value, variant: &str) -> String {
         "noise-suppression" => "ModelCapability::NoiseSuppression",
         capability => panic!("unknown model capability {capability}"),
     };
+    let id = field(value, "id").as_str().expect("local model id");
+    let scores = asr_language_scores(value, id, kind == "asr")
+        .into_iter()
+        .map(|(language, score)| {
+            format!("({language:?}, AsrLanguageScore::from_hundredths({score}))")
+        })
+        .collect::<Vec<_>>()
+        .join(",");
     let hardware = field(value, "hardware");
     let files = field(value, "required_files")
         .as_array()
@@ -313,7 +400,7 @@ fn manifest(value: &Value, variant: &str) -> String {
         |value| format!("Some({})", number(value)),
     );
     format!(
-        "ModelAssetManifest {{ id: ModelAssetId::{variant}, label: {}, default_context_window_tokens: {context}, capability: {capability}, level: {level}, tier_default: {}, estimated_vram_bytes: {}, parameters_millions: {parameters}, benchmark: {}, provider: {}, languages: {}, voice_presets: &[{presets}], hardware: ModelHardwareRequirements {{ accelerator: {}, minimum_memory_bytes: {} }}, audio_output: {}, runtime: {}, relative_directory: {}, required_files: &[{files}], source: {} }}",
+        "ModelAssetManifest {{ id: ModelAssetId::{variant}, label: {}, default_context_window_tokens: {context}, capability: {capability}, level: {level}, tier_default: {}, estimated_vram_bytes: {}, parameters_millions: {parameters}, benchmark: {}, provider: {}, languages: {}, asr_language_scores: &[{scores}], voice_presets: &[{presets}], hardware: ModelHardwareRequirements {{ accelerator: {}, minimum_memory_bytes: {} }}, audio_output: {}, runtime: {}, relative_directory: {}, required_files: &[{files}], source: {} }}",
         string(field(value, "label")),
         boolean(field(value, "tier_default")),
         number(field(value, "estimated_vram_bytes")),
@@ -360,6 +447,9 @@ fn main() {
         let document: Value = serde_json::from_slice(&fs::read(source).expect("public defaults"))
             .expect("valid public default JSON");
         assert_public_defaults(&document, source);
+        if source == "remote_catalog.json" {
+            validate_remote_asr_scores(&document);
+        }
     }
     println!("cargo:rerun-if-changed=model_catalog.json");
     let cards: Vec<Value> =
