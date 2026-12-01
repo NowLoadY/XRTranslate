@@ -258,10 +258,11 @@ impl Page {
                         ui.colored_label(ui.visuals().error_fg_color, error);
                     }
                     ready.set(valid);
+                    let source_submit = source_resp.has_focus() || source_resp.lost_focus();
                     if valid
                         && !egui::Popup::is_any_open(ui.ctx())
                         && ui.input_mut(|input| {
-                            (source_resp.has_focus()
+                            (source_submit
                                 && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
                                 || input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
                         })
@@ -381,5 +382,74 @@ mod tests {
         let [source, target] = default_languages("en", "en");
         assert_eq!(source.code(), "zh");
         assert_eq!(target.code(), "en");
+    }
+
+    #[test]
+    fn show_add_word_handles_text_input_and_enter_without_deadlock() {
+        let ctx = egui::Context::default();
+        xrtranslate_client_core::ui::configure_surface(
+            &ctx,
+            &serde_json::json!({"theme": "light"}),
+        );
+        let archive = Archive::for_test();
+        let mut page = Page::default();
+        page.add_word = Some(AddDraft {
+            folder: 0,
+            source: String::new(),
+            translated: String::new(),
+            languages: default_languages("en", "zh"),
+            focused: false,
+        });
+
+        let run_frame = |page: &mut Page, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |root| {
+                page.show_add_word(root.ctx(), &archive, UiLanguage::English);
+            });
+            out.textures_delta.clear();
+        };
+
+        // Frame 1: opens modal and focuses the word input field.
+        run_frame(&mut page, Vec::new());
+        assert!(page.add_word.is_some());
+        assert!(page.pending.is_none());
+
+        // Frame 2: typing text makes `valid == true` and exercises `ui.input_mut(...)`.
+        run_frame(&mut page, vec![egui::Event::Text("serendipity".into())]);
+        assert_eq!(
+            page.add_word.as_ref().map(|d| d.source.as_str()),
+            Some("serendipity")
+        );
+        assert!(page.pending.is_none());
+
+        // Frame 3: pressing Enter in the singleline word field submits `Action::Add`.
+        run_frame(
+            &mut page,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(page.pending.is_some());
     }
 }
