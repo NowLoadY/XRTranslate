@@ -2500,12 +2500,23 @@ fn move_file_windows(
         } else {
             0
         };
-    let result = unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), flags) };
-    if result == 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
+    const MAX_ATTEMPTS: usize = 12;
+    for attempt in 0..MAX_ATTEMPTS {
+        let result = unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), flags) };
+        if result != 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if replace_existing
+            && matches!(error.raw_os_error(), Some(5 | 32))
+            && attempt + 1 < MAX_ATTEMPTS
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10 * (attempt as u64 + 1)));
+            continue;
+        }
+        return Err(error);
     }
+    unreachable!("MAX_ATTEMPTS is always >= 1")
 }
 
 #[cfg(not(windows))]

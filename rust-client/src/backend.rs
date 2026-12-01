@@ -209,10 +209,15 @@ impl BackendManager {
             .or_insert_with(|| Value::Object(serde_json::Map::new()))
             .as_object_mut()
             .ok_or("config.json model_manager must be an object")?;
-        model_manager.insert(
-            "llama_server_path".into(),
-            Value::String(value.trim().into()),
-        );
+        let trimmed = value.trim();
+        if model_manager
+            .get("llama_server_path")
+            .and_then(Value::as_str)
+            .is_some_and(|existing| existing == trimmed)
+        {
+            return Ok(());
+        }
+        model_manager.insert("llama_server_path".into(), Value::String(trimmed.into()));
         xrtranslate_config::save_user_config_document(&config_path, project_root, &document)
     }
 

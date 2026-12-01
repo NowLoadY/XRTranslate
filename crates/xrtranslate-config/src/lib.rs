@@ -25,7 +25,15 @@ use std::{
     error::Error,
     fmt, fs, io,
     path::{Path, PathBuf},
+    sync::RwLock,
 };
+
+/// Serializes in-process readers and writers of `runtime/user-config.json`.
+///
+/// On Windows, `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)` (used by
+/// `NamedTempFile::persist`) returns `ERROR_ACCESS_DENIED` (os error 5) when
+/// another thread has the destination file open even for reading.
+static USER_CONFIG_IO_LOCK: RwLock<()> = RwLock::new(());
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -438,23 +446,31 @@ fn load_user_config_document_with_legacy(
     // model's context value must never migrate onto a newly selected model.
     apply_remote_defaults(&mut document);
     let override_path = RuntimeLayout::user_config_path(&project_root);
-    let migrate_from = legacy_path
-        .as_ref()
-        .filter(|path| path.is_file() && !override_path.is_file());
-    for path in migrate_from
-        .into_iter()
-        .chain(std::iter::once(&override_path))
-    {
-        if path.is_file() {
-            let contents = fs::read_to_string(path).map_err(|source| ConfigError::Read {
-                path: path.clone(),
-                source,
-            })?;
-            let overlay: Value =
-                serde_json::from_str(&contents).map_err(ConfigError::InvalidJson)?;
-            merge_config_values(&mut document, overlay);
+    let migrate_from = {
+        let _read_guard = USER_CONFIG_IO_LOCK
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        let migrate_from = legacy_path
+            .as_ref()
+            .filter(|path| path.is_file() && !override_path.is_file())
+            .cloned();
+        for path in migrate_from
+            .as_ref()
+            .into_iter()
+            .chain(std::iter::once(&override_path))
+        {
+            if path.is_file() {
+                let contents = fs::read_to_string(path).map_err(|source| ConfigError::Read {
+                    path: path.clone(),
+                    source,
+                })?;
+                let overlay: Value =
+                    serde_json::from_str(&contents).map_err(ConfigError::InvalidJson)?;
+                merge_config_values(&mut document, overlay);
+            }
         }
-    }
+        migrate_from
+    };
     apply_remote_defaults(&mut document);
     if let Some(legacy_path) = legacy_path
         .as_ref()
@@ -510,6 +526,9 @@ pub fn save_user_config_document(
         .map_err(|error| format!("Invalid config.json: {error}"))?;
     base = release_config_document(base);
     let path = RuntimeLayout::user_config_path(project_root);
+    let _write_guard = USER_CONFIG_IO_LOCK
+        .write()
+        .unwrap_or_else(|error| error.into_inner());
     match user_config_override(&base, effective) {
         Some(override_document) if !override_document.as_object().is_some_and(Map::is_empty) => {
             if let Some(parent) = path.parent() {
@@ -518,26 +537,88 @@ pub fn save_user_config_document(
             }
             let formatted = serde_json::to_string_pretty(&override_document)
                 .map_err(|error| format!("Cannot serialize user configuration: {error}"))?;
+            let mut desired = formatted;
+            desired.push('\n');
+            if fs::read_to_string(&path)
+                .ok()
+                .is_some_and(|existing| existing == desired)
+            {
+                return Ok(());
+            }
             use std::io::Write;
             let parent = path.parent().expect("runtime config directory");
             let mut temporary = tempfile::NamedTempFile::new_in(parent)
                 .map_err(|error| format!("Cannot prepare {}: {error}", path.display()))?;
-            writeln!(temporary, "{formatted}")
+            temporary
+                .write_all(desired.as_bytes())
                 .and_then(|()| temporary.as_file().sync_all())
                 .map_err(|error| format!("Cannot save {}: {error}", path.display()))?;
-            temporary
-                .persist(&path)
-                .map_err(|error| format!("Cannot replace {}: {error}", path.display()))?;
+            persist_temp_file_with_retry(temporary, &path)?;
         }
         _ => {
-            if let Err(error) = fs::remove_file(&path)
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                return Err(format!("Cannot remove {}: {error}", path.display()));
-            }
+            remove_file_with_retry(&path)?;
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn is_transient_windows_file_lock(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(5 | 32))
+}
+
+#[cfg(not(windows))]
+fn is_transient_windows_file_lock(_error: &io::Error) -> bool {
+    false
+}
+
+fn persist_temp_file_with_retry(
+    mut temporary: tempfile::NamedTempFile,
+    path: &Path,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    const MAX_ATTEMPTS: usize = 12;
+    #[cfg(not(windows))]
+    const MAX_ATTEMPTS: usize = 1;
+
+    for attempt in 0..MAX_ATTEMPTS {
+        match temporary.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(persist_error) => {
+                if is_transient_windows_file_lock(&persist_error.error)
+                    && attempt + 1 < MAX_ATTEMPTS
+                {
+                    temporary = persist_error.file;
+                    std::thread::sleep(std::time::Duration::from_millis(10 * (attempt as u64 + 1)));
+                    continue;
+                }
+                return Err(format!(
+                    "Cannot replace {}: {persist_error}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    unreachable!("MAX_ATTEMPTS is always >= 1")
+}
+
+fn remove_file_with_retry(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    const MAX_ATTEMPTS: usize = 12;
+    #[cfg(not(windows))]
+    const MAX_ATTEMPTS: usize = 1;
+
+    for attempt in 0..MAX_ATTEMPTS {
+        match fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if is_transient_windows_file_lock(&error) && attempt + 1 < MAX_ATTEMPTS => {
+                std::thread::sleep(std::time::Duration::from_millis(10 * (attempt as u64 + 1)));
+            }
+            Err(error) => return Err(format!("Cannot remove {}: {error}", path.display())),
+        }
+    }
+    unreachable!("MAX_ATTEMPTS is always >= 1")
 }
 
 fn merge_config_values(base: &mut Value, overlay: Value) {
@@ -2072,4 +2153,69 @@ fn default_hunyuan_gguf_repo() -> String {
 }
 fn default_llama_server_path() -> String {
     "runtime/llama.cpp/llama-server".into()
+}
+
+#[cfg(test)]
+mod user_config_concurrency_tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    #[test]
+    fn concurrent_reads_and_saves_do_not_fail_on_windows_replace() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base_path = dir.path().join("config.json");
+        let base = serde_json::json!({
+            "model_manager": {
+                "llama_server_path": "runtime/llama.cpp/llama-server"
+            }
+        });
+        fs::write(&base_path, serde_json::to_string_pretty(&base).unwrap()).unwrap();
+
+        let initial = serde_json::json!({
+            "model_manager": {
+                "llama_server_path": "runtime/llama.cpp/llama-server-0"
+            }
+        });
+        save_user_config_document(&base_path, dir.path(), &initial).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut readers = Vec::new();
+        for _ in 0..4 {
+            let stop = Arc::clone(&stop);
+            let base_path = base_path.clone();
+            let root = dir.path().to_path_buf();
+            readers.push(std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let doc = load_user_config_document(&base_path, &root)
+                        .expect("concurrent config read should succeed");
+                    assert!(doc["model_manager"]["llama_server_path"].is_string());
+                }
+            }));
+        }
+
+        for i in 1..=60 {
+            let updated = serde_json::json!({
+                "model_manager": {
+                    "llama_server_path": format!("runtime/llama.cpp/llama-server-{i}")
+                }
+            });
+            save_user_config_document(&base_path, dir.path(), &updated)
+                .expect("concurrent config save should succeed without access denied");
+        }
+        // Saving identical contents should also succeed without error.
+        let unchanged = serde_json::json!({
+            "model_manager": {
+                "llama_server_path": "runtime/llama.cpp/llama-server-60"
+            }
+        });
+        save_user_config_document(&base_path, dir.path(), &unchanged).unwrap();
+
+        stop.store(true, Ordering::Relaxed);
+        for reader in readers {
+            reader.join().unwrap();
+        }
+    }
 }
