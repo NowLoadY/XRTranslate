@@ -96,6 +96,7 @@ impl Sender {
 }
 
 impl Receiver {
+    #[cfg(any(feature = "host", test))]
     pub(crate) fn recv(&self) -> Result<Message, std::sync::mpsc::RecvError> {
         let state = self.0.state.lock().unwrap();
         let mut state = self

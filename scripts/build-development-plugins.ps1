@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$Source, [switch]$DebugBuild)
+param([string]$Source, [switch]$DebugBuild, [switch]$Offline, [switch]$Locked)
 $ErrorActionPreference = 'Stop'
 $checkout = Split-Path $PSScriptRoot -Parent
 $sources = if ($Source) {
@@ -29,8 +29,10 @@ foreach ($directory in $sources) {
     if ($plugin.id -cnotmatch '^[A-Za-z0-9_-]{1,64}$') { throw "Invalid plugin ID in $manifest" }
     $package = Join-Path $directory.FullName "dist/$($plugin.id)"
     $buildArgs = @('build', $directory.FullName, '--sdk', $checkout,
-        '--output', $package, '--target-dir', $target, '--locked')
+        '--output', $package, '--target-dir', $target)
     if ($DebugBuild) { $buildArgs += '--debug' }
+    if ($Offline) { $buildArgs += '--offline' }
+    if ($Locked) { $buildArgs += '--locked' }
     & $builder @buildArgs
     if ($LASTEXITCODE) { throw "Could not build $($plugin.id)." }
     $built = Get-Content -LiteralPath (Join-Path $package 'plugin.json') -Raw -Encoding UTF8 | ConvertFrom-Json
