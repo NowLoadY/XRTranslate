@@ -1,21 +1,22 @@
 use serde_json::Value;
 
-use super::{ChatCompletion, content_to_text, parse_chat_completion, validate_finish_reason};
+use super::{ChatCompletion, TokenUsage, content_to_text, parse_chat_completion, validate_finish_reason};
 use crate::{InferenceError, TransportError};
 
 /// SSE framing is byte based, so UTF-8 characters may span HTTP chunks safely.
-pub(super) struct ChatStream {
+pub(crate) struct ChatStream {
     pending: Vec<u8>,
     data: String,
     text: String,
     cumulative: bool,
     finished: bool,
     finish_reason: Option<String>,
+    usage: Option<TokenUsage>,
     json: bool,
 }
 
 impl ChatStream {
-    pub(super) fn new(cumulative: bool) -> Self {
+    pub(crate) fn new(cumulative: bool) -> Self {
         Self {
             pending: Vec::new(),
             data: String::new(),
@@ -23,11 +24,12 @@ impl ChatStream {
             cumulative,
             finished: false,
             finish_reason: None,
+            usage: None,
             json: false,
         }
     }
 
-    pub(super) fn push(&mut self, bytes: &[u8]) -> Result<Option<String>, TransportError> {
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<Option<String>, TransportError> {
         const MAX_BYTES: usize = 1_048_576;
         self.pending.extend_from_slice(bytes);
         if self.pending.len() > MAX_BYTES {
@@ -74,6 +76,9 @@ impl ChatStream {
         if let Some(error) = value.get("error") {
             return Err(stream_error(&error.to_string()));
         }
+        if let Some(usage) = TokenUsage::from_json(value.get("usage")) {
+            self.usage = Some(usage);
+        }
         let Some(choice) = value
             .get("choices")
             .and_then(Value::as_array)
@@ -81,7 +86,11 @@ impl ChatStream {
         else {
             return Ok(false); // A usage-only chunk has no choices.
         };
-        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+        if let Some(reason) = choice
+            .get("finish_reason")
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty())
+        {
             self.finish_reason = Some(reason.into());
             self.finished = true;
         }
@@ -103,11 +112,11 @@ impl ChatStream {
         Ok(true)
     }
 
-    pub(super) fn is_completed(&self) -> bool {
+    pub(crate) fn is_completed(&self) -> bool {
         self.finished
     }
 
-    pub(super) fn finish(mut self, endpoint: &str) -> Result<ChatCompletion, InferenceError> {
+    pub(crate) fn finish(mut self, endpoint: &str) -> Result<ChatCompletion, InferenceError> {
         if self.json {
             return parse_chat_completion(endpoint, &String::from_utf8_lossy(&self.pending));
         }
@@ -125,7 +134,7 @@ impl ChatStream {
         validate_finish_reason(endpoint, self.finish_reason.as_deref())?;
         Ok(ChatCompletion {
             text: self.text,
-            usage: None,
+            usage: self.usage,
         })
     }
 }

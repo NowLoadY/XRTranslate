@@ -8,6 +8,7 @@ pub(super) enum TranslationProfile {
     LocalCatalog,
     OpenAiCompatible,
     ChatGptAccount,
+    OpenRouterAccount,
     OpenAiResponses,
 }
 
@@ -24,6 +25,7 @@ impl TranslationProfile {
             }
             Some(RemoteConnector::OpenaiResponses) => Some(Self::OpenAiResponses),
             Some(RemoteConnector::ChatgptResponses) => Some(Self::ChatGptAccount),
+            Some(RemoteConnector::OpenrouterChat) => Some(Self::OpenRouterAccount),
             _ => None,
         }
     }
@@ -41,6 +43,11 @@ impl TranslationProfile {
                 config.api_key.as_deref().unwrap_or_default(),
             ),
             Self::ChatGptAccount => TranslationAdapter::with_chatgpt_account(
+                accounts.clone(),
+                &config.url,
+                &config.model,
+            ),
+            Self::OpenRouterAccount => TranslationAdapter::with_openrouter_account(
                 accounts.clone(),
                 &config.url,
                 &config.model,

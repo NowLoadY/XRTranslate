@@ -1892,7 +1892,8 @@ fn active_native_provider(
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
     let runtime = provider_runtime_config(providers, provider, section, &path, issues);
-    let (connector, capabilities) = remote::resolve(section, object, &transport, &path, issues);
+    let (connector, capabilities) =
+        remote::resolve(section, provider, object, &transport, &path, issues);
     let agent_endpoint = if section == "translation" {
         let workspace = object
             .and_then(|o| o.get("workspace_id"))

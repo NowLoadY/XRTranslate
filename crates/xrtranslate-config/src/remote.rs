@@ -99,6 +99,7 @@ impl crate::AppConfig {
         let mut issues = Vec::new();
         let (connector, _) = resolve(
             "tts",
+            provider,
             Some(settings),
             field("transport"),
             "tts",
@@ -172,6 +173,11 @@ pub fn apply_remote_defaults(document: &mut Value) {
                 .unwrap_or_default();
             let Some(service) = services()
                 .find(|service| service.models.iter().any(|id| id == model))
+                .or_else(|| {
+                    (!model.is_empty())
+                        .then(|| services().find(|service| service.model_discovery.is_some()))
+                        .flatten()
+                })
                 .or_else(|| services().next())
             else {
                 continue;
@@ -259,6 +265,7 @@ fn fold_provider_alias(
 
 pub(crate) fn resolve(
     section: &str,
+    provider: &str,
     settings: Option<&Map<String, Value>>,
     transport: &str,
     path: &str,
@@ -306,9 +313,17 @@ pub(crate) fn resolve(
             "{path}.model must select a registered account service profile"
         ));
     }
-    let mut capabilities = if let Some(declared) =
-        connector.and_then(|connector| remote::model_capabilities(connector, model))
-    {
+    let mut capabilities = if let Some(declared) = connector
+        .and_then(|connector| remote::model_capabilities(connector, model))
+        .or_else(|| {
+            (!model.is_empty() && capability == ModelCapability::Translation)
+                .then(|| {
+                    connector.and_then(|connector| {
+                        remote::discovered_model_capabilities(provider, connector)
+                    })
+                })
+                .flatten()
+        }) {
         declared.clone()
     } else {
         // Flat fields remain accepted for existing custom configurations.
@@ -418,6 +433,7 @@ pub(crate) fn resolve(
                     | RemoteConnector::OpenaiResponses
                     | RemoteConnector::OpenaiAudioChat
                     | RemoteConnector::ChatgptResponses
+                    | RemoteConnector::OpenrouterChat
             )
         )
     {

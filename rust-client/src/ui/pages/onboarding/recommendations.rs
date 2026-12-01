@@ -1000,13 +1000,21 @@ pub(super) fn render_ranked_local_models(
 }
 
 fn badge_pill(ui: &mut egui::Ui, text: &str, color: Color32) {
-    Frame::new()
-        .fill(color.gamma_multiply(0.14))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(7, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(10.5).strong().color(color));
-        });
+    let galley = egui::WidgetText::from(RichText::new(text).size(10.5).strong().color(color))
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        );
+    let padding = egui::vec2(7.0, 2.0);
+    let size = galley.size() + padding * 2.0;
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), color.gamma_multiply(0.14));
+        ui.painter().galley(rect.min + padding, galley, color);
+    }
 }
 
 #[cfg(test)]

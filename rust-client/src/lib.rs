@@ -11,6 +11,7 @@ use std::sync::{
 };
 
 mod account_connections;
+mod api_models;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
@@ -703,6 +704,7 @@ struct XRTranslateApp {
     plugin_pages: PluginPages,
     service_config: service_config::ServiceConfigEditor,
     account_connections: account_connections::AccountConnections,
+    api_models: api_models::ApiModelCatalog,
     pub preferred_gpu: Option<String>,
     backend_manager: backend::BackendManager,
     model_task_manager: model_install::NativeModelTaskManager,
@@ -1866,6 +1868,7 @@ impl Default for XRTranslateApp {
                 .or_else(|| service_config.preferred_gpu()),
             service_config,
             account_connections: Default::default(),
+            api_models: Default::default(),
             backend_manager,
             model_task_manager,
             runtime_installer,
@@ -5344,6 +5347,7 @@ impl eframe::App for XRTranslateApp {
         if let Some(error) = self.account_connections.error.take() {
             self.notifications.error("", error);
         }
+        self.api_models.poll(&self.project_root(), ctx);
 
         // Device failures must also release routes while the window is hidden
         // or minimized, when the UI/reconciliation pass may not run.

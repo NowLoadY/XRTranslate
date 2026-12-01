@@ -101,8 +101,13 @@ impl ReqwestClient {
 
     /// Account credentials may only be sent to the connector's fixed official endpoint.
     pub(crate) fn for_account() -> Result<Self, TransportError> {
+        Self::for_account_with_timeout(DEFAULT_REQUEST_TIMEOUT)
+    }
+
+    pub(crate) fn for_account_with_timeout(timeout: Duration) -> Result<Self, TransportError> {
         client_builder()
-            .timeout(DEFAULT_REQUEST_TIMEOUT)
+            .timeout(timeout)
+            .connect_timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("XRTranslate/", env!("CARGO_PKG_VERSION")))
             .build()

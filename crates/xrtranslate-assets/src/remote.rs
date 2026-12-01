@@ -14,6 +14,7 @@ pub enum RemoteConnector {
     OpenaiResponses,
     DashscopeTranslation,
     ChatgptResponses,
+    OpenrouterChat,
     OpenaiSpeech,
     GeminiSpeech,
     MinimaxSpeech,
@@ -34,6 +35,7 @@ pub enum ConnectionChannel {
 }
 
 pub use xrtranslate_connections::AccountProvider;
+pub use xrtranslate_connections::api_models::{ModelDiscoveryFilter, ModelDiscoveryFormat};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -87,7 +89,8 @@ impl RemoteConnector {
             Self::OpenaiChat
             | Self::OpenaiResponses
             | Self::DashscopeTranslation
-            | Self::ChatgptResponses => ModelCapability::Translation,
+            | Self::ChatgptResponses
+            | Self::OpenrouterChat => ModelCapability::Translation,
             Self::OpenaiSpeech
             | Self::GeminiSpeech
             | Self::MinimaxSpeech
@@ -102,6 +105,7 @@ impl RemoteConnector {
             | Self::OpenaiResponses
             | Self::DashscopeTranslation
             | Self::ChatgptResponses
+            | Self::OpenrouterChat
             | Self::OpenaiTranscription
             | Self::OpenaiAudioChat
             | Self::OpenaiSpeech => "openai",
@@ -116,6 +120,7 @@ impl RemoteConnector {
         match self {
             Self::DoubaoWebAsr => Some(AccountProvider::Doubao),
             Self::ChatgptResponses => Some(AccountProvider::Chatgpt),
+            Self::OpenrouterChat => Some(AccountProvider::Openrouter),
             _ => None,
         }
     }
@@ -300,6 +305,19 @@ impl RemoteModelManifest {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct RemoteModelDiscovery {
+    pub url: String,
+    #[serde(default)]
+    pub fallback_url: Option<String>,
+    #[serde(default)]
+    pub workspace_url: Option<String>,
+    pub format: ModelDiscoveryFormat,
+    pub filter: ModelDiscoveryFilter,
+    pub capabilities: RemoteCapabilities,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RemoteServiceManifest {
     pub capability: ModelCapability,
     pub defaults: serde_json::Map<String, serde_json::Value>,
@@ -314,6 +332,9 @@ pub struct RemoteServiceManifest {
     /// The account connector validates the selected ID against its live catalogue.
     #[serde(default)]
     pub account_models: Option<RemoteCapabilities>,
+    /// Optional live model-list discovery for API-key services.
+    #[serde(default)]
+    pub model_discovery: Option<RemoteModelDiscovery>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -406,6 +427,29 @@ pub fn model_capabilities(
     remote_model(connector, model)
         .map(|card| &card.capabilities)
         .or_else(|| account_model_capabilities(connector))
+}
+
+pub fn model_discovery(
+    provider: &str,
+    capability: ModelCapability,
+) -> Option<(&'static RemoteServiceManifest, &'static RemoteModelDiscovery)> {
+    services(provider, capability)
+        .find_map(|service| service.model_discovery.as_ref().map(|discovery| (service, discovery)))
+}
+
+pub fn discovered_model_capabilities(
+    provider: &str,
+    connector: RemoteConnector,
+) -> Option<&'static RemoteCapabilities> {
+    services(provider, connector.capability()).find_map(|service| {
+        let selected = service
+            .defaults
+            .get("connector")
+            .and_then(|v| serde_json::from_value::<RemoteConnector>(v.clone()).ok());
+        (selected == Some(connector))
+            .then_some(service.model_discovery.as_ref().map(|d| &d.capabilities))
+            .flatten()
+    })
 }
 
 /// A provider can serve the same capability through several model-specific protocols.

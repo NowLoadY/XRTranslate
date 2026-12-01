@@ -93,6 +93,7 @@ pub(crate) struct OnboardingProviderState {
     pub choices: Vec<OnboardingProviderChoice>,
     pub model: String,
     pub models: Vec<String>,
+    pub url: String,
     pub api_key: String,
     pub workspace_id: Option<String>,
     pub account: Option<AccountProvider>,
@@ -504,6 +505,18 @@ impl ServiceConfigEditor {
         }
     }
 
+    pub(crate) fn agent_accepts_model(&self, provider: &str, model: &str) -> bool {
+        if model.trim().is_empty() {
+            return false;
+        }
+        xrtranslate_config::AppConfig::from_value(self.document.clone()).is_ok_and(|config| {
+            config.text_model_supports_chat(&TextModelSelection {
+                provider: provider.to_owned(),
+                model: model.to_owned(),
+            })
+        })
+    }
+
     /// Consume successful configuration commits once; opening the app is not a change.
     pub(crate) fn take_language_change(&mut self) -> bool {
         std::mem::take(&mut self.language_change_pending)
@@ -787,6 +800,7 @@ impl ServiceConfigEditor {
                     })
             },
             model,
+            url: field("url"),
             api_key: field("api_key"),
             workspace_id: (agent_workspace || field("url").contains("{workspace_id}"))
                 .then(|| field("workspace_id")),
@@ -900,11 +914,12 @@ impl ServiceConfigEditor {
         }) else {
             return;
         };
+        let is_account = provider_account(provider).is_some();
         for (name, value) in [("model", model), ("api_key", api_key)]
             .into_iter()
             .chain(workspace_id.map(|value| ("workspace_id", value)))
         {
-            if is_agent && name == "model" {
+            if (is_agent && name == "model") || (is_account && name == "api_key") {
                 continue;
             }
             if let Some(field) = provider.fields.iter_mut().find(|field| field.name == name) {
@@ -1771,5 +1786,97 @@ mod tests {
         assert!(!editor.agent_available());
         assert!(editor.document["agent"]["model"].is_null());
         assert_eq!(editor.model_contexts().len(), 2);
+    }
+
+    #[test]
+    fn openrouter_account_and_default_llm_providers_work_in_agent_card() {
+        let mut document: Value = serde_json::from_str(include_str!("../../config.json")).unwrap();
+        document["translation"]["provider"] = json!("hunyuan");
+        let document = xrtranslate_config::AppConfig::from_value(document)
+            .unwrap()
+            .raw;
+        let original = document["translation"].clone();
+        let mut editor = ServiceConfigEditor {
+            path: PathBuf::new(),
+            categories: ["asr", "translation", "tts", "ocr"]
+                .into_iter()
+                .map(|key| ServiceConfigEditor::make_category(&document, key))
+                .collect(),
+            document,
+            dirty: false,
+            language_change_pending: false,
+            message: None,
+            onboarding_save_error: None,
+            asr_streaming: Default::default(),
+            translation_contract: Default::default(),
+            agent_contract: Default::default(),
+            agent_choices: Default::default(),
+            language_capabilities: Default::default(),
+        };
+
+        let state = editor.onboarding_provider_state("agent").unwrap();
+        for expected in [
+            "ChatGPT Account",
+            "OpenRouter Account",
+            "deepseek",
+            "google",
+            "groq",
+            "openai",
+            "openrouter",
+            "qwen",
+            "qwen-intl",
+            "siliconflow",
+        ] {
+            assert!(
+                state.choices.iter().any(|choice| choice.name == expected),
+                "expected {expected} to be selectable in Agent card"
+            );
+        }
+        assert!(!state.choices.iter().any(|choice| choice.name == "hunyuan"));
+        assert!(!editor.agent_accepts_model("siliconflow", "tencent/Hunyuan-MT-7B"));
+        assert!(editor.agent_accepts_model("siliconflow", "Qwen/Qwen3-32B"));
+        assert!(editor.agent_accepts_model("openrouter", "anthropic/claude-sonnet-4.5"));
+        assert!(!editor.agent_accepts_model("qwen", "qwen-mt-plus"));
+        assert!(editor.agent_accepts_model("qwen", "qwen5-max"));
+
+        editor.set_agent_follows_translation(false);
+        editor.select_onboarding_provider("agent", "OpenRouter Account");
+        let selected = editor.onboarding_provider_state("agent").unwrap();
+        assert_eq!(selected.selected, "OpenRouter Account");
+        assert_eq!(selected.channel, ConnectionChannel::Account);
+        assert_eq!(selected.account, Some(AccountProvider::Openrouter));
+
+        editor.set_onboarding_remote_fields(
+            "agent",
+            "anthropic/claude-sonnet-4".into(),
+            String::new(),
+            None,
+        );
+        ServiceConfigEditor::sync_categories(&mut editor.document, &editor.categories).unwrap();
+        assert_eq!(editor.document["translation"], original);
+        assert!(editor.agent_available());
+        assert!(!editor.agent_native_tools());
+        assert_eq!(editor.agent_input_budget(), 131_072 - 4096 - 256);
+        assert!(
+            editor
+                .model_contexts()
+                .iter()
+                .any(|c| c.role == "Agent" && c.window.model == "anthropic/claude-sonnet-4")
+        );
+
+        // API-key providers accept dynamically discovered LLMs not hardcoded in the catalogue.
+        editor.select_onboarding_provider("agent", "openrouter");
+        editor.set_onboarding_remote_fields(
+            "agent",
+            "anthropic/claude-sonnet-4.5".into(),
+            "sk-or-test".into(),
+            None,
+        );
+        ServiceConfigEditor::sync_categories(&mut editor.document, &editor.categories).unwrap();
+        assert!(editor.agent_available());
+        assert_eq!(
+            editor.onboarding_provider_state("agent").unwrap().model,
+            "anthropic/claude-sonnet-4.5"
+        );
     }
 }

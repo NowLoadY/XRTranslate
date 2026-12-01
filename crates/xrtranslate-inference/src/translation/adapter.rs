@@ -146,6 +146,27 @@ impl<C> TranslationAdapter<C> {
         })
     }
 
+    pub fn with_openrouter_account(
+        store: xrtranslate_connections::AccountStore,
+        endpoint: &str,
+        model: impl Into<String>,
+    ) -> Result<Self, InferenceError> {
+        Ok(Self {
+            chat: ChatTransport::OpenRouterAccount(crate::openrouter::OpenRouterClient::new(
+                store, endpoint,
+            )?),
+            agent: None,
+            model: validated_model(model)?,
+            profile: TranslationPromptProfile::ChatMessages,
+            streaming: RemoteStreaming::Delta,
+            request_format: RequestFormat::Messages,
+            reasoning_effort: None,
+            agent_reasoning_effort: None,
+            supports_json_output: false,
+            history: HistoryBudget::default(),
+        })
+    }
+
     fn apply_request_options(&self, payload: &mut serde_json::Value) {
         if let Some(effort) = &self.reasoning_effort {
             payload["reasoning_effort"] = serde_json::Value::from(effort.as_str());

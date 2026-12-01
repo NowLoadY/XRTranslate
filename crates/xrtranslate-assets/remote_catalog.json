@@ -28,6 +28,31 @@
       ]
     },
     {
+      "id": "OpenRouter Account",
+      "label": "OpenRouter",
+      "guide_url": "https://openrouter.ai/settings/keys",
+      "services": [
+        {
+          "capability": "translation",
+          "defaults": {
+            "connector": "openrouter-chat",
+            "url": "https://openrouter.ai/api/v1/chat/completions",
+            "model": "",
+            "context_window_tokens": 131072,
+            "max_tokens": 4096,
+            "parallel_slots": 2
+          },
+          "models": [],
+          "account_models": {
+            "translation_prompt_profile": "chat_messages",
+            "supports_chat": true,
+            "supports_context": true,
+            "streaming": "delta"
+          }
+        }
+      ]
+    },
+    {
       "id": "Doubao Account",
       "label": "Doubao",
       "guide_url": "https://www.doubao.com/chat",
@@ -64,6 +89,16 @@
           "agent": {
             "api": "deepseek-responses",
             "url": "https://api.deepseek.com/responses"
+          },
+          "model_discovery": {
+            "url": "https://api.deepseek.com/models",
+            "format": "openai-models",
+            "filter": "all-text-chat",
+            "capabilities": {
+              "supports_chat": true,
+              "supports_context": true,
+              "streaming": "delta"
+            }
           }
         }
       ]
@@ -105,7 +140,17 @@
             "connector": "openai-chat",
             "url": "https://api.siliconflow.cn/v1/chat/completions"
           },
-          "models": ["tencent/Hunyuan-MT-7B"]
+          "models": ["tencent/Hunyuan-MT-7B"],
+          "model_discovery": {
+            "url": "https://api.siliconflow.cn/v1/models?sub_type=chat",
+            "format": "openai-models",
+            "filter": "all-text-chat",
+            "capabilities": {
+              "supports_chat": true,
+              "supports_context": true,
+              "streaming": "delta"
+            }
+          }
         }
       ]
     },
@@ -154,7 +199,18 @@
             "connector": "openai-chat",
             "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
           },
-          "models": ["gemini-3.5-flash-lite"]
+          "models": ["gemini-3.5-flash-lite"],
+          "model_discovery": {
+            "url": "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+            "fallback_url": "https://generativelanguage.googleapis.com/v1beta/openai/models",
+            "format": "gemini-models",
+            "filter": "gemini-text-llm",
+            "capabilities": {
+              "supports_chat": true,
+              "supports_context": true,
+              "streaming": "delta"
+            }
+          }
         },
         {
           "capability": "tts",
@@ -194,7 +250,17 @@
             "connector": "openai-chat",
             "url": "https://api.groq.com/openai/v1/chat/completions"
           },
-          "models": ["qwen/qwen3.8-27b"]
+          "models": ["qwen/qwen3.8-27b"],
+          "model_discovery": {
+            "url": "https://api.groq.com/openai/v1/models",
+            "format": "openai-models",
+            "filter": "groq-chat-llm",
+            "capabilities": {
+              "supports_chat": true,
+              "supports_context": true,
+              "streaming": "delta"
+            }
+          }
         },
         {
           "capability": "tts",
@@ -223,7 +289,18 @@
             "connector": "openai-chat",
             "url": "https://openrouter.ai/api/v1/chat/completions"
           },
-          "models": ["openrouter/free"]
+          "models": ["openrouter/free"],
+          "model_discovery": {
+            "url": "https://openrouter.ai/api/v1/models/user",
+            "fallback_url": "https://openrouter.ai/api/v1/models?output_modalities=text",
+            "format": "openrouter-models",
+            "filter": "openrouter-text-llm",
+            "capabilities": {
+              "supports_chat": true,
+              "supports_context": true,
+              "streaming": "delta"
+            }
+          }
         }
       ]
     },
@@ -256,7 +333,18 @@
             "connector": "openai-chat",
             "url": "https://api.openai.com/v1/chat/completions"
           },
-          "models": ["gpt-4o-mini"]
+          "models": ["gpt-4o-mini"],
+          "model_discovery": {
+            "url": "https://api.openai.com/v1/models",
+            "format": "openai-models",
+            "filter": "openai-chat-llm",
+            "capabilities": {
+              "supports_chat": true,
+              "supports_json_output": true,
+              "supports_context": true,
+              "streaming": "delta"
+            }
+          }
         },
         {
           "capability": "translation",
@@ -345,6 +433,18 @@
             "api": "dashscope-responses",
             "url": "https://dashscope.aliyuncs.com/compatible-mode/v1/responses",
             "workspace_url": "https://{workspace_id}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/responses"
+          },
+          "model_discovery": {
+            "url": "https://dashscope.aliyuncs.com/compatible-mode/v1/models",
+            "workspace_url": "https://{workspace_id}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models",
+            "format": "openai-models",
+            "filter": "dashscope-text-llm",
+            "capabilities": {
+              "supports_chat": true,
+              "supports_json_output": true,
+              "supports_context": true,
+              "streaming": "delta"
+            }
           }
         }
       ]
@@ -396,6 +496,18 @@
             "api": "dashscope-responses",
             "url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/responses",
             "workspace_url": "https://{workspace_id}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/responses"
+          },
+          "model_discovery": {
+            "url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models",
+            "workspace_url": "https://{workspace_id}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/models",
+            "format": "openai-models",
+            "filter": "dashscope-text-llm",
+            "capabilities": {
+              "supports_chat": true,
+              "supports_json_output": true,
+              "supports_context": true,
+              "streaming": "delta"
+            }
           }
         }
       ]

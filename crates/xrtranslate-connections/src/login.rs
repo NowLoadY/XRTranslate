@@ -26,7 +26,7 @@ pub fn spec(provider: AccountProvider) -> Option<&'static LoginSpec> {
             user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
             capture_script: "window.__xrAccountCapture ? window.__xrAccountCapture() : null",
         }),
-        AccountProvider::Chatgpt => None, // Official system-browser OAuth, not cookie capture.
+        AccountProvider::Chatgpt | AccountProvider::Openrouter => None, // Official system-browser OAuth, not cookie capture.
     }
 }
 

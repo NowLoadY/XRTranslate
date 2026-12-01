@@ -1,6 +1,6 @@
 use crate::{
     AsyncHttpClient, ChatCompletion, InferenceError, OpenAiCompatibleClient,
-    responses::ChatGptClient,
+    openrouter::OpenRouterClient, responses::ChatGptClient,
 };
 use serde_json::{Value, json};
 use xrtranslate_assets::remote::{RemoteCapabilities, RemoteConnector};
@@ -85,6 +85,7 @@ impl RequestFormat {
 pub(super) enum ChatTransport<C> {
     Completions(OpenAiCompatibleClient<C>),
     Responses(ChatGptClient),
+    OpenRouterAccount(OpenRouterClient),
     OpenAiResponses(crate::responses::KeyResponses),
 }
 
@@ -93,6 +94,7 @@ impl<C: AsyncHttpClient> ChatTransport<C> {
         match self {
             Self::Completions(client) => client.chat_completion(payload).await,
             Self::Responses(client) => client.complete(payload, |_| std::future::ready(())).await,
+            Self::OpenRouterAccount(client) => client.complete(payload).await,
             Self::OpenAiResponses(client) => {
                 client.complete(payload, |_| std::future::ready(())).await
             }
@@ -116,6 +118,7 @@ impl<C: AsyncHttpClient> ChatTransport<C> {
                     .await
             }
             Self::Responses(client) => client.complete(payload, on_update).await,
+            Self::OpenRouterAccount(client) => client.stream(payload, cumulative, on_update).await,
             Self::OpenAiResponses(client) => client.complete(payload, on_update).await,
         }
     }

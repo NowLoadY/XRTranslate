@@ -181,49 +181,50 @@ pub(super) fn vram_budget(
     } else {
         Color32::from_rgb(100, 116, 139)
     };
+    let primary_text = if over {
+        format!(
+            "{} {:.1} GiB",
+            i18n::tr(language, "Over budget by ≈"),
+            excess as f64 / GIB
+        )
+    } else {
+        format!(
+            "{} {:.1} GiB",
+            i18n::tr(language, "Remaining ≈"),
+            remaining as f64 / GIB
+        )
+    };
+    let ratio_text = format!(
+        "· {:.1} / {:.1} GiB",
+        estimated as f64 / GIB,
+        capacity as f64 / GIB
+    );
+    let summary_width = egui::WidgetText::from(RichText::new(&primary_text).size(11.5).strong())
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        )
+        .size()
+        .x
+        + egui::WidgetText::from(RichText::new(&ratio_text).size(11.5))
+            .into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Body,
+            )
+            .size()
+            .x
+        + 24.0;
+
     let mut selected_gpu_changed = None;
+    let mut bar_drawn_inline = false;
     let mut summary_drawn_inline = false;
+    let row_width = ui.available_width();
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        let available_gpus = availability.available_gpus();
-        let ram = availability.cpu_memory_bytes();
-        if available_gpus.len() + usize::from(ram > 0) > 1 {
-            components::combobox_ui(ui, "vram_budget_gpu_select", gpu, |ui| {
-                for dev in available_gpus {
-                    let text = format!("{} · {:.1} GiB", dev.name, dev.memory_bytes as f64 / GIB);
-                    let is_selected = dev.name == gpu;
-                    if components::selectable_label(ui, is_selected, text).clicked() && !is_selected
-                    {
-                        selected_gpu_changed = Some(dev.name.clone());
-                    }
-                }
-                if ram > 0 {
-                    let cpu_label = format!("CPU · RAM · {:.1} GiB", ram as f64 / GIB);
-                    if components::selectable_label(ui, availability.is_cpu(), cpu_label).clicked()
-                        && !availability.is_cpu()
-                    {
-                        selected_gpu_changed = Some(crate::runtime_install::CPU_DEVICE.to_owned());
-                    }
-                }
-            });
-        } else {
-            ui.label(
-                RichText::new(gpu)
-                    .size(12.0)
-                    .strong()
-                    .color(theme::text_strong()),
-            );
-        }
-
-        let after_device = ui.available_width();
-        summary_drawn_inline = after_device >= 420.0;
-        let bar_width = if summary_drawn_inline {
-            (after_device - 250.0).clamp(160.0, 380.0)
-        } else {
-            after_device.clamp(120.0, 380.0)
-        };
-
+    let draw_bar = |ui: &mut egui::Ui, bar_width: f32| {
         let (bar, bar_resp) =
             ui.allocate_exact_size(Vec2::new(bar_width, 16.0), egui::Sense::hover());
         let painter = ui.painter_at(bar);
@@ -276,27 +277,88 @@ pub(super) fn vram_budget(
             ));
             left = segment.right();
         }
-        painter.rect_stroke(bar, radius, Stroke::new(1.0, track_stroke), StrokeKind::Inside);
+        painter.rect_stroke(
+            bar,
+            radius,
+            Stroke::new(1.0, track_stroke),
+            StrokeKind::Inside,
+        );
         bar_resp.on_hover_text(i18n::tr(
             language,
             "Estimated model memory includes weights and runtime overhead; actual use varies with context and concurrent workloads.",
         ));
+    };
 
-        if summary_drawn_inline {
-            render_vram_summary_labels(
-                ui, language, over, tight, remaining, excess, estimated, capacity,
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let available_gpus = availability.available_gpus();
+        let ram = availability.cpu_memory_bytes();
+        if available_gpus.len() + usize::from(ram > 0) > 1 {
+            components::combobox_ui(ui, "vram_budget_gpu_select", gpu, |ui| {
+                for dev in available_gpus {
+                    let text = format!("{} · {:.1} GiB", dev.name, dev.memory_bytes as f64 / GIB);
+                    let is_selected = dev.name == gpu;
+                    if components::selectable_label(ui, is_selected, text).clicked() && !is_selected
+                    {
+                        selected_gpu_changed = Some(dev.name.clone());
+                    }
+                }
+                if ram > 0 {
+                    let cpu_label = format!("CPU · RAM · {:.1} GiB", ram as f64 / GIB);
+                    if components::selectable_label(ui, availability.is_cpu(), cpu_label).clicked()
+                        && !availability.is_cpu()
+                    {
+                        selected_gpu_changed = Some(crate::runtime_install::CPU_DEVICE.to_owned());
+                    }
+                }
+            });
+        } else {
+            ui.label(
+                RichText::new(gpu)
+                    .size(12.0)
+                    .strong()
+                    .color(theme::text_strong()),
             );
+        }
+
+        let after_device = ui.available_width();
+        if after_device >= 140.0 {
+            bar_drawn_inline = true;
+            summary_drawn_inline = after_device >= summary_width + 150.0;
+            let bar_width = if summary_drawn_inline {
+                (after_device - summary_width - 10.0).clamp(140.0, 380.0)
+            } else {
+                after_device.min(380.0)
+            };
+            draw_bar(ui, bar_width);
+
+            if summary_drawn_inline {
+                render_vram_summary_labels(
+                    ui,
+                    language,
+                    over,
+                    tight,
+                    &primary_text,
+                    &ratio_text,
+                );
+            }
         }
     });
 
+    if !bar_drawn_inline {
+        ui.add_space(4.0);
+        draw_bar(ui, row_width.clamp(120.0, 380.0));
+    }
+
     if !summary_drawn_inline {
         ui.add_space(2.0);
-        ui.with_layout(Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 2.0);
-            render_vram_summary_labels(
-                ui, language, over, tight, remaining, excess, estimated, capacity,
-            );
-        });
+        ui.with_layout(
+            Layout::left_to_right(Align::Center).with_main_wrap(true),
+            |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 2.0);
+                render_vram_summary_labels(ui, language, over, tight, &primary_text, &ratio_text);
+            },
+        );
     }
 
     selected_gpu_changed
@@ -307,22 +369,16 @@ fn render_vram_summary_labels(
     language: i18n::UiLanguage,
     over: bool,
     tight: bool,
-    remaining: u64,
-    excess: u64,
-    estimated: u64,
-    capacity: u64,
+    primary_text: &str,
+    ratio_text: &str,
 ) {
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
     if over {
         ui.label(
-            RichText::new(format!(
-                "{} {:.1} GiB",
-                i18n::tr(language, "Over budget by ≈"),
-                excess as f64 / GIB
-            ))
-            .size(11.5)
-            .strong()
-            .color(Color32::from_rgb(185, 54, 48)),
+            RichText::new(primary_text)
+                .size(11.5)
+                .strong()
+                .color(Color32::from_rgb(185, 54, 48)),
         );
     } else {
         let color = if tight {
@@ -330,16 +386,7 @@ fn render_vram_summary_labels(
         } else {
             Color32::from_rgb(16, 150, 110)
         };
-        let label = ui.label(
-            RichText::new(format!(
-                "{} {:.1} GiB",
-                i18n::tr(language, "Remaining ≈"),
-                remaining as f64 / GIB
-            ))
-            .size(11.5)
-            .strong()
-            .color(color),
-        );
+        let label = ui.label(RichText::new(primary_text).size(11.5).strong().color(color));
         if tight {
             label.on_hover_text(i18n::tr(
                 language,
@@ -348,13 +395,9 @@ fn render_vram_summary_labels(
         }
     }
     ui.label(
-        RichText::new(format!(
-            "· {:.1} / {:.1} GiB",
-            estimated as f64 / GIB,
-            capacity as f64 / GIB
-        ))
-        .size(11.5)
-        .color(theme::text_weak()),
+        RichText::new(ratio_text)
+            .size(11.5)
+            .color(theme::text_weak()),
     );
 }
 
@@ -408,11 +451,11 @@ fn draw_plot(
     spec: ChartSpec,
 ) {
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 154.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 168.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
     let plot = egui::Rect::from_min_max(
         rect.min + Vec2::new(32.0, 8.0),
-        rect.max - Vec2::new(12.0, 32.0),
+        rect.max - Vec2::new(16.0, 44.0),
     );
     let dark = ui.visuals().dark_mode;
     let ink = ui.visuals().weak_text_color();
@@ -462,7 +505,7 @@ fn draw_plot(
         );
         let x = egui::lerp(plot.left()..=plot.right(), i as f32 / 2.0);
         painter.text(
-            egui::pos2(x, plot.bottom() + 11.0),
+            egui::pos2(x, plot.bottom() + 9.0),
             Align2::CENTER_TOP,
             format!("{:.0}", x_max * i as f32 / 2.0),
             FontId::proportional(10.0),
@@ -470,7 +513,7 @@ fn draw_plot(
         );
     }
     painter.text(
-        egui::pos2(plot.center().x, rect.bottom()),
+        egui::pos2(plot.center().x, rect.bottom() - 1.0),
         Align2::CENTER_BOTTOM,
         i18n::tr(language, "Parameters (B)"),
         FontId::proportional(10.0),

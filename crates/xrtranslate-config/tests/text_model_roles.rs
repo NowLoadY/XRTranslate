@@ -341,3 +341,120 @@ fn runtime_requirements_propagates_minimum_llama_cpp_build() {
         );
     }
 }
+
+#[test]
+fn openrouter_account_and_all_default_llms_are_selectable_for_agent() {
+    use xrtranslate_assets::remote::{AccountProvider, RemoteConnector};
+
+    let base = config();
+    let choices = base.chat_model_selections();
+    for (provider, model) in [
+        ("ChatGPT Account", ""),
+        ("OpenRouter Account", ""),
+        ("deepseek", "deepseek-flash"),
+        ("deepseek", "deepseek-v4-pro"),
+        ("google", "gemini-3.5-flash-lite"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openai", "gpt-4o-mini"),
+        ("openai", "gpt-6.2-sol"),
+        ("openai", "gpt-6.2-astra"),
+        ("openrouter", "openrouter/free"),
+        ("qwen", "qwen-plus"),
+        ("qwen", "qwen3.8-flash"),
+        ("qwen", "qwen3.8-max"),
+        ("qwen", "qwen4-max"),
+        ("qwen-intl", "qwen-plus"),
+        ("qwen-intl", "qwen3.8-flash"),
+        ("qwen-intl", "qwen3.8-max"),
+        ("qwen-intl", "qwen4-max"),
+    ] {
+        assert!(
+            choices.contains(&selection(provider, model)),
+            "expected default LLM {provider}/{model} to be selectable for Agent"
+        );
+    }
+    for (provider, model) in [
+        ("siliconflow", "tencent/Hunyuan-MT-7B"),
+        ("qwen", "qwen-mt-flash"),
+        ("qwen", "qwen-mt-plus"),
+        ("qwen-intl", "qwen-mt-turbo"),
+    ] {
+        assert!(
+            !choices.contains(&selection(provider, model)),
+            "dedicated MT model {provider}/{model} must not be selectable for Agent"
+        );
+    }
+
+    let mut raw = base.raw.clone();
+    raw["translation"]["provider"] = json!("hunyuan");
+    raw["agent"]["model"] = json!(selection("OpenRouter Account", "anthropic/claude-sonnet-4"));
+    let configured = AppConfig::from_value(raw.clone()).unwrap();
+    let agent = configured.agent_provider().unwrap();
+    assert_eq!(agent.connector, Some(RemoteConnector::OpenrouterChat));
+    assert_eq!(
+        agent.connector.and_then(|c| c.account_provider()),
+        Some(AccountProvider::Openrouter)
+    );
+    assert_eq!(agent.url, "https://openrouter.ai/api/v1/chat/completions");
+    assert_eq!(agent.model, "anthropic/claude-sonnet-4");
+    assert!(agent.supports_chat().unwrap());
+    assert!(agent.supports_ask().unwrap());
+    assert_eq!(agent.runtime.context_window_tokens, 131_072);
+    assert!(configured.for_agent().unwrap().is_some());
+
+    // Once a concrete model is selected, no empty placeholder remains for that account provider.
+    let updated_choices = configured.chat_model_selections();
+    assert!(updated_choices.contains(&selection(
+        "OpenRouter Account",
+        "anthropic/claude-sonnet-4"
+    )));
+    assert!(!updated_choices.contains(&selection("OpenRouter Account", "")));
+
+    raw["translation"]["providers"]["OpenRouter Account"]["context_windows"]
+        ["anthropic/claude-sonnet-4"] = json!(262_144);
+    let adjusted = AppConfig::from_value(raw).unwrap().agent_provider().unwrap();
+    assert_eq!(adjusted.runtime.context_window_tokens, 262_144);
+}
+
+#[test]
+fn dynamically_discovered_api_key_llms_work_without_hardcoding() {
+    use xrtranslate_assets::remote::RemoteConnector;
+
+    let base = config();
+    for (provider, model, expected_connector) in [
+        ("openrouter", "anthropic/claude-sonnet-4.5", RemoteConnector::OpenaiChat),
+        ("openai", "gpt-4.1-mini", RemoteConnector::OpenaiChat),
+        ("deepseek", "deepseek-v5-chat", RemoteConnector::OpenaiChat),
+        ("google", "gemini-2.5-pro", RemoteConnector::OpenaiChat),
+        ("groq", "llama-3.3-70b-versatile", RemoteConnector::OpenaiChat),
+        ("siliconflow", "Qwen/Qwen3-32B", RemoteConnector::OpenaiChat),
+        ("qwen", "qwen5-max", RemoteConnector::OpenaiChat),
+        ("qwen-intl", "qwen5-max", RemoteConnector::OpenaiChat),
+    ] {
+        let mut raw = base.raw.clone();
+        raw["translation"]["provider"] = json!("hunyuan");
+        raw["translation"]["providers"][provider]["api_key"] = json!("test-only");
+        raw["agent"]["model"] = json!(selection(provider, model));
+        let configured = AppConfig::from_value(raw).unwrap();
+        let agent = configured.agent_provider().unwrap();
+        assert_eq!(agent.provider, provider);
+        assert_eq!(agent.model, model);
+        assert_eq!(agent.connector, Some(expected_connector), "{provider}/{model}");
+        assert!(agent.supports_chat().unwrap(), "{provider}/{model}");
+        assert!(agent.supports_ask().unwrap(), "{provider}/{model}");
+        assert!(
+            agent.supports_reference_context(),
+            "{provider}/{model} should support reference context"
+        );
+        assert!(
+            configured.text_model_supports_chat(&selection(provider, model)),
+            "{provider}/{model}"
+        );
+    }
+
+    // Known dedicated MT models stay non-chat even when their provider supports LLM discovery.
+    let mut mt = base.raw.clone();
+    mt["translation"]["providers"]["siliconflow"]["api_key"] = json!("test-only");
+    mt["agent"]["model"] = json!(selection("siliconflow", "tencent/Hunyuan-MT-7B"));
+    assert!(AppConfig::from_value(mt).unwrap().for_agent().is_err());
+}

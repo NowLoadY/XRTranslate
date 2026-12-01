@@ -61,7 +61,7 @@ impl AppConfig {
                     .map(|model| model.id.as_str().to_owned())
                     .collect()
             } else {
-                xrtranslate_assets::remote::catalog()
+                let mut models: Vec<String> = xrtranslate_assets::remote::catalog()
                     .providers
                     .iter()
                     .find(|entry| entry.id == *provider)
@@ -78,6 +78,8 @@ impl AppConfig {
                         settings
                             .get("model")
                             .and_then(serde_json::Value::as_str)
+                            .map(str::trim)
+                            .filter(|model| !model.is_empty())
                             .map(str::to_owned),
                     )
                     .chain(
@@ -85,10 +87,21 @@ impl AppConfig {
                             .model
                             .as_ref()
                             .filter(|selection| selection.provider == *provider)
-                            .map(|selection| selection.model.clone()),
+                            .map(|selection| selection.model.trim().to_owned())
+                            .filter(|model| !model.is_empty()),
                     )
-                    .collect()
+                    .collect();
+                let is_account_provider = xrtranslate_assets::remote::services(
+                    provider,
+                    ModelCapability::Translation,
+                )
+                .any(|service| service.account_models.is_some());
+                if models.is_empty() && is_account_provider {
+                    models.push(String::new());
+                }
+                models
             };
+            let mut added_for_provider = false;
             for model in models {
                 let selection = crate::TextModelSelection {
                     provider: provider.clone(),
@@ -100,7 +113,27 @@ impl AppConfig {
                 let chat = local || self.text_model_supports_chat(&selection);
                 if chat {
                     choices.push(selection);
+                    added_for_provider = true;
                 }
+            }
+            if !local
+                && !added_for_provider
+                && xrtranslate_assets::remote::services(provider, ModelCapability::Translation)
+                    .any(|service| {
+                        service
+                            .account_models
+                            .as_ref()
+                            .is_some_and(|caps| caps.supports_chat)
+                            || service
+                                .model_discovery
+                                .as_ref()
+                                .is_some_and(|discovery| discovery.capabilities.supports_chat)
+                    })
+            {
+                choices.push(crate::TextModelSelection {
+                    provider: provider.clone(),
+                    model: String::new(),
+                });
             }
         }
         choices
@@ -125,6 +158,7 @@ impl AppConfig {
             let mut issues = Vec::new();
             let (_, capabilities) = crate::remote::resolve(
                 "translation",
+                &selection.provider,
                 settings,
                 transport,
                 &selection.provider,

@@ -182,7 +182,10 @@ pub fn render_onboarding_fullscreen(
                 .stroke(Stroke::NONE),
         )
         .show(ui, |ui| {
+            let content_width = ui.available_width();
+            ui.set_max_width(content_width);
             ui.vertical(|ui| {
+                ui.set_max_width(content_width);
                 if narrow {
                     ui.horizontal(|ui| render_onboarding_brand(ui, app.ui_language));
                     ui.horizontal(|ui| render_onboarding_preferences(app, ui));
@@ -490,7 +493,7 @@ fn render_persistent_onboarding_bar(app: &mut crate::XRTranslateApp, ui: &mut eg
     }
 
     ui.add_space(4.0);
-    if ui.available_width() >= 680.0 {
+    if ui.available_width() >= 760.0 {
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 model_import::controls(app, ui);
@@ -863,12 +866,15 @@ fn render_onboarding_primary_model(
         &app.model_task_manager,
         &local_availability,
         &app.account_connections,
+        &mut app.api_models,
+        &app.service_config,
         stroke_color,
         local_availability.available_memory_bytes().is_some(),
     );
     apply_model_card_actions(app, category, capability, result, language, ui);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn onboarding_primary_capability_card(
     ui: &mut egui::Ui,
     language: i18n::UiLanguage,
@@ -882,6 +888,8 @@ fn onboarding_primary_capability_card(
     model_tasks: &crate::model_install::NativeModelTaskManager,
     local_availability: &crate::runtime_install::LocalModelAvailability,
     accounts: &crate::account_connections::AccountConnections,
+    api_models: &mut crate::api_models::ApiModelCatalog,
+    service_config: &crate::service_config::ServiceConfigEditor,
     stroke_color: Color32,
     show_remaining_fit: bool,
 ) -> ModelConfigCardResult {
@@ -1016,13 +1024,13 @@ fn onboarding_primary_capability_card(
                 let Some(current_asset) = selected_asset else {
                     return;
                 };
-                let wide = ui.available_width() >= 760.0;
+                let wide = ui.available_width() >= 820.0;
                 if wide {
                     let total_w = ui.available_width();
                     let gap = 20.0;
-                    let usable = (total_w - gap - 1.0).max(560.0);
-                    let left_w = (usable * 0.58).floor().max(320.0);
-                    let right_w = (usable - left_w).floor().max(220.0);
+                    let usable = (total_w - gap - 1.0).max(0.0);
+                    let left_w = (usable * 0.58).floor();
+                    let right_w = (usable - left_w).floor();
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         ui.allocate_ui_with_layout(
@@ -1130,7 +1138,16 @@ fn onboarding_primary_capability_card(
                         );
                     }
                 } else {
-                    result.remote_fields = remote_provider_fields(ui, category, provider, language);
+                    result.remote_fields = remote_provider_fields(
+                        ui,
+                        category,
+                        capability,
+                        project_root,
+                        provider,
+                        api_models,
+                        service_config,
+                        language,
+                    );
                 }
             }
         },
@@ -1322,6 +1339,8 @@ fn render_onboarding_model_cards(
             &app.model_task_manager,
             &local_availability,
             &app.account_connections,
+            &mut app.api_models,
+            &app.service_config,
             if index % 2 == 0 {
                 Color32::from_rgb(59, 130, 246)
             } else {
@@ -1641,6 +1660,7 @@ fn local_model_choices(
     delete
 }
 
+#[allow(clippy::too_many_arguments)]
 fn onboarding_model_config_card(
     ui: &mut egui::Ui,
     language: i18n::UiLanguage,
@@ -1654,6 +1674,8 @@ fn onboarding_model_config_card(
     model_tasks: &crate::model_install::NativeModelTaskManager,
     local_availability: &crate::runtime_install::LocalModelAvailability,
     accounts: &crate::account_connections::AccountConnections,
+    api_models: &mut crate::api_models::ApiModelCatalog,
+    service_config: &crate::service_config::ServiceConfigEditor,
     stroke_color: Color32,
 ) -> ModelConfigCardResult {
     let mut result = ModelConfigCardResult::default();
@@ -1745,11 +1767,28 @@ fn onboarding_model_config_card(
                 }
                 if follow {
                     ui.add_space(8.0);
-                    ui.label(
-                        ModelAssetId::from_config_key(&provider.model)
-                            .map(|id| xrtranslate_assets::manifest_for(id).label)
-                            .unwrap_or(&provider.model),
-                    );
+                    let display = if let Some(id) = ModelAssetId::from_config_key(&provider.model) {
+                        xrtranslate_assets::manifest_for(id).label.to_owned()
+                    } else if let Some(label) = provider
+                        .account
+                        .and_then(|account| accounts.snapshot(account))
+                        .and_then(|snapshot| snapshot.models.as_ref())
+                        .and_then(|models| models.iter().find(|m| m.id == provider.model))
+                        .map(|model| model.label.clone())
+                    {
+                        label
+                    } else if let Some(label) = api_models
+                        .models(&provider.selected)
+                        .and_then(|models| models.iter().find(|m| m.id == provider.model))
+                        .map(|model| model.label.clone())
+                    {
+                        label
+                    } else if !provider.model.is_empty() {
+                        provider.model.clone()
+                    } else {
+                        crate::service_config::provider_display_label(&provider.selected, language)
+                    };
+                    ui.label(display);
                     if !provider.models.contains(&provider.model) {
                         ui.label(
                             RichText::new(i18n::tr(
@@ -1931,7 +1970,16 @@ fn onboarding_model_config_card(
                     );
                 }
             } else if provider.remote {
-                result.remote_fields = remote_provider_fields(ui, category, provider, language);
+                result.remote_fields = remote_provider_fields(
+                    ui,
+                    category,
+                    capability,
+                    project_root,
+                    provider,
+                    api_models,
+                    service_config,
+                    language,
+                );
             } else {
                 match local_availability {
                     crate::runtime_install::LocalModelAvailability::InsufficientVram { .. } => {}
@@ -1994,6 +2042,98 @@ fn onboarding_surface(ui: &egui::Ui, color: Color32) -> Frame {
         .inner_margin(Margin::same(18))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn searchable_model_combobox(
+    ui: &mut egui::Ui,
+    combo_id: (&str, &str),
+    search_salt: (&str, &str),
+    selected_label: &str,
+    selected: &mut String,
+    models: &[xrtranslate_connections::AccountModel],
+    language: i18n::UiLanguage,
+    allow_custom_entry: Option<&dyn Fn(&str) -> bool>,
+) {
+    let search_id = ui.make_persistent_id(search_salt);
+    components::combobox_ui_with_close_behavior(
+        ui,
+        combo_id,
+        selected_label,
+        None,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            let mut query = ui.memory(|m| m.data.get_temp::<String>(search_id).unwrap_or_default());
+            ui.add_space(2.0);
+            let edit = egui::TextEdit::singleline(&mut query)
+                .hint_text(i18n::tr(language, "Search models…"))
+                .desired_width(220.0)
+                .margin(Margin::symmetric(6, 4));
+            components::text_edit_ui(ui, search_id.with("edit"), edit);
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(2.0);
+            ui.memory_mut(|m| m.data.insert_temp(search_id, query.clone()));
+
+            let trimmed = query.trim();
+            let needle = trimmed.to_ascii_lowercase();
+            let mut matched = 0usize;
+            let mut exact_match = false;
+            egui::ScrollArea::vertical()
+                .max_height(280.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for model in models {
+                        if !trimmed.is_empty() && model.id.eq_ignore_ascii_case(trimmed) {
+                            exact_match = true;
+                        }
+                        if !needle.is_empty()
+                            && !model.label.to_ascii_lowercase().contains(&needle)
+                            && !model.id.to_ascii_lowercase().contains(&needle)
+                        {
+                            continue;
+                        }
+                        matched += 1;
+                        let resp =
+                            components::selectable_value(ui, selected, model.id.clone(), &model.label);
+                        let clicked = resp.clicked();
+                        if model.label != model.id {
+                            resp.on_hover_text(&model.id);
+                        }
+                        if clicked {
+                            ui.close();
+                            ui.memory_mut(|m| m.data.insert_temp(search_id, String::new()));
+                        }
+                    }
+                    if !trimmed.is_empty()
+                        && !exact_match
+                        && xrtranslate_connections::api_models::is_valid_model_id(trimmed)
+                        && allow_custom_entry.is_some_and(|allowed| allowed(trimmed))
+                    {
+                        if matched > 0 {
+                            ui.separator();
+                        }
+                        let custom_label =
+                            format!("{}: {trimmed}", i18n::tr(language, "Use model"));
+                        if components::selectable_label(ui, *selected == trimmed, custom_label)
+                            .clicked()
+                        {
+                            *selected = trimmed.to_owned();
+                            ui.close();
+                            ui.memory_mut(|m| m.data.insert_temp(search_id, String::new()));
+                        }
+                        matched += 1;
+                    }
+                    if matched == 0 {
+                        ui.label(
+                            RichText::new(i18n::tr(language, "No matching models"))
+                                .size(12.0)
+                                .color(theme::text_weak()),
+                        );
+                    }
+                });
+        },
+    );
+}
+
 fn account_model_fields(
     ui: &mut egui::Ui,
     category: &str,
@@ -2031,22 +2171,38 @@ fn account_model_fields(
         .map(|model| model.label.clone())
         .unwrap_or_else(|| provider.model.clone());
     ui.horizontal(|ui| {
-        components::combobox_ui(ui, (category, "account_model"), &label, |ui| {
-            if let Some(models) = discovered {
-                for model in models {
-                    components::selectable_value(
-                        ui,
-                        &mut provider.model,
-                        model.id.clone(),
-                        &model.label,
-                    );
+        if let Some(models) = discovered.filter(|models| models.len() > 10) {
+            searchable_model_combobox(
+                ui,
+                (category, "account_model"),
+                (category, "account_model_search"),
+                &label,
+                &mut provider.model,
+                models,
+                language,
+                None,
+            );
+        } else {
+            components::combobox_ui(ui, (category, "account_model"), &label, |ui| {
+                if let Some(models) = discovered {
+                    for model in models {
+                        let resp = components::selectable_value(
+                            ui,
+                            &mut provider.model,
+                            model.id.clone(),
+                            &model.label,
+                        );
+                        if model.label != model.id {
+                            resp.on_hover_text(&model.id);
+                        }
+                    }
+                } else {
+                    for model in &provider.models {
+                        components::selectable_value(ui, &mut provider.model, model.clone(), model);
+                    }
                 }
-            } else {
-                for model in &provider.models {
-                    components::selectable_value(ui, &mut provider.model, model.clone(), model);
-                }
-            }
-        });
+            });
+        }
         if let Some(account) = provider.account.filter(|account| {
             connections
                 .snapshot(*account)
@@ -2068,20 +2224,120 @@ fn account_model_fields(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn remote_provider_fields(
     ui: &mut egui::Ui,
     category: &str,
+    capability: ModelCapability,
+    project_root: &std::path::Path,
     provider: &mut crate::service_config::OnboardingProviderState,
+    api_models: &mut crate::api_models::ApiModelCatalog,
+    service_config: &crate::service_config::ServiceConfigEditor,
     language: i18n::UiLanguage,
 ) -> Option<RemoteProviderFields> {
     let previous_model = provider.model.clone();
+    let discovery_query = crate::api_models::resolve_query(
+        &provider.selected,
+        capability,
+        &provider.url,
+        &provider.api_key,
+        provider.workspace_id.as_deref(),
+    );
+    if let Some(query) = &discovery_query {
+        api_models.maybe_auto_refresh(&provider.selected, query.clone(), project_root);
+    }
+
+    let is_agent = category == "agent";
+    let model_allowed = |id: &str| {
+        !is_agent || service_config.agent_accepts_model(&provider.selected, id)
+    };
+    let mut options: Vec<xrtranslate_connections::AccountModel> = Vec::new();
+    let mut push_unique = |id: String, label: String| {
+        if id.is_empty()
+            || !model_allowed(&id)
+            || options.iter().any(|existing| existing.id == id)
+        {
+            return;
+        }
+        options.push(xrtranslate_connections::AccountModel { id, label });
+    };
+    if discovery_query.is_some()
+        && let Some(discovered) = api_models.models(&provider.selected)
+    {
+        for model in discovered {
+            push_unique(model.id.clone(), model.label.clone());
+        }
+    }
+    for model in &provider.models {
+        push_unique(model.clone(), model.clone());
+    }
+    if !provider.model.is_empty() {
+        push_unique(provider.model.clone(), provider.model.clone());
+    }
+
+    let selected_label = options
+        .iter()
+        .find(|model| model.id == provider.model)
+        .map(|model| model.label.clone())
+        .unwrap_or_else(|| provider.model.clone());
+
     ui.add_space(12.0);
     ui.label(i18n::tr(language, "Model"));
-    components::combobox_ui(ui, (category, "online_model"), &previous_model, |ui| {
-        for model in &provider.models {
-            components::selectable_value(ui, &mut provider.model, model.clone(), model);
+    ui.horizontal(|ui| {
+        if discovery_query.is_some() || options.len() > 10 {
+            searchable_model_combobox(
+                ui,
+                (category, "online_model"),
+                (category, "online_model_search"),
+                &selected_label,
+                &mut provider.model,
+                &options,
+                language,
+                discovery_query.is_some().then_some(&model_allowed as &dyn Fn(&str) -> bool),
+            );
+        } else {
+            components::combobox_ui(ui, (category, "online_model"), &selected_label, |ui| {
+                for model in &options {
+                    components::selectable_value(
+                        ui,
+                        &mut provider.model,
+                        model.id.clone(),
+                        &model.label,
+                    );
+                }
+            });
+        }
+        if let Some(query) = discovery_query.clone() {
+            if api_models.is_busy_for(&provider.selected) {
+                ui.add(egui::Spinner::new().size(16.0));
+            } else {
+                let can_refresh = !provider.api_key.trim().is_empty();
+                let resp = ui
+                    .add_enabled_ui(can_refresh, |ui| {
+                        components::refresh_button(ui, i18n::tr(language, "Refresh models"))
+                    })
+                    .inner;
+                if resp.clicked() {
+                    api_models.refresh(provider.selected.clone(), query, project_root);
+                } else if !can_refresh {
+                    resp.on_disabled_hover_text(i18n::tr(
+                        language,
+                        "Enter an API key to fetch available models.",
+                    ));
+                }
+            }
         }
     });
+    if discovery_query.is_some()
+        && let Some(error) = api_models.error_for(&provider.selected)
+    {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(i18n::tr_dynamic(language, error))
+                .size(11.5)
+                .color(Color32::from_rgb(180, 83, 9)),
+        );
+    }
     ui.add_space(8.0);
     ui.label(i18n::tr(language, "API key"));
     let key = components::singleline_input(
@@ -2169,7 +2425,16 @@ fn render_onboarding_tts(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
             {
                 ui.hyperlink_to(format!("{} ↗", i18n::tr(language, "API Key Guide")), url);
             }
-            remote_fields = remote_provider_fields(ui, "tts", &mut provider, language);
+            remote_fields = remote_provider_fields(
+                ui,
+                "tts",
+                ModelCapability::Tts,
+                &project_root,
+                &mut provider,
+                &mut app.api_models,
+                &app.service_config,
+                language,
+            );
         } else if provider.selected != "none" {
             let selected_choice = provider
                 .choices

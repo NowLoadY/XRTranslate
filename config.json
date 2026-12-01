@@ -532,6 +532,7 @@
     "provider": "hunyuan",
     "providers": {
       "ChatGPT Account": {},
+      "OpenRouter Account": {},
       "hunyuan": {
         "max_tokens": 256,
         "model": "Hy-MT2",

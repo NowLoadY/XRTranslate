@@ -3,9 +3,11 @@
 #![forbid(unsafe_code)]
 
 mod accounts;
+pub mod api_models;
 pub mod chatgpt;
 mod error;
 pub mod login;
+pub mod openrouter;
 mod website;
 pub use error::ConnectionError;
 
@@ -22,15 +24,17 @@ use std::{
 pub enum AccountProvider {
     Doubao,
     Chatgpt,
+    Openrouter,
 }
 
 impl AccountProvider {
-    pub const ALL: &[Self] = &[Self::Doubao, Self::Chatgpt];
+    pub const ALL: &[Self] = &[Self::Doubao, Self::Chatgpt, Self::Openrouter];
 
     pub const fn id(self) -> &'static str {
         match self {
             Self::Doubao => "doubao",
             Self::Chatgpt => "chatgpt",
+            Self::Openrouter => "openrouter",
         }
     }
 
@@ -38,16 +42,18 @@ impl AccountProvider {
         match self {
             Self::Doubao => "Doubao",
             Self::Chatgpt => "ChatGPT",
+            Self::Openrouter => "OpenRouter",
         }
     }
 
     pub const fn browser_oauth(self) -> bool {
-        matches!(self, Self::Chatgpt)
+        matches!(self, Self::Chatgpt | Self::Openrouter)
     }
 
     pub const fn sign_in_label(self) -> &'static str {
         match self {
             Self::Chatgpt => "Continue with ChatGPT",
+            Self::Openrouter => "Continue with OpenRouter",
             _ => "Sign in",
         }
     }
@@ -189,20 +195,26 @@ impl AccountStore {
                 AccountProvider::Chatgpt => {
                     chatgpt::sign_in(self, profile.as_deref(), cancelled, open_browser).await
                 }
+                AccountProvider::Openrouter => {
+                    openrouter::sign_in(self, profile.as_deref(), cancelled, open_browser).await
+                }
                 _ => Err(ConnectionError::InvalidAuthorization), // Website login is hosted by the native WebView.
             },
             AccountOperation::SignOut { profile } => match provider {
                 AccountProvider::Chatgpt => chatgpt::sign_out(self, &profile).await,
+                AccountProvider::Openrouter => openrouter::sign_out(self, &profile).await,
                 _ => self
                     .logout_website_profile(provider, &profile)
                     .map_err(|_| ConnectionError::Storage),
             },
             AccountOperation::RefreshModels => match provider {
                 AccountProvider::Chatgpt => chatgpt::refresh_models(self).await,
+                AccountProvider::Openrouter => openrouter::refresh_models(self).await,
                 _ => Ok(()),
             },
             AccountOperation::SelectProfile(id) => match provider {
                 AccountProvider::Chatgpt => chatgpt::select_profile(self, &id),
+                AccountProvider::Openrouter => openrouter::select_profile(self, &id),
                 _ => self
                     .select_website_profile(provider, &id)
                     .map_err(|_| ConnectionError::Storage),
@@ -229,6 +241,7 @@ impl AccountStore {
     pub fn snapshot(&self, provider: AccountProvider) -> AccountSnapshot {
         let snapshot = match provider {
             AccountProvider::Chatgpt => chatgpt::snapshot(self).map_err(|_| ()),
+            AccountProvider::Openrouter => openrouter::snapshot(self).map_err(|_| ()),
             _ => self.website_snapshot(provider).map_err(|_| ()),
         };
         snapshot.unwrap_or(AccountSnapshot {

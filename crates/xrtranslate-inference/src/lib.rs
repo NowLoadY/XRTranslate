@@ -12,6 +12,7 @@ pub mod diagnostics;
 mod error;
 mod http;
 mod openai;
+mod openrouter;
 mod responses;
 mod translation;
 mod tts;

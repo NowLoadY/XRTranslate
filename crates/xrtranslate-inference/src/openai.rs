@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::{ops::ControlFlow, time::Duration};
 
-mod stream;
+pub(crate) mod stream;
 
 const LOCAL_LOADING_MAX_RETRIES: usize = 6;
 #[cfg(not(test))]
