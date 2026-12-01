@@ -721,9 +721,14 @@ impl NativePipeline {
                         })) => {
                             if let Some(utterance) = self.endpoint.split_on_speaker_change() {
                                 // The speaker cut ends before the current frame.
+                                let had_live = self.live_capture.is_some();
                                 let timed =
                                     self.with_timeline(utterance, 0, None, Some(previous_speaker));
-                                if let Some(event) = self.finish_utterance(timed) {
+                                let emitted = self.finish_utterance(timed);
+                                if had_live || emitted.is_some() {
+                                    self.sentence_idle_frames = Some(0);
+                                }
+                                if let Some(event) = emitted {
                                     utterances.push(event);
                                 }
                             }
@@ -762,7 +767,8 @@ impl NativePipeline {
                 self.live_capture = Some(capture);
                 utterances.push(PipelineEvent::Streaming(input));
             }
-            if let EndpointEvent::Finalized(utterance) = event {
+            let finalized_trailing_silence = if let EndpointEvent::Finalized(utterance) = event {
+                let trailing_silence_frames = utterance.trailing_silence_frames;
                 let speaker_id = if self.speaker_recognition_enabled {
                     // No streaming assignment (e.g. separated vocals) must leave
                     // the whole-utterance voiceprint fallback available.
@@ -772,27 +778,29 @@ impl NativePipeline {
                 } else {
                     None
                 };
+                let had_live = self.live_capture.is_some();
                 let timed = self.with_timeline(utterance, padding, None, speaker_id);
-                if let Some(event) = self.finish_utterance(timed) {
+                let emitted = self.finish_utterance(timed);
+                let accepted = had_live || emitted.is_some();
+                if let Some(event) = emitted {
                     utterances.push(event);
                 }
-            }
+                Some((trailing_silence_frames, accepted))
+            } else {
+                None
+            };
 
             // Complete final ASR sentences translate independently of silence.
-            // Idle still releases an unpunctuated final tail.
-            if active {
-                self.sentence_idle_frames = Some(0);
-            } else if let Some(frames) = &mut self.sentence_idle_frames {
-                *frames += 1;
-                if *frames >= STREAM_END_FRAMES
-                    && matches!(
-                        self.endpoint.state(),
-                        xrtranslate_vad::EndpointState::Listening
-                    )
-                {
-                    self.sentence_idle_frames = None;
-                    utterances.push(PipelineEvent::StreamEnded);
-                }
+            // Idle still releases an unpunctuated final tail, ignoring unconfirmed
+            // 1-2 frame VAD blips that EndpointDetector keeps in Listening.
+            if advance_endpoint_idle_frames(
+                &mut self.sentence_idle_frames,
+                self.endpoint.state(),
+                finalized_trailing_silence,
+                self.live_capture.is_some(),
+                active,
+            ) {
+                utterances.push(PipelineEvent::StreamEnded);
             }
         }
         Ok(utterances)
@@ -1862,6 +1870,53 @@ fn frames_for_ms(milliseconds: u32) -> usize {
         .max(1)
 }
 
+/// Tracks silence after confirmed speech so `StreamEnded` releases an
+/// unpunctuated tail without being reset by transient 1-2 frame VAD blips
+/// that `EndpointDetector` itself keeps in `Listening`.
+fn advance_endpoint_idle_frames(
+    sentence_idle_frames: &mut Option<usize>,
+    endpoint_state: xrtranslate_vad::EndpointState,
+    finalized_trailing_silence: Option<(usize, bool)>,
+    live_active: bool,
+    frame_active: bool,
+) -> bool {
+    if let Some((trailing_silence_frames, accepted)) = finalized_trailing_silence {
+        if accepted || sentence_idle_frames.is_some() {
+            *sentence_idle_frames = Some(trailing_silence_frames);
+            if trailing_silence_frames >= STREAM_END_FRAMES
+                && matches!(endpoint_state, xrtranslate_vad::EndpointState::Listening)
+            {
+                *sentence_idle_frames = None;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    match endpoint_state {
+        xrtranslate_vad::EndpointState::Speaking {
+            trailing_silence_frames,
+        } => {
+            if sentence_idle_frames.is_some() || live_active {
+                *sentence_idle_frames = Some(trailing_silence_frames);
+            }
+            false
+        }
+        xrtranslate_vad::EndpointState::Listening => {
+            if !frame_active
+                && let Some(frames) = sentence_idle_frames
+            {
+                *frames += 1;
+                if *frames >= STREAM_END_FRAMES {
+                    *sentence_idle_frames = None;
+                    return true;
+                }
+            }
+            false
+        }
+    }
+}
+
 /// The final source and target names for a translation request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TranslationRoute {
@@ -2037,5 +2092,145 @@ mod preprocessing_policy_tests {
                 validate_preprocessing_format(mode, 44_100, 2, InferenceWorkload::Offline).is_err()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod endpoint_idle_tests {
+    use super::*;
+
+    fn test_endpoint() -> EndpointDetector {
+        EndpointDetector::new(EndpointConfig {
+            speech_threshold: 0.6,
+            silence_frames_to_finalize: 10,
+            adaptive_silence_after_frames: 20,
+            adaptive_silence_frames_to_finalize: 4,
+            pre_roll_frames: 4,
+            max_active_frames: 40,
+            max_active_overlap_frames: 4,
+            min_speech_frames_to_start: 3,
+            opening_window_frames: 4,
+        })
+        .expect("valid endpoint config")
+    }
+
+    fn step_frame(
+        endpoint: &mut EndpointDetector,
+        idle_frames: &mut Option<usize>,
+        probability: f32,
+    ) -> (EndpointEvent, bool) {
+        let frame = [0i16; FRAME_SAMPLES];
+        let active = vad_is_active(probability, endpoint.config().speech_threshold);
+        let event = endpoint.push(&frame, probability).expect("valid frame");
+        let finalized = match &event {
+            EndpointEvent::Finalized(utterance) => Some((utterance.trailing_silence_frames, true)),
+            _ => None,
+        };
+        let stream_ended = advance_endpoint_idle_frames(
+            idle_frames,
+            endpoint.state(),
+            finalized,
+            false,
+            active,
+        );
+        (event, stream_ended)
+    }
+
+    #[test]
+    fn endpoint_idle_ignores_unconfirmed_noise_blips_and_emits_stream_ended() {
+        let mut endpoint = test_endpoint();
+        let mut idle_frames = None;
+
+        // Transient 1-frame and 2-frame noise spikes (< min_speech_frames_to_start = 3
+        // per 4-frame opening window) before speech must not arm StreamEnded.
+        for &prob in &[0.9, 0.0, 0.0, 0.0, 0.0, 0.85, 0.85, 0.0, 0.0, 0.0] {
+            let (event, ended) = step_frame(&mut endpoint, &mut idle_frames, prob);
+            assert!(matches!(event, EndpointEvent::Listening));
+            assert!(!ended);
+            assert_eq!(idle_frames, None);
+        }
+        for _ in 0..(STREAM_END_FRAMES + 10) {
+            let (_, ended) = step_frame(&mut endpoint, &mut idle_frames, 0.0);
+            assert!(!ended);
+        }
+
+        // Hit MaxActiveFrames (40 frames of speech), leaving 0 trailing silence frames.
+        let mut finalized_count = 0;
+        for _ in 0..40 {
+            let (event, ended) = step_frame(&mut endpoint, &mut idle_frames, 0.9);
+            assert!(!ended);
+            if matches!(event, EndpointEvent::Finalized(_)) {
+                finalized_count += 1;
+            }
+        }
+        assert_eq!(finalized_count, 1);
+        assert_eq!(idle_frames, Some(0));
+
+        // Feed STREAM_END_FRAMES silent frames interspersed with 1-frame and 2-frame
+        // noise blips (< min_speech_frames_to_start = 3). StreamEnded must still fire.
+        // Note: hard_split_overlap (4 frames) is cleared by the first silent frame.
+        let mut silent_fed = 0;
+        let mut stream_ended_at = None;
+        while silent_fed < STREAM_END_FRAMES {
+            let (_, ended) = step_frame(&mut endpoint, &mut idle_frames, 0.1);
+            silent_fed += 1;
+            if ended {
+                stream_ended_at = Some(silent_fed);
+                break;
+            }
+            if silent_fed == 15 {
+                // Single-frame noise blip (32 ms)
+                let (event, ended) = step_frame(&mut endpoint, &mut idle_frames, 0.95);
+                assert!(matches!(event, EndpointEvent::Listening));
+                assert!(!ended);
+                assert_eq!(idle_frames, Some(15));
+            } else if silent_fed == 40 {
+                // Double-frame noise blip (64 ms)
+                for _ in 0..2 {
+                    let (event, ended) = step_frame(&mut endpoint, &mut idle_frames, 0.95);
+                    assert!(matches!(event, EndpointEvent::Listening));
+                    assert!(!ended);
+                }
+                assert_eq!(idle_frames, Some(40));
+            }
+        }
+        assert_eq!(stream_ended_at, Some(STREAM_END_FRAMES));
+        assert_eq!(idle_frames, None);
+    }
+
+    #[test]
+    fn endpoint_idle_resets_when_confirmed_speech_resumes() {
+        let mut endpoint = test_endpoint();
+        let mut idle_frames = None;
+
+        // Long speech (30 frames -> ramp midpoint -> adaptive threshold = 7 silent frames).
+        for _ in 0..30 {
+            step_frame(&mut endpoint, &mut idle_frames, 0.9);
+        }
+        let mut finalized = false;
+        for _ in 0..7 {
+            let (event, ended) = step_frame(&mut endpoint, &mut idle_frames, 0.0);
+            assert!(!ended);
+            finalized |= matches!(event, EndpointEvent::Finalized(_));
+        }
+        assert!(finalized);
+        assert_eq!(idle_frames, Some(7));
+
+        // 30 silent frames bring idle_frames to 37 (< STREAM_END_FRAMES).
+        for _ in 0..30 {
+            let (_, ended) = step_frame(&mut endpoint, &mut idle_frames, 0.0);
+            assert!(!ended);
+        }
+        assert_eq!(idle_frames, Some(37));
+
+        // Confirmed 3-frame speech onset resets idle tracking instead of firing StreamEnded.
+        for i in 0..3 {
+            let (event, ended) = step_frame(&mut endpoint, &mut idle_frames, 0.9);
+            assert!(!ended);
+            if i == 2 {
+                assert!(matches!(event, EndpointEvent::SpeechStarted));
+            }
+        }
+        assert_eq!(idle_frames, Some(0));
     }
 }

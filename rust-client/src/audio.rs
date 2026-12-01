@@ -1005,6 +1005,7 @@ fn start_route_loopback_capture(
                 None,
                 None,
                 Arc::clone(&control.studio_metering),
+                false,
             ) {
                 let _ = ready_tx.send(Err(error.clone()));
                 control.fail(|| format!("Audio route WASAPI loopback stopped: {error}"));
@@ -3173,6 +3174,7 @@ impl AudioSystem {
                     Some(effects),
                     Some(input_meter),
                     studio_metering,
+                    true,
                 ) {
                     *worker_failure.lock() = Some(error.clone());
                     let _ = ready_tx.send(Err(error.clone()));
@@ -3521,7 +3523,15 @@ fn run_loopback_capture(
     effects: Option<Arc<Mutex<Vec<SourceEffect>>>>,
     input_meter: Option<Arc<InputPeakMeter>>,
     studio_metering: Arc<AtomicBool>,
+    emit_idle_silence_tail: bool,
 ) -> Result<(), String> {
+    const LOOPBACK_CHUNK_FRAMES: usize = 960; // 20 ms at 48 kHz
+    const LOOPBACK_CHUNK_DURATION: Duration = Duration::from_millis(20);
+    // Windows WASAPI loopback stops delivering packets when all render streams
+    // pause or stop. Feed 3.0 s of real-time silence so Silero VAD can finalize
+    // active speech and emit `StreamEnded` before returning to zero-CPU sleep.
+    const LOOPBACK_IDLE_SILENCE_CHUNKS: usize = 150;
+
     if let Err(err) = initialize_mta().ok() {
         if err.code().0 != 0x80010106u32 as i32
             && !err.to_string().contains("0x80010106")
@@ -3574,21 +3584,29 @@ fn run_loopback_capture(
     let mut pending = VecDeque::new();
     let mut last_audio_received = std::time::Instant::now();
     let mut last_waiting_log = std::time::Instant::now();
+    let mut silence_chunks_remaining = 0usize;
+    let mut silence_clock = std::time::Instant::now();
     while !stop_requested.load(Ordering::Acquire) {
         let pending_before_read = pending.len();
         capture
             .read_from_device_to_deque(&mut pending)
             .map_err(|error| format!("WASAPI loopback read failed: {error}"))?;
-        if pending.len() > pending_before_read {
-            last_audio_received = std::time::Instant::now();
+        let received_audio = pending.len() > pending_before_read;
+        if received_audio {
+            let now = std::time::Instant::now();
+            last_audio_received = now;
+            if emit_idle_silence_tail {
+                silence_chunks_remaining = LOOPBACK_IDLE_SILENCE_CHUNKS;
+                silence_clock = now;
+            }
         } else if last_audio_received.elapsed() >= Duration::from_secs(3)
             && last_waiting_log.elapsed() >= Duration::from_secs(3)
         {
             log::debug!("WASAPI loopback is waiting for audio on '{name}'");
             last_waiting_log = std::time::Instant::now();
         }
-        while pending.len() >= bytes_per_frame * 960 {
-            let samples = take_loopback_mono(&mut pending, 960);
+        while pending.len() >= bytes_per_frame * LOOPBACK_CHUNK_FRAMES {
+            let samples = take_loopback_mono(&mut pending, LOOPBACK_CHUNK_FRAMES);
             if let Some(raw_tx) = &raw_tx {
                 if let Err(error) = raw_tx.try_send(samples)
                     && let Some(dropped_samples) = &dropped_samples
@@ -3597,10 +3615,45 @@ fn run_loopback_capture(
                 }
             }
         }
+        if !received_audio && emit_idle_silence_tail && silence_chunks_remaining > 0 {
+            let due_chunks =
+                (silence_clock.elapsed().as_millis() / LOOPBACK_CHUNK_DURATION.as_millis()) as usize;
+            if due_chunks > 0 {
+                let mut remaining_due = due_chunks.min(4).min(silence_chunks_remaining);
+                silence_clock += LOOPBACK_CHUNK_DURATION * (due_chunks as u32);
+                if !pending.is_empty() && remaining_due > 0 {
+                    let remainder = pending.len() % bytes_per_frame;
+                    if remainder != 0 {
+                        pending.truncate(pending.len() - remainder);
+                    }
+                    if !pending.is_empty() {
+                        pending.resize(bytes_per_frame * LOOPBACK_CHUNK_FRAMES, 0);
+                        let samples = take_loopback_mono(&mut pending, LOOPBACK_CHUNK_FRAMES);
+                        if let Some(raw_tx) = &raw_tx {
+                            let _ = raw_tx.try_send(samples);
+                        }
+                        silence_chunks_remaining -= 1;
+                        remaining_due -= 1;
+                    }
+                }
+                for _ in 0..remaining_due {
+                    if let Some(raw_tx) = &raw_tx {
+                        if raw_tx.try_send(vec![0.0f32; LOOPBACK_CHUNK_FRAMES]).is_ok() {
+                            silence_chunks_remaining -= 1;
+                        } else {
+                            break;
+                        }
+                    } else {
+                        silence_chunks_remaining -= 1;
+                    }
+                }
+            }
+        }
         // Keep route stop/apply responsive. `wait_for_event` takes
         // milliseconds; the former 100_000 value could strand a worker for
         // roughly 100 seconds after a route change.
-        let _ = event.wait_for_event(100);
+        let wait_ms = if silence_chunks_remaining > 0 { 20 } else { 100 };
+        let _ = event.wait_for_event(wait_ms);
     }
     let _ = client.stop_stream();
     Ok(())

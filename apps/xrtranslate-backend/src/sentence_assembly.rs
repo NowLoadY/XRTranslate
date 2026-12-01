@@ -32,6 +32,7 @@ pub(super) struct PreparedRecognition {
 #[derive(Default)]
 pub(super) struct SentenceAssembler {
     pending: Option<PreparedRecognition>,
+    stripped_terminal_period: Option<char>,
 }
 
 pub(super) struct AssemblyOverflow {
@@ -47,11 +48,23 @@ impl SentenceAssembler {
             .is_some_and(|pending| pending.job.generation != generation)
         {
             self.pending = None;
+            self.stripped_terminal_period = None;
         }
     }
 
     pub(super) fn take_pending(&mut self) -> Option<PreparedRecognition> {
+        let restored_period = self.stripped_terminal_period.take();
         self.pending.take().map(|mut pending| {
+            if let Some(period) = restored_period {
+                let trimmed = pending.recognized.source_text.trim_end();
+                if !trimmed.is_empty()
+                    && !trimmed.ends_with(['.', '!', '?', '。', '！', '？'])
+                {
+                    let mut text = trimmed.to_owned();
+                    text.push(period);
+                    pending.recognized.apply_source_correction(text);
+                }
+            }
             pending.job.utterance.end_reason = UtteranceEndReason::Flushed;
             pending
         })
@@ -89,16 +102,19 @@ impl SentenceAssembler {
         // at a forced `MaxActiveFrames` cut and synthetically places a period on
         // the final word. Strip that boundary artifact so mid-sentence cuts
         // stitch seamlessly with the next chunk, while keeping internal periods.
+        let mut current_stripped_period = None;
         if punctuation == AsrPunctuation::TextPostProcessor
             && current.job.utterance.end_reason == UtteranceEndReason::MaxActiveFrames
         {
-            let stripped = strip_forced_cut_terminal_period(&current.recognized.source_text);
+            let (stripped, period) = strip_forced_cut_terminal_period(&current.recognized.source_text);
+            current_stripped_period = period;
             if stripped.len() != current.recognized.source_text.len() {
                 let owned = stripped.to_owned();
                 current.recognized.apply_source_correction(owned);
             }
         }
 
+        let previous_stripped_period = self.stripped_terminal_period.take();
         let next_tail_id = format!("{}:tail", current.job.turn_id);
         if let Some(previous) = self.pending.take() {
             if same_stream(&previous, &current) {
@@ -118,6 +134,16 @@ impl SentenceAssembler {
                 current.job.enqueued_at = previous.job.enqueued_at;
             } else if previous.job.generation == current.job.generation {
                 let mut previous = previous;
+                if let Some(period) = previous_stripped_period {
+                    let trimmed = previous.recognized.source_text.trim_end();
+                    if !trimmed.is_empty()
+                        && !trimmed.ends_with(['.', '!', '?', '。', '！', '？'])
+                    {
+                        let mut text = trimmed.to_owned();
+                        text.push(period);
+                        previous.recognized.apply_source_correction(text);
+                    }
+                }
                 previous.job.utterance.end_reason = UtteranceEndReason::SpeakerChange;
                 ready.push(previous);
             }
@@ -181,19 +207,25 @@ impl SentenceAssembler {
                 ready,
             });
         }
+        self.stripped_terminal_period = current_stripped_period;
         self.pending = Some(current);
         Ok(ready)
     }
 }
 
-fn strip_forced_cut_terminal_period(text: &str) -> &str {
+fn strip_forced_cut_terminal_period(text: &str) -> (&str, Option<char>) {
     let trimmed = text.trim_end();
-    trimmed
-        .strip_suffix('.')
-        .or_else(|| trimmed.strip_suffix('。'))
-        .or_else(|| trimmed.strip_suffix(','))
-        .or_else(|| trimmed.strip_suffix('，'))
-        .unwrap_or(trimmed)
+    if let Some(stripped) = trimmed.strip_suffix('.') {
+        (stripped, Some('.'))
+    } else if let Some(stripped) = trimmed.strip_suffix('。') {
+        (stripped, Some('。'))
+    } else if let Some(stripped) = trimmed.strip_suffix(',') {
+        (stripped, None)
+    } else if let Some(stripped) = trimmed.strip_suffix('，') {
+        (stripped, None)
+    } else {
+        (trimmed, None)
+    }
 }
 
 /// Lowercases a synthetic sentence-initial capital letter (e.g. `"One "` -> `"one "`)
@@ -459,6 +491,32 @@ mod tests {
             "It will also require sperm banks and fertility clinics to act more quickly and stop the use of sperm that could pass on an inheritable disease as soon as a suspicion is raised."
         );
         assert!(assembler.pending().is_none());
+    }
+
+    #[test]
+    fn text_post_processor_restores_stripped_period_when_vad_stream_end_flushes_tail() {
+        let mut assembler = SentenceAssembler::default();
+        let mut chunk = recognized_chunk(
+            "Used to rule the entertainment choices of generations of british children, but that's no longer the case, at least not, according to the latest annual survey of young people's media habits carried out by the british media regulator of com, the survey found.",
+            0,
+            InferenceWorkload::Realtime,
+            false,
+        );
+        chunk.job.utterance.end_reason = UtteranceEndReason::MaxActiveFrames;
+        let ready = assembler
+            .push(chunk, AsrPunctuation::TextPostProcessor)
+            .unwrap_or_else(|_| panic!("unexpected overflow"));
+        assert_eq!(ready.len(), 1);
+        assert_eq!(
+            assembler.pending().unwrap().recognized.source_text,
+            "The survey found"
+        );
+
+        let flushed = assembler
+            .take_pending()
+            .expect("pending tail should be flushed on StreamEnded");
+        assert_eq!(flushed.job.utterance.end_reason, UtteranceEndReason::Flushed);
+        assert_eq!(flushed.recognized.source_text, "The survey found.");
     }
 
     #[test]
