@@ -272,17 +272,17 @@ pub(super) fn rank_local_models(
 }
 
 // ---------------------------------------------------------------------------
-// Step 1: Select Spoken Languages You Want to Understand
+// Step 1: Select Languages to Translate
 // ---------------------------------------------------------------------------
 
 pub(super) fn render_onboarding_languages(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
     let language = app.ui_language;
-    ui.heading(i18n::tr(language, "What languages do you want to understand?"));
+    ui.heading(i18n::tr(language, "What languages will you translate?"));
     ui.add_space(4.0);
     ui.label(
         RichText::new(i18n::tr(
             language,
-            "Select one or more spoken languages. Models will be ranked by recognition accuracy and language support.",
+            "Pick languages you speak or hear to recommend models.",
         ))
         .size(12.5)
         .color(theme::text_weak()),
@@ -309,7 +309,7 @@ pub(super) fn render_onboarding_languages(app: &mut crate::XRTranslateApp, ui: &
             if wide_header {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(i18n::tr(language, "Common spoken languages"))
+                        RichText::new(i18n::tr(language, "Common languages"))
                             .size(14.0)
                             .strong()
                             .color(theme::text_strong()),
@@ -318,7 +318,7 @@ pub(super) fn render_onboarding_languages(app: &mut crate::XRTranslateApp, ui: &
                         ui.label(
                             RichText::new(format!(
                                 "· {}",
-                                i18n::tr(language, "All languages balanced")
+                                i18n::tr(language, "All languages")
                             ))
                             .size(12.0)
                             .color(theme::text_weak()),
@@ -340,7 +340,7 @@ pub(super) fn render_onboarding_languages(app: &mut crate::XRTranslateApp, ui: &
             } else {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        RichText::new(i18n::tr(language, "Common spoken languages"))
+                        RichText::new(i18n::tr(language, "Common languages"))
                             .size(14.0)
                             .strong()
                             .color(theme::text_strong()),
@@ -349,7 +349,7 @@ pub(super) fn render_onboarding_languages(app: &mut crate::XRTranslateApp, ui: &
                         ui.label(
                             RichText::new(format!(
                                 "· {}",
-                                i18n::tr(language, "All languages balanced")
+                                i18n::tr(language, "All languages")
                             ))
                             .size(12.0)
                             .color(theme::text_weak()),
@@ -628,13 +628,13 @@ pub(super) fn render_persistent_language_summary(
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         ui.label(
-            RichText::new(i18n::tr(language, "Want to understand:"))
+            RichText::new(i18n::tr(language, "Languages:"))
                 .size(12.0)
                 .color(theme::text_weak()),
         );
         if app.onboarding_languages.is_empty() {
             ui.label(
-                RichText::new(i18n::tr(language, "All languages balanced"))
+                RichText::new(i18n::tr(language, "All languages"))
                     .size(12.0)
                     .color(theme::text_normal()),
             );
@@ -848,7 +848,7 @@ pub(super) fn render_ranked_local_models(
                         }
                     });
 
-                    // Row 2: Memory + Download size + Language count + Remaining memory fit
+                    // Row 2: Memory + Download size (colored by remaining memory fit)
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
                         let vram_label = if manifest.estimated_vram_bytes == 0 {
@@ -864,49 +864,47 @@ pub(super) fn render_ranked_local_models(
                                 .size(11.5)
                                 .color(theme::text_normal()),
                         );
-                        ui.label(
+                        let (download_color, fit_tooltip) =
+                            if show_remaining_fit && enabled && manifest.estimated_vram_bytes > 0 {
+                                match entry.memory_fit {
+                                    MemoryFit::Comfortable => (
+                                        Color32::from_rgb(16, 150, 110),
+                                        Some(
+                                            i18n::tr(language, "Fits remaining memory").to_owned(),
+                                        ),
+                                    ),
+                                    MemoryFit::Tight => (
+                                        Color32::from_rgb(205, 112, 32),
+                                        Some(format!(
+                                            "{}\n{}",
+                                            i18n::tr(language, "Tight memory headroom"),
+                                            i18n::tr(
+                                                language,
+                                                "Leaves limited headroom for games or VR alongside XRTranslate.",
+                                            )
+                                        )),
+                                    ),
+                                    MemoryFit::Exceeds => (
+                                        Color32::from_rgb(185, 54, 48),
+                                        Some(
+                                            i18n::tr(language, "Exceeds remaining memory")
+                                                .to_owned(),
+                                        ),
+                                    ),
+                                }
+                            } else {
+                                (theme::text_weak(), None)
+                            };
+                        let download_resp = ui.label(
                             RichText::new(format!(
                                 "↓ {}",
                                 components::format_file_size(package.download_bytes)
                             ))
                             .size(11.5)
-                            .color(theme::text_weak()),
+                            .color(download_color),
                         );
-                        ui.label(
-                            RichText::new(format!(
-                                "{} {}",
-                                manifest.languages.len(),
-                                i18n::tr(language, "languages supported")
-                            ))
-                            .size(11.5)
-                            .color(theme::text_weak()),
-                        );
-                        if show_remaining_fit && enabled && manifest.estimated_vram_bytes > 0 {
-                            let (fit_label, fit_color, fit_tooltip) = match entry.memory_fit {
-                                MemoryFit::Comfortable => (
-                                    i18n::tr(language, "Fits remaining memory"),
-                                    Color32::from_rgb(16, 150, 110),
-                                    None,
-                                ),
-                                MemoryFit::Tight => (
-                                    i18n::tr(language, "Tight memory headroom"),
-                                    Color32::from_rgb(205, 112, 32),
-                                    Some(i18n::tr(
-                                        language,
-                                        "Leaves limited headroom for games or VR alongside XRTranslate.",
-                                    )),
-                                ),
-                                MemoryFit::Exceeds => (
-                                    i18n::tr(language, "Exceeds remaining memory"),
-                                    Color32::from_rgb(185, 54, 48),
-                                    None,
-                                ),
-                            };
-                            let fit_resp =
-                                ui.label(RichText::new(fit_label).size(11.5).color(fit_color));
-                            if let Some(tip) = fit_tooltip {
-                                fit_resp.on_hover_text(tip);
-                            }
+                        if let Some(tip) = fit_tooltip {
+                            download_resp.on_hover_text(tip);
                         }
                     });
 
