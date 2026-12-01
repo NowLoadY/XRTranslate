@@ -1,4 +1,3 @@
-#requires -Version 7.0
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Package,
@@ -18,11 +17,13 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$utf8NoBom = [Text.UTF8Encoding]::new($false)
 $packageRoot = (Resolve-Path -LiteralPath $Package).Path
+$packageRootPrefix = $packageRoot.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
 $outputRoot = [IO.Path]::GetFullPath($OutputDirectory)
 $sourceRoot = Split-Path $PSScriptRoot -Parent
 $runtimeDirectory = Join-Path $sourceRoot 'target\offline-runtimes'
-$manifest = Get-Content -LiteralPath (Join-Path $packageRoot 'release-manifest.json') -Raw | ConvertFrom-Json
+$manifest = [IO.File]::ReadAllText((Join-Path $packageRoot 'release-manifest.json'), $utf8NoBom) | ConvertFrom-Json
 $entrypoint = $manifest.entrypoints.client
 if ($entrypoint -cnotmatch '^XRTranslate-v(\d+\.\d+\.\d+)\.exe$') {
     throw 'Use a standard Windows release directory with a stable version.'
@@ -37,7 +38,7 @@ if ((Test-Path -LiteralPath (Join-Path $packageRoot 'runtime\user-config.json'))
 }
 $bundledPlugins = @(Get-ChildItem -LiteralPath (Join-Path $packageRoot 'plugins') -Directory)
 foreach ($plugin in $bundledPlugins) {
-    $definition = Get-Content -LiteralPath (Join-Path $plugin.FullName 'plugin.json') -Raw | ConvertFrom-Json
+    $definition = [IO.File]::ReadAllText((Join-Path $plugin.FullName 'plugin.json'), $utf8NoBom) | ConvertFrom-Json
     if ($definition.bundle_with_host -ne $true) { throw "Separately distributed plugin in package: $($plugin.Name)" }
 }
 if ($Format -eq 'Msix' -and (-not $IdentityName -or -not $Publisher -or -not $PublisherDisplayName)) {
@@ -60,7 +61,7 @@ if ($Offline) {
             $offlineFiles.Add(@{ Source = $source.FullName; Destination = $relative })
         }
     }
-    $config = Get-Content -LiteralPath (Join-Path $packageRoot 'config.json') -Raw | ConvertFrom-Json
+    $config = [IO.File]::ReadAllText((Join-Path $packageRoot 'config.json'), $utf8NoBom) | ConvertFrom-Json
     $downloads = @($config.model_manager.llama_cpp.downloads | Where-Object { $_.target -eq 'windows-x86_64' })
     $server = $downloads | Where-Object { $_.kind -eq "server-$($OfflineRuntime.ToLowerInvariant())" } |
         Sort-Object { [version]$(if ($_.cuda_version) { $_.cuda_version } else { '0.0' }) } -Descending |
@@ -110,12 +111,12 @@ $work = Join-Path ([IO.Path]::GetTempPath()) "xrtranslate-distribution-$([guid]:
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     $manifest.entrypoints.client = 'XRTranslate.exe'
-    $manifest | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath (Join-Path $work 'release-manifest.json') -Encoding utf8
+    [IO.File]::WriteAllText((Join-Path $work 'release-manifest.json'), ($manifest | ConvertTo-Json -Depth 100), $utf8NoBom)
     $channel = @{ Setup = 'installer'; Msix = 'store'; Steam = 'steam' }[$Format]
-    ConvertTo-Json $channel | Set-Content -LiteralPath (Join-Path $work 'distribution.json') -Encoding utf8
+    [IO.File]::WriteAllText((Join-Path $work 'distribution.json'), (ConvertTo-Json $channel), $utf8NoBom)
     $files = [Collections.Generic.List[object]]::new()
     foreach ($file in Get-ChildItem -LiteralPath $packageRoot -Recurse -File) {
-        $relative = [IO.Path]::GetRelativePath($packageRoot, $file.FullName)
+        $relative = $file.FullName.Substring($packageRootPrefix.Length)
         if ($relative -in @('release-manifest.json', 'distribution.json')) { continue }
         if ($relative -eq $entrypoint) { $relative = 'XRTranslate.exe' }
         $files.Add(@{ Source = $file.FullName; Destination = $relative })
@@ -131,39 +132,39 @@ try {
                 $Iscc = Join-Path $compilerDirectory 'ISCC.exe'
                 Expand-Archive -LiteralPath (Join-Path $sourceRoot 'third_party/inno-setup/inno-setup-7.1.1.zip') -DestinationPath $compilerDirectory -Force
             }
-            $files | ForEach-Object {
-                $directory = [IO.Path]::GetDirectoryName($_.Destination)
+            $issLines = [Collections.Generic.List[string]]::new()
+            foreach ($entry in $files) {
+                $directory = [IO.Path]::GetDirectoryName($entry.Destination)
                 $destination = '{app}' + $(if ($directory) { "\$directory" })
-                $check = if ($_.Destination -eq 'distribution.json') { '; Check: UseSharedData' } else { '' }
+                $check = if ($entry.Destination -eq 'distribution.json') { '; Check: UseSharedData' } else { '' }
                 # Plugins and native DLLs may retain their upstream file version.
-                'Source: "{0}"; DestDir: "{1}"; DestName: "{2}"; Flags: ignoreversion{3}' -f
-                    $_.Source, $destination, [IO.Path]::GetFileName($_.Destination), $check
-            } | Set-Content -LiteralPath (Join-Path $work 'files.iss') -Encoding utf8
+                $issLines.Add(('Source: "{0}"; DestDir: "{1}"; DestName: "{2}"; Flags: ignoreversion{3}' -f
+                    $entry.Source, $destination, [IO.Path]::GetFileName($entry.Destination), $check))
+            }
             foreach ($file in $offlineFiles) {
                 $directory = [IO.Path]::GetDirectoryName($file.Destination)
                 # Data belongs to the user, including when a portable copy is upgraded.
-                'Source: "{0}"; DestDir: "{{code:OfflineDataDirectory}}\{1}"; DestName: "{2}"; Flags: ignoreversion uninsneveruninstall' -f
-                    $file.Source, $directory, [IO.Path]::GetFileName($file.Destination) |
-                    Add-Content -LiteralPath (Join-Path $work 'files.iss') -Encoding utf8
+                $issLines.Add(('Source: "{0}"; DestDir: "{{code:OfflineDataDirectory}}\{1}"; DestName: "{2}"; Flags: ignoreversion uninsneveruninstall' -f
+                    $file.Source, $directory, [IO.Path]::GetFileName($file.Destination)))
             }
             if ($Offline) {
                 # Keep these bundled model choices on first launch; existing preferences win.
                 $defaults = Join-Path $work 'rust-client-settings.json'
-                '{"model_defaults_initialized":true}' | Set-Content -LiteralPath $defaults -Encoding utf8NoBOM
-                'Source: "{0}"; DestDir: "{{code:OfflineDataDirectory}}\runtime"; DestName: "rust-client-settings.json"; Flags: onlyifdoesntexist uninsneveruninstall' -f $defaults |
-                    Add-Content -LiteralPath (Join-Path $work 'files.iss') -Encoding utf8
+                [IO.File]::WriteAllText($defaults, '{"model_defaults_initialized":true}', $utf8NoBom)
+                $issLines.Add(('Source: "{0}"; DestDir: "{{code:OfflineDataDirectory}}\runtime"; DestName: "rust-client-settings.json"; Flags: onlyifdoesntexist uninsneveruninstall' -f $defaults))
             }
+            [IO.File]::WriteAllLines((Join-Path $work 'files.iss'), $issLines, $utf8NoBom)
             # The same package inventory also removes a pre-installer ZIP copy.
             # Writable storage stays in place, including downloaded models.
-            $files.Destination | Where-Object {
+            $portableFiles = @($files.Destination | Where-Object {
                 $_ -notmatch '^(runtime|models)\\' -and
                 $_ -notin @('config.json', 'distribution.json', 'release-manifest.json')
-            } | Set-Content -LiteralPath (Join-Path $work 'portable-files.txt') -Encoding utf8
-            Set-Content -LiteralPath (Join-Path $work 'plugins.iss') -Encoding utf8 -Value @(
-                $bundledPlugins | ForEach-Object {
-                    'Type: filesandordirs; Name: "{{app}}\plugins\{0}"' -f $_.Name
-                }
-            )
+            })
+            [IO.File]::WriteAllLines((Join-Path $work 'portable-files.txt'), [string[]]$portableFiles, $utf8NoBom)
+            $pluginLines = @($bundledPlugins | ForEach-Object {
+                'Type: filesandordirs; Name: "{{app}}\plugins\{0}"' -f $_.Name
+            })
+            [IO.File]::WriteAllLines((Join-Path $work 'plugins.iss'), [string[]]$pluginLines, $utf8NoBom)
             $variant = if ($Offline) {
                 "-offline-$($OfflineRuntime.ToLowerInvariant())"
             } else { '' }
@@ -172,6 +173,7 @@ try {
             if ($CompatibilityZip) {
                 # Old clients already understand these two entrypoints. Their
                 # downloaded helper hands off to Setup before changing any files.
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
                 $bridge = New-Item -ItemType Directory -Path (Join-Path $work 'bridge')
                 $setupName = "XRTranslate-v$version-win-x64-setup.exe"
                 Copy-Item -LiteralPath (Join-Path $outputRoot $setupName) -Destination $bridge.FullName
@@ -179,11 +181,12 @@ try {
                 Copy-Item -LiteralPath (Join-Path $packageRoot 'bin/xrtranslate-updater.exe') -Destination $bin.FullName
                 Get-ChildItem -LiteralPath (Join-Path $packageRoot 'bin') -Filter '*.dll' |
                     Copy-Item -Destination $bin.FullName
-                @{
+                $bridgeManifest = @{
                     layout_version = 4
                     python = $false
                     entrypoints = @{ client = $setupName; setup = $setupName; updater = 'bin/xrtranslate-updater.exe' }
-                } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $bridge.FullName 'release-manifest.json') -Encoding utf8NoBOM
+                } | ConvertTo-Json -Depth 3
+                [IO.File]::WriteAllText((Join-Path $bridge.FullName 'release-manifest.json'), $bridgeManifest, $utf8NoBom)
                 $archive = Join-Path $outputRoot "XRTranslate-v$version-win-x64.zip"
                 if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive }
                 [IO.Compression.ZipFile]::CreateFromDirectory($bridge.FullName, $archive, [IO.Compression.CompressionLevel]::Optimal, $false)
@@ -220,8 +223,8 @@ try {
                     } finally { $graphics.Dispose(); $bitmap.Dispose() }
                 }
             } finally { $logo.Dispose() }
-            @('[Files]') + @($files | ForEach-Object { '"{0}" "{1}"' -f $_.Source, $_.Destination }) |
-                Set-Content -LiteralPath (Join-Path $work 'mapping.txt') -Encoding utf8
+            $mappingLines = @('[Files]') + @($files | ForEach-Object { '"{0}" "{1}"' -f $_.Source, $_.Destination })
+            [IO.File]::WriteAllLines((Join-Path $work 'mapping.txt'), [string[]]$mappingLines, $utf8NoBom)
             & $MakeAppx pack /f (Join-Path $work 'mapping.txt') /p (Join-Path $outputRoot "XRTranslate-v$version-win-x64.msix") /o
             if ($LASTEXITCODE -ne 0) { throw 'MSIX validation or packaging failed.' }
         }

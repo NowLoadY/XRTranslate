@@ -11,7 +11,11 @@ param(
     # Validate existing release inputs without building, downloading, or staging.
     [switch]$ValidateOnly,
     # Cargo binaries may be built separately from a running development client.
-    [string]$TargetDirectory
+    [string]$TargetDirectory,
+    # Also compile the Windows Setup installer executable next to the staged release.
+    [switch]$BuildSetup,
+    # Replace an existing fresh staged release directory (never one with user data).
+    [switch]$Replace
 )
 
 $ErrorActionPreference = 'Stop'
@@ -116,7 +120,22 @@ if ([string]::IsNullOrWhiteSpace($Output)) {
 }
 $Output = [System.IO.Path]::GetFullPath($Output)
 if (Test-Path -LiteralPath $Output) {
-    throw "Release output already exists. Choose a new -Output path: $Output"
+    if ($Replace -and -not $ValidateOnly) {
+        $existing = Get-Item -LiteralPath $Output
+        $hasUserData = (Test-Path -LiteralPath (Join-Path $Output 'runtime\user-config.json')) -or
+            (Test-Path -LiteralPath (Join-Path $Output 'data-directory.txt')) -or
+            (Test-Path -LiteralPath (Join-Path $Output 'runtime\plugins'))
+        if (-not $existing.PSIsContainer -or
+            $existing.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+            -not (Test-Path -LiteralPath (Join-Path $Output 'release-manifest.json') -PathType Leaf) -or
+            $hasUserData) {
+            throw "Refusing to replace existing path (not a clean staged release): $Output"
+        }
+        Write-Host "Replacing previous staged release directory: $Output"
+        Remove-Item -LiteralPath $Output -Recurse -Force
+    } else {
+        throw "Release output already exists. Choose a new -Output path: $Output"
+    }
 }
 
 if ($ValidateOnly -and -not (Test-Path -LiteralPath $packagerPath -PathType Leaf)) {
@@ -283,3 +302,8 @@ try {
 }
 
 Write-Host "Release directory is ready: $Output"
+if ($BuildSetup) {
+    Write-Host 'Building Windows setup installer...'
+    & (Join-Path $projectRoot 'scripts\build-windows-distribution.ps1') -Package $Output -Format Setup -OutputDirectory (Split-Path $Output -Parent)
+    if ($LASTEXITCODE -ne 0) { throw 'Windows installer build failed.' }
+}

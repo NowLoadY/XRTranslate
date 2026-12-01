@@ -1,5 +1,4 @@
-#requires -Version 7.0
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([Parameter(Mandatory)][string]$Directory)
 
 $ErrorActionPreference = 'Stop'
@@ -46,13 +45,23 @@ foreach ($name in 'xrtranslate-updater.exe', 'xrtranslate-installer.exe') {
     }
 }
 
+$utf8NoBom = [Text.UTF8Encoding]::new($false)
+
 function Invoke-MoveHelper([string[]]$Arguments) {
     $start = [Diagnostics.ProcessStartInfo]::new($helper)
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
+    $start.StandardOutputEncoding = $utf8NoBom
+    $start.StandardErrorEncoding = $utf8NoBom
+    if ($start.PSObject.Properties['ArgumentList']) {
+        foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
+    } else {
+        $start.Arguments = ($Arguments | ForEach-Object {
+            '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+        }) -join ' '
+    }
     $process = [Diagnostics.Process]::Start($start)
     try {
         if (-not $process.WaitForExit(10000)) {
@@ -79,8 +88,11 @@ try {
     New-Item -ItemType Directory -Path $root, (Join-Path $source 'runtime') | Out-Null
     $recording = Join-Path $source 'runtime/recording.wav'
     [IO.File]::WriteAllBytes($recording, [byte[]](1, 2, 3, 4))
-    @{ recording = $recording; text = '保留内容' } | ConvertTo-Json |
-        Set-Content -LiteralPath (Join-Path $source 'runtime/settings.json') -Encoding utf8NoBOM
+    [IO.File]::WriteAllText(
+        (Join-Path $source 'runtime/settings.json'),
+        (@{ recording = $recording; text = '保留内容' } | ConvertTo-Json),
+        $utf8NoBom
+    )
     $arguments = @('move-data', '--root', (Join-Path $root '.'), '--source', (Join-Path $source '.'), '--location-file', $location)
     $target = Invoke-MoveHelper ($arguments + @('--target', (Join-Path $selected '.'), '--check'))
     if ($target -cne (Join-Path $selected 'XRTranslate-UserData') -or
@@ -88,11 +100,11 @@ try {
         throw 'Checking a data location must resolve its destination without creating or moving files.'
     }
     Invoke-MoveHelper ($arguments + @('--target', (Join-Path $target '.'))) | Out-Null
-    $moved = Get-Content -LiteralPath (Join-Path $target 'runtime/settings.json') -Raw | ConvertFrom-Json
-    if ((Get-Content -LiteralPath $location -Raw).Trim() -cne $target -or
+    $moved = [IO.File]::ReadAllText((Join-Path $target 'runtime/settings.json'), $utf8NoBom) | ConvertFrom-Json
+    if ([IO.File]::ReadAllText($location, $utf8NoBom).Trim() -cne $target -or
         [IO.Path]::GetFullPath($moved.recording) -cne (Join-Path $target 'runtime/recording.wav') -or
         $moved.text -cne '保留内容' -or (Test-Path -LiteralPath $recording) -or
-        [Convert]::ToHexString([IO.File]::ReadAllBytes($moved.recording)) -cne '01020304') {
+        (([BitConverter]::ToString([IO.File]::ReadAllBytes($moved.recording))) -replace '-', '') -cne '01020304') {
         throw 'User-data migration did not preserve data and update its location.'
     }
     Write-Host 'Windows helpers declare ordinary user permissions; temporary-folder migration passed.'
