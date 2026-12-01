@@ -161,6 +161,17 @@ impl NativeAsrAdapter {
             }
         }
     }
+
+    pub(crate) fn emits_punctuation(&self) -> bool {
+        match self {
+            Self::SherpaOffline(adapter) => adapter.emits_punctuation(),
+            Self::AudioChat(_)
+            | Self::OpenAi(_)
+            | Self::QwenAudioFlash(_)
+            | Self::QwenAudioStreaming(_)
+            | Self::DoubaoWeb(_) => true,
+        }
+    }
 }
 
 #[cfg(test)]

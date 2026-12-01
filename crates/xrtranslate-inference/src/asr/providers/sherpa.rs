@@ -155,7 +155,9 @@ impl SherpaOfflineAsrAdapter {
                             SherpaOfflineModel::NemoTransducer => {
                                 text.replace("<unk>", "").trim().to_owned()
                             }
-                            SherpaOfflineModel::SenseVoice | SherpaOfflineModel::FireRedAed => text,
+                            // FireRedASR2-AED's vocabulary emits uppercase-only English BPE tokens.
+                            SherpaOfflineModel::FireRedAed => normalize_firered_text(&text),
+                            SherpaOfflineModel::SenseVoice => text,
                         })
                     })();
                     let _ = request.reply.send(result);
@@ -232,6 +234,12 @@ impl SherpaOfflineAsrAdapter {
         })
     }
 
+    /// FireRedASR2-AED's token inventory contains no sentence-ending punctuation.
+    #[must_use]
+    pub fn emits_punctuation(&self) -> bool {
+        !matches!(self.model, SherpaOfflineModel::FireRedAed)
+    }
+
     fn error(&self, error: impl std::fmt::Display) -> InferenceError {
         InferenceError::InvalidResponse {
             endpoint: self.manifest.id.as_str().into(),
@@ -240,11 +248,85 @@ impl SherpaOfflineAsrAdapter {
         }
     }
 }
+
+/// Normalizes FireRedASR2-AED's all-caps English output into natural sentence case
+/// while leaving CJK characters, digits, and mixed-case text untouched.
+fn normalize_firered_text(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let has_ascii_upper = trimmed.bytes().any(|b| b.is_ascii_uppercase());
+    let has_ascii_lower = trimmed.bytes().any(|b| b.is_ascii_lowercase());
+    if !has_ascii_upper || has_ascii_lower {
+        return trimmed.to_owned();
+    }
+
+    let lowered = trimmed.to_ascii_lowercase();
+    let mut out = String::with_capacity(lowered.len());
+    let bytes = lowered.as_bytes();
+    let mut capitalize_first_alpha = lowered
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphabetic());
+
+    let mut i = 0;
+    while i < lowered.len() {
+        let ch = lowered[i..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        if capitalize_first_alpha && ch.is_ascii_alphabetic() {
+            out.push(ch.to_ascii_uppercase());
+            capitalize_first_alpha = false;
+            i += ch_len;
+            continue;
+        }
+        if ch == 'i' {
+            let prev_is_word = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'\'');
+            let rest = &lowered[i + 1..];
+            let next_boundary = rest.is_empty()
+                || !rest.as_bytes()[0].is_ascii_alphanumeric()
+                    && !matches!(rest.as_bytes()[0], b'\'')
+                || rest.starts_with("'m") && !rest.as_bytes().get(2).is_some_and(u8::is_ascii_alphanumeric)
+                || rest.starts_with("'d") && !rest.as_bytes().get(2).is_some_and(u8::is_ascii_alphanumeric)
+                || rest.starts_with("'ve") && !rest.as_bytes().get(3).is_some_and(u8::is_ascii_alphanumeric)
+                || rest.starts_with("'ll") && !rest.as_bytes().get(3).is_some_and(u8::is_ascii_alphanumeric);
+            if !prev_is_word && next_boundary {
+                out.push('I');
+                i += ch_len;
+                continue;
+            }
+        }
+        out.push(ch);
+        i += ch_len;
+    }
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
     use xrtranslate_assets::{ModelAssetId, ModelAssetsConfig};
+
+    #[test]
+    fn firered_text_normalization_converts_all_caps_english_to_sentence_case() {
+        assert_eq!(
+            normalize_firered_text("  RESCUE TEAMS HAD ALREADY REACHED THE REMOTE VILLAGES "),
+            "Rescue teams had already reached the remote villages"
+        );
+        assert_eq!(
+            normalize_firered_text("I THINK I'M READY AND I'LL GO IF I'VE TIME AND I'D LIKE IT"),
+            "I think I'm ready and I'll go if I've time and I'd like it"
+        );
+        assert_eq!(
+            normalize_firered_text("今天学习 ENGLISH 听力"),
+            "今天学习 english 听力"
+        );
+        assert_eq!(normalize_firered_text("你好世界"), "你好世界");
+        assert_eq!(
+            normalize_firered_text("Mixed Case Stays Untouched"),
+            "Mixed Case Stays Untouched"
+        );
+    }
 
     /// Set SENSEVOICE_TEST_DIR to a models root containing SenseVoiceSmall-INT8-ONNX and test WAVs.
     #[tokio::test]

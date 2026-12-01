@@ -61,13 +61,16 @@ impl SentenceAssembler {
     pub(super) fn push(
         &mut self,
         mut current: PreparedRecognition,
+        asr_emits_punctuation: bool,
     ) -> Result<Vec<PreparedRecognition>, AssemblyOverflow> {
         let mut ready = Vec::new();
         // File transcription is consumed by a plugin that owns subtitle editing
-        // and translation context. Preserve its audio boundaries even when the
-        // recognizer omits punctuation; live translation still assembles sentences.
-        if current.job.workload == xrtranslate_protocol::InferenceWorkload::Offline
-            && current.job.translation_options.asr_only
+        // and translation context. Recognizers that never emit punctuation
+        // (such as FireRedASR2-AED) must also release each finalized audio
+        // chunk immediately rather than buffering indefinitely for a period.
+        if !asr_emits_punctuation
+            || (current.job.workload == xrtranslate_protocol::InferenceWorkload::Offline
+                && current.job.translation_options.asr_only)
         {
             if let Some(previous) = self.take_pending()
                 && previous.job.generation == current.job.generation
@@ -249,7 +252,7 @@ mod tests {
             let expected_start = input.job.source_start_ms;
             let expected_end = input.job.source_end_ms;
             let ready = assembler
-                .push(input)
+                .push(input, true)
                 .unwrap_or_else(|_| panic!("unexpected overflow"));
             assert_eq!(ready.len(), 1);
             assert_eq!(ready[0].recognized.source_text, source);
@@ -264,6 +267,28 @@ mod tests {
     }
 
     #[test]
+    fn unpunctuated_recognizer_releases_realtime_chunks_immediately() {
+        let mut assembler = SentenceAssembler::default();
+        for (index, source) in [
+            "Rescue teams had already reached the remote villages",
+            "Now state media is reporting that a path has been cleared",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ready = assembler
+                .push(
+                    recognized_chunk(source, index, InferenceWorkload::Realtime, false),
+                    false,
+                )
+                .unwrap_or_else(|_| panic!("unexpected overflow"));
+            assert_eq!(ready.len(), 1);
+            assert_eq!(ready[0].recognized.source_text, source);
+            assert!(assembler.pending().is_none());
+        }
+    }
+
+    #[test]
     fn direct_translation_still_joins_an_unfinished_sentence() {
         for (workload, asr_only) in [
             (InferenceWorkload::Realtime, false),
@@ -272,12 +297,12 @@ mod tests {
         ] {
             let mut assembler = SentenceAssembler::default();
             let first = assembler
-                .push(recognized_chunk("We need", 0, workload, asr_only))
+                .push(recognized_chunk("We need", 0, workload, asr_only), true)
                 .unwrap_or_else(|_| panic!("unexpected overflow"));
             assert!(first.is_empty());
             assert!(assembler.pending().is_some());
             let ready = assembler
-                .push(recognized_chunk("more time.", 1, workload, asr_only))
+                .push(recognized_chunk("more time.", 1, workload, asr_only), true)
                 .unwrap_or_else(|_| panic!("unexpected overflow"));
             assert_eq!(ready.len(), 1);
             assert_eq!(ready[0].recognized.source_text, "We need more time.");

@@ -1187,6 +1187,12 @@ impl NativeInference {
         self.asr_prompt.supports_recognition_bias()
     }
 
+    pub(crate) fn asr_emits_punctuation(&self) -> bool {
+        self.asr
+            .as_ref()
+            .is_none_or(NativeAsrAdapter::emits_punctuation)
+    }
+
     pub(crate) fn speaker_min_utterance_ms(&self) -> Option<u32> {
         self.speaker.as_ref().map(|config| config.min_utterance_ms)
     }

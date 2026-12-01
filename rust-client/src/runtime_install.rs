@@ -289,7 +289,7 @@ impl RuntimeInstaller {
 
     #[must_use]
     pub fn local_model_availability(&self) -> LocalModelAvailability {
-        if self.is_busy() {
+        if matches!(self.state, RuntimeInstallState::Detecting) {
             return LocalModelAvailability::Detecting;
         }
         if let RuntimeInstallState::Failed(error) = &self.state
@@ -4769,6 +4769,37 @@ mod download_lifecycle_tests {
                 Some(11500),
             ),
             None
+        );
+    }
+
+    #[test]
+    fn local_model_availability_keeps_detected_gpu_while_downloading_or_extracting() {
+        let mut plan = plan();
+        plan.local_models = LocalModelAvailability::Available {
+            gpu: "NVIDIA GeForce RTX 5070 Ti".into(),
+            memory_bytes: 16 * 1024 * 1024 * 1024,
+            cuda_memory_bytes: 16 * 1024 * 1024 * 1024,
+            cpu_memory_bytes: 32 * 1024 * 1024 * 1024,
+            all_gpus: Vec::new(),
+        };
+        let mut installer = RuntimeInstaller {
+            state: RuntimeInstallState::Downloading {
+                asset: "runtime.zip".into(),
+                downloaded: 73,
+                total: 100,
+            },
+            selection: Some(plan.clone()),
+            ..Default::default()
+        };
+        assert_eq!(installer.local_model_availability(), plan.local_models);
+
+        installer.state = RuntimeInstallState::Extracting;
+        assert_eq!(installer.local_model_availability(), plan.local_models);
+
+        installer.state = RuntimeInstallState::Detecting;
+        assert_eq!(
+            installer.local_model_availability(),
+            LocalModelAvailability::Detecting
         );
     }
 }
