@@ -4,8 +4,26 @@
 
 use super::{LANGUAGES, SupportedLanguage};
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
 pub struct LanguageSet([u64; 2]);
+
+impl<'de> serde::Deserialize<'de> for LanguageSet {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Legacy(u64),
+            Words([u64; 2]),
+        }
+        match Wire::deserialize(deserializer)? {
+            Wire::Legacy(low) => Ok(Self([low, 0])),
+            Wire::Words(words) => Ok(Self(words)),
+        }
+    }
+}
 
 const _: () = assert!(LANGUAGES.len() <= 128);
 
@@ -78,10 +96,65 @@ impl LanguageSet {
 
 /// None is unspecified provider support, not a guarantee of universal support.
 /// Such providers remain usable and perform their final validation at inference.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LanguageCapabilities {
     pub recognition: Option<LanguageSet>,
     pub translation: Option<LanguageSet>,
+}
+
+#[derive(serde::Serialize)]
+struct LanguageCapabilitiesOut {
+    recognition: Option<u64>,
+    translation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recognition_high: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    translation_high: Option<u64>,
+}
+
+#[derive(serde::Deserialize)]
+struct LanguageCapabilitiesIn {
+    recognition: Option<LanguageSet>,
+    translation: Option<LanguageSet>,
+    #[serde(default)]
+    recognition_high: Option<u64>,
+    #[serde(default)]
+    translation_high: Option<u64>,
+}
+
+impl serde::Serialize for LanguageCapabilities {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        LanguageCapabilitiesOut {
+            recognition: self.recognition.map(|set| set.0[0]),
+            translation: self.translation.map(|set| set.0[0]),
+            recognition_high: self
+                .recognition
+                .and_then(|set| (set.0[1] != 0).then_some(set.0[1])),
+            translation_high: self
+                .translation
+                .and_then(|set| (set.0[1] != 0).then_some(set.0[1])),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for LanguageCapabilities {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = LanguageCapabilitiesIn::deserialize(deserializer)?;
+        let combine = |base: Option<LanguageSet>, high: Option<u64>| {
+            base.map(|set| LanguageSet([set.0[0], set.0[1] | high.unwrap_or(0)]))
+        };
+        Ok(Self {
+            recognition: combine(wire.recognition, wire.recognition_high),
+            translation: combine(wire.translation, wire.translation_high),
+        })
+    }
 }
 
 impl LanguageCapabilities {

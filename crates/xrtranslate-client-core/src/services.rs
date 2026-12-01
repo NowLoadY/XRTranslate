@@ -283,4 +283,57 @@ mod tests {
             system_audio: false,
         }));
     }
+
+    #[test]
+    fn language_capabilities_wire_format_is_backward_compatible() {
+        use xrtranslate_engine::language::{LanguageCapabilities, LanguageSet, SupportedLanguage};
+
+        let all = LanguageCapabilities {
+            recognition: Some(LanguageSet::ALL),
+            translation: Some(LanguageSet::from_codes(&["en", "zh", "ht"], false)),
+        };
+        let encoded = serde_json::to_value(all).expect("serialize LanguageCapabilities");
+        assert!(encoded["recognition"].is_u64());
+        assert!(encoded["translation"].is_u64());
+        assert!(encoded["recognition_high"].is_u64());
+        assert!(encoded["translation_high"].is_u64());
+
+        // Legacy v0.4.8 plugins expect u64 masks and ignore unknown *_high fields.
+        #[derive(serde::Deserialize)]
+        struct LegacyLanguageCapabilities {
+            recognition: Option<u64>,
+            translation: Option<u64>,
+        }
+        let legacy: LegacyLanguageCapabilities =
+            serde_json::from_value(encoded.clone()).expect("legacy plugin deserialization");
+        assert!(legacy.recognition.is_some());
+        assert!(legacy.translation.is_some());
+
+        // Current plugins recover the full 128-bit set, including languages at index >= 64.
+        let decoded: LanguageCapabilities =
+            serde_json::from_value(encoded).expect("round-trip LanguageCapabilities");
+        assert_eq!(decoded, all);
+        assert!(
+            decoded
+                .targets()
+                .contains(SupportedLanguage::parse("ht").unwrap())
+        );
+
+        // Current plugins also accept legacy u64-only payloads and [u64; 2] array payloads.
+        let from_legacy: LanguageCapabilities = serde_json::from_value(serde_json::json!({
+            "recognition": 3u64,
+            "translation": null
+        }))
+        .expect("deserialize legacy u64 payload");
+        assert!(from_legacy.recognition.is_some());
+        assert!(from_legacy.translation.is_none());
+
+        let from_words: LanguageCapabilities = serde_json::from_value(serde_json::json!({
+            "recognition": [1u64, 2u64],
+            "translation": [3u64, 0u64]
+        }))
+        .expect("deserialize [u64; 2] payload");
+        assert!(from_words.recognition.is_some());
+        assert!(from_words.translation.is_some());
+    }
 }
