@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-pub const DEFAULT_PAUSE_TOLERANCE: f32 = 0.15;
+pub const DEFAULT_PAUSE_TOLERANCE: f32 = 0.06;
 pub use xrtranslate_plugin::translation::CaptureSource;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
