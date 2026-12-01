@@ -10,17 +10,20 @@ pub enum TranslationPromptProfile {
     ChatMessages,
     Contextual,
     Bilingual,
+    Plamo3,
 }
 
 impl TranslationPromptProfile {
     pub const fn target(self) -> PromptTarget {
         match self {
             Self::ChatMessages => PromptTarget::ChatMessages,
-            Self::Contextual | Self::Bilingual => PromptTarget::TranslationInstruction,
+            Self::Contextual | Self::Bilingual | Self::Plamo3 => {
+                PromptTarget::TranslationInstruction
+            }
         }
     }
 
     pub const fn supports_style(self) -> bool {
-        !matches!(self, Self::Bilingual)
+        !matches!(self, Self::Bilingual | Self::Plamo3)
     }
 }

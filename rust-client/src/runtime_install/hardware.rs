@@ -393,8 +393,15 @@ mod device_tests {
                 .unwrap();
         let assets =
             super::super::release_assets_from_config(&config.model_manager.llama_cpp).unwrap();
-        let package =
-            super::super::select_llama_assets(&assets, None, None, fallback.is_cpu()).unwrap();
+        let package = super::super::select_llama_assets(
+            &assets,
+            None,
+            None,
+            fallback.is_cpu(),
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(
             package.backend,
             xrtranslate_config::NativeRuntimeBackend::Cpu

@@ -10,6 +10,7 @@ use crate::translation::TranslationOptions;
 pub(super) static PROFILE: TranslationProfile = TranslationProfile {
     target: TranslationPromptProfile::Bilingual.target(),
     graph,
+    custom_build: None,
     temperature: 0.0,
     apply_sampling,
     clean_output: clean_openai_compatible,

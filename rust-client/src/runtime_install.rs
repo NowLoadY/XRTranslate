@@ -44,6 +44,7 @@ struct RuntimeSelection {
     executable: String,
     vulkan_device: Option<u32>,
     fallback_reason: Option<String>,
+    min_build: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -671,6 +672,27 @@ fn has_obsolete_onnx_versioned_core(directory: &Path, required_files: &[String])
     })
 }
 
+fn parse_llama_cpp_build(name: &str) -> Option<u32> {
+    for segment in name.split(['-', '_', '.', '/']) {
+        if let Some(digits) = segment.strip_prefix('b')
+            && !digits.is_empty()
+            && digits.bytes().all(|byte| byte.is_ascii_digit())
+            && let Ok(build) = digits.parse::<u32>()
+        {
+            return Some(build);
+        }
+    }
+    None
+}
+
+fn installed_llama_cpp_build(directory: &Path) -> Option<u32> {
+    let receipt = load_archive_receipt(directory)?;
+    receipt
+        .slots
+        .get("server")
+        .and_then(|stamp| parse_llama_cpp_build(&stamp.name))
+}
+
 fn llama_server_is_ready(layout: &RuntimeLayout, selection: &RuntimeSelection) -> bool {
     let directory = layout.llama_cpp_directory();
     let server_assets = selection
@@ -678,9 +700,8 @@ fn llama_server_is_ready(layout: &RuntimeLayout, selection: &RuntimeSelection) -
         .iter()
         .filter(|asset| asset.kind != LlamaCppAssetKind::CudaRuntime)
         .collect::<Vec<_>>();
-    if !server_assets
-        .iter()
-        .all(|asset| slot_matches_or_legacy_untracked(&directory, "server", &asset.name, asset.size))
+    if let Some(min_build) = selection.min_build
+        && installed_llama_cpp_build(&directory).is_none_or(|installed| installed < min_build)
     {
         return false;
     }
@@ -708,8 +729,7 @@ fn llama_server_is_ready(layout: &RuntimeLayout, selection: &RuntimeSelection) -
 }
 
 fn cuda_runtime_is_ready(directory: &Path, asset: &ReleaseAsset) -> bool {
-    slot_matches_or_legacy_untracked(directory, "cuda_runtime", &asset.name, asset.size)
-        && validate_required_prefixes(directory, &asset.required_file_prefixes).is_ok()
+    validate_required_prefixes(directory, &asset.required_file_prefixes).is_ok()
 }
 
 fn cuda_dependency_is_ready(directory: &Path, asset: &ManagedRuntimeAsset) -> bool {
@@ -1608,12 +1628,6 @@ async fn install(
         _ => false,
     };
     if server_ready && cuda_ready {
-        if let Some(asset) = server_assets.first() {
-            record_archive_receipt(&target, &[("server", &asset.name, asset.size)])?;
-        }
-        if let (Some(asset), Some(directory)) = (cuda_asset, cuda_directory.as_deref()) {
-            record_archive_receipt(directory, &[("cuda_runtime", &asset.name, asset.size)])?;
-        }
         persist_llama_runtime_marker(
             &layout,
             selection.backend,
@@ -2246,6 +2260,9 @@ fn activate_runtime_directory(staged: &Path, target: &Path) -> Result<(), String
         .ok_or_else(|| format!("Invalid runtime target: {}", target.display()))?;
     let backup = target.with_file_name(format!(".{name}.replaced-{}", std::process::id()));
     if backup.exists() {
+        let _ = fs::remove_dir_all(&backup);
+    }
+    if backup.exists() {
         return Err(format!(
             "Cannot repair runtime while backup exists: {}",
             backup.display()
@@ -2550,6 +2567,7 @@ fn prune_superseded_managed_runtimes(
     }
     let runtime_root = layout.runtime_root();
     let _ = clear_all_runtime_staging(runtime_root);
+    prune_replaced_backups(runtime_root);
     for family in ["cuda", "onnxruntime", "cudnn"] {
         prune_replaced_backups(&runtime_root.join(family));
     }
@@ -2666,11 +2684,13 @@ fn configured_runtime_plan(
             executable: executable.display().to_string(),
             vulkan_device: None,
             fallback_reason: None,
+            min_build: requirements.min_llama_cpp_build,
         });
         (llama_cpp, None, Vec::new(), marker_ready)
     };
     #[cfg(not(target_os = "android"))]
     let (llama_cpp, onnx, downloads, marker_ready) = {
+        let layout = config.runtime_layout(project_root);
         let required_model_vram_bytes = required_local_model_vram_bytes(&config);
         let eligible_nvidia = hardware.nvidia.as_ref().filter(|_| {
             matches!(&local_models, LocalModelAvailability::Available { cuda_memory_bytes, .. }
@@ -2686,12 +2706,24 @@ fn configured_runtime_plan(
             .then(|| release_assets_from_config(&config.model_manager.llama_cpp))
             .transpose()?
             .unwrap_or_default();
+        let reusable_llama_cuda = if requirements.llama_cpp && !local_models.is_cpu() && eligible_amd.is_none() {
+            installed_reusable_llama_cuda_version(
+                &layout,
+                &llama_assets,
+                eligible_nvidia,
+                requirements.min_llama_cpp_build,
+            )
+        } else {
+            None
+        };
         let llama_cpp = if requirements.llama_cpp && blocking_error.is_none() {
             select_llama_assets(
                 &llama_assets,
                 eligible_nvidia,
                 eligible_amd,
                 local_models.is_cpu(),
+                requirements.min_llama_cpp_build,
+                reusable_llama_cuda.as_deref(),
             )
             .map_err(|error| blocking_error = Some(error))
             .ok()
@@ -2708,12 +2740,23 @@ fn configured_runtime_plan(
                 .filter(|asset| asset.kind == LlamaCppAssetKind::CudaRuntime)
                 .cloned()
                 .collect::<Vec<_>>();
+            let preferred_onnx_cuda = llama_cpp
+                .as_ref()
+                .and_then(|selection| {
+                    selection
+                        .assets
+                        .iter()
+                        .find(|asset| asset.kind == LlamaCppAssetKind::CudaRuntime)
+                        .and_then(|asset| asset.cuda_version.clone())
+                })
+                .or_else(|| installed_reusable_onnx_cuda_version(&layout, &cuda_runtimes));
             Some(select_onnx_assets_for_hardware(
                 &providers,
                 &cuda_runtimes,
                 &cuda_dependencies,
                 &cudnn_runtimes,
                 eligible_nvidia,
+                preferred_onnx_cuda.as_deref(),
             )?)
         } else {
             None
@@ -2949,11 +2992,14 @@ fn missing_runtime_downloads(
                 server_ready
             };
             if !ready {
+                let build_suffix = parse_llama_cpp_build(&asset.name)
+                    .map(|build| format!(" b{build}"))
+                    .unwrap_or_default();
                 let label = match asset.kind {
-                    LlamaCppAssetKind::ServerCpu => "llama.cpp (CPU)".to_owned(),
-                    LlamaCppAssetKind::ServerVulkan => "llama.cpp (Vulkan)".to_owned(),
+                    LlamaCppAssetKind::ServerCpu => format!("llama.cpp{build_suffix} (CPU)"),
+                    LlamaCppAssetKind::ServerVulkan => format!("llama.cpp{build_suffix} (Vulkan)"),
                     LlamaCppAssetKind::ServerCuda => format!(
-                        "llama.cpp (CUDA {})",
+                        "llama.cpp{build_suffix} (CUDA {})",
                         asset.cuda_version.as_deref().unwrap_or_default()
                     ),
                     LlamaCppAssetKind::CudaRuntime => format!(
@@ -3284,6 +3330,7 @@ fn select_onnx_assets_for_hardware(
     cuda_dependencies: &[ManagedRuntimeAsset],
     cudnn_runtimes: &[ManagedRuntimeAsset],
     nvidia: Option<&NvidiaCuda>,
+    preferred_cuda_version: Option<&str>,
 ) -> Result<OnnxRuntimeSelection, String> {
     let Some(nvidia) = nvidia else {
         return Err(
@@ -3299,7 +3346,7 @@ fn select_onnx_assets_for_hardware(
     })?;
     let minimum = minimum_cuda_for_compute_capability(nvidia.compute_capability);
     let target = current_runtime_target();
-    let selected = cuda_runtimes
+    let candidates: Vec<_> = cuda_runtimes
         .iter()
         .filter(|runtime| runtime.target == target)
         .filter_map(|runtime| {
@@ -3330,7 +3377,19 @@ fn select_onnx_assets_for_hardware(
                 cudnn.clone(),
             ))
         })
-        .max_by_key(|(version, _, _, _, _)| *version);
+        .collect();
+    let selected = preferred_cuda_version
+        .and_then(|preferred| {
+            candidates
+                .iter()
+                .find(|(_, runtime, _, _, _)| runtime.cuda_version.as_deref() == Some(preferred))
+                .cloned()
+        })
+        .or_else(|| {
+            candidates
+                .into_iter()
+                .max_by_key(|(version, _, _, _, _)| *version)
+        });
     let Some((cuda_version, cuda_runtime, provider, cuda_dependency, cudnn)) = selected else {
         return Err(format!(
             "NVIDIA GPU {} supports CUDA {}, but no complete ONNX Runtime, CUDA math and cuDNN bundle is configured for {target}.",
@@ -3410,11 +3469,82 @@ fn release_assets_from_config(config: &LlamaCppRuntimeConfig) -> Result<Vec<Rele
 }
 
 #[cfg(any(not(target_os = "android"), test))]
+fn asset_meets_min_build(asset: &ReleaseAsset, min_build: Option<u32>) -> bool {
+    min_build.is_none_or(|required| {
+        parse_llama_cpp_build(&asset.name).is_some_and(|build| build >= required)
+    })
+}
+
+#[cfg(any(not(target_os = "android"), test))]
+fn installed_reusable_llama_cuda_version(
+    layout: &RuntimeLayout,
+    assets: &[ReleaseAsset],
+    nvidia: Option<&NvidiaCuda>,
+    min_build: Option<u32>,
+) -> Option<String> {
+    let nvidia = nvidia?;
+    let marker = load_native_runtime_selection(layout).ok().flatten()?;
+    if marker.llama_cpp_backend != Some(RuntimeBackend::Cuda) {
+        return None;
+    }
+    let cuda_version = marker.cuda_version.as_deref()?;
+    let installed_version = parse_version(cuda_version)?;
+    let supported = parse_version(&nvidia.driver_cuda)?;
+    let minimum = minimum_cuda_for_compute_capability(nvidia.compute_capability);
+    if installed_version < minimum
+        || installed_version > supported
+        || !cuda_supports_compute_capability(installed_version, nvidia.compute_capability)
+    {
+        return None;
+    }
+    let target = current_runtime_target();
+    let server = assets.iter().find(|asset| {
+        asset.target == target
+            && asset.kind == LlamaCppAssetKind::ServerCuda
+            && asset.cuda_version.as_deref() == Some(cuda_version)
+            && asset_meets_min_build(asset, min_build)
+    })?;
+    let cudart = assets.iter().find(|asset| {
+        asset.target == target
+            && asset.kind == LlamaCppAssetKind::CudaRuntime
+            && asset.cuda_version.as_deref() == Some(cuda_version)
+    })?;
+    let probe = RuntimeSelection {
+        assets: vec![server.clone(), cudart.clone()],
+        backend: RuntimeBackend::Cuda,
+        executable: server.executable.clone(),
+        vulkan_device: None,
+        fallback_reason: None,
+        min_build,
+    };
+    (llama_server_is_ready(layout, &probe)
+        && cuda_runtime_is_ready(&layout.cuda_runtime_directory(cuda_version), cudart))
+    .then(|| cuda_version.to_owned())
+}
+
+#[cfg(any(not(target_os = "android"), test))]
+fn installed_reusable_onnx_cuda_version(
+    layout: &RuntimeLayout,
+    cuda_runtimes: &[ReleaseAsset],
+) -> Option<String> {
+    let marker = load_native_runtime_selection(layout).ok().flatten()?;
+    let cuda_version = marker.cuda_version.as_deref()?;
+    let target = current_runtime_target();
+    let cudart = cuda_runtimes.iter().find(|asset| {
+        asset.target == target && asset.cuda_version.as_deref() == Some(cuda_version)
+    })?;
+    cuda_runtime_is_ready(&layout.cuda_runtime_directory(cuda_version), cudart)
+        .then(|| cuda_version.to_owned())
+}
+
+#[cfg(any(not(target_os = "android"), test))]
 fn select_llama_assets(
     assets: &[ReleaseAsset],
     nvidia: Option<&NvidiaCuda>,
     amd: Option<&VulkanGpu>,
     cpu: bool,
+    min_build: Option<u32>,
+    preferred_cuda_version: Option<&str>,
 ) -> Result<RuntimeSelection, String> {
     let (kind, backend, vulkan_device) = if cpu {
         (LlamaCppAssetKind::ServerCpu, RuntimeBackend::Cpu, None)
@@ -3425,7 +3555,7 @@ fn select_llama_assets(
             Some(gpu.index),
         )
     } else {
-        return select_cuda_assets(assets, nvidia);
+        return select_cuda_assets(assets, nvidia, min_build, preferred_cuda_version);
     };
     let asset = assets
         .iter()
@@ -3437,12 +3567,22 @@ fn select_llama_assets(
                 current_runtime_target()
             )
         })?;
+    if let Some(required_build) = min_build
+        && !asset_meets_min_build(asset, min_build)
+    {
+        return Err(format!(
+            "The selected models require llama.cpp build b{required_build} or newer, but the configured {} package ({}) is older.",
+            backend.label(),
+            asset.name
+        ));
+    }
     Ok(RuntimeSelection {
         assets: vec![asset.clone()],
         backend,
         executable: asset.executable.clone(),
         vulkan_device,
         fallback_reason: None,
+        min_build,
     })
 }
 
@@ -3450,6 +3590,8 @@ fn select_llama_assets(
 fn select_cuda_assets(
     assets: &[ReleaseAsset],
     nvidia: Option<&NvidiaCuda>,
+    min_build: Option<u32>,
+    preferred_cuda_version: Option<&str>,
 ) -> Result<RuntimeSelection, String> {
     let target = current_runtime_target();
     let assets: Vec<_> = assets
@@ -3470,12 +3612,46 @@ fn select_cuda_assets(
             )
         })?;
         let minimum = minimum_cuda_for_compute_capability(nvidia.compute_capability);
-        let Some(runtime) = best_cuda_asset(&assets, supported, minimum, nvidia.compute_capability)
-        else {
+        let preferred_runtime = preferred_cuda_version.and_then(|preferred| {
+            let version = parse_version(preferred)?;
+            if version < minimum
+                || version > supported
+                || !cuda_supports_compute_capability(version, nvidia.compute_capability)
+            {
+                return None;
+            }
+            let has_cudart = assets.iter().any(|asset| {
+                asset.kind == LlamaCppAssetKind::CudaRuntime
+                    && asset.cuda_version.as_deref() == Some(preferred)
+            });
+            if !has_cudart {
+                return None;
+            }
+            assets
+                .iter()
+                .find(|asset| {
+                    asset.kind == LlamaCppAssetKind::ServerCuda
+                        && asset.cuda_version.as_deref() == Some(preferred)
+                        && asset_meets_min_build(asset, min_build)
+                })
+                .cloned()
+        });
+        let Some(runtime) = preferred_runtime.or_else(|| {
+            best_cuda_asset(
+                &assets,
+                supported,
+                minimum,
+                nvidia.compute_capability,
+                min_build,
+            )
+        }) else {
             let reason = if nvidia.compute_capability.0 >= 10 {
                 let package_cuda = assets
                     .iter()
-                    .filter(|asset| asset.kind == LlamaCppAssetKind::ServerCuda)
+                    .filter(|asset| {
+                        asset.kind == LlamaCppAssetKind::ServerCuda
+                            && asset_meets_min_build(asset, min_build)
+                    })
                     .filter_map(|asset| asset.cuda_version.as_deref())
                     .filter_map(parse_version)
                     .filter(|version| {
@@ -3490,13 +3666,19 @@ fn select_cuda_assets(
                     .min()
                     .map(format_version)
                     .unwrap_or_else(|| format_version(minimum));
+                let build_note = min_build
+                    .map(|build| format!(" (llama.cpp b{build}+)"))
+                    .unwrap_or_default();
                 format!(
-                    "This RTX 50-series GPU needs a CUDA {package_cuda}-capable NVIDIA driver to use the packaged llama.cpp runtime. The installed driver only reports CUDA {}; using the CPU runtime. Update the graphics driver with NVIDIA App: {NVIDIA_APP_URL}",
+                    "This RTX 50-series GPU needs a CUDA {package_cuda}-capable NVIDIA driver to use the packaged llama.cpp runtime{build_note}. The installed driver only reports CUDA {}; using the CPU runtime. Update the graphics driver with NVIDIA App: {NVIDIA_APP_URL}",
                     nvidia.driver_cuda,
                 )
             } else {
+                let build_note = min_build
+                    .map(|build| format!(" with llama.cpp build b{build}+"))
+                    .unwrap_or_default();
                 format!(
-                    "NVIDIA GPU {} (compute capability {}) requires CUDA {} or newer, and the driver supports up to CUDA {}, but the configured llama.cpp download list has no compatible CUDA package for {}; using the CPU runtime.",
+                    "NVIDIA GPU {} (compute capability {}) requires CUDA {} or newer, and the driver supports up to CUDA {}, but the configured llama.cpp download list has no compatible CUDA package{build_note} for {}; using the CPU runtime.",
                     nvidia.gpu,
                     format_version(nvidia.compute_capability),
                     format_version(minimum),
@@ -3527,7 +3709,10 @@ fn select_cuda_assets(
             .ok_or_else(|| "selected CUDA asset has an invalid CUDA version".to_owned())?;
         let newer_version = assets
             .iter()
-            .filter(|asset| asset.kind == LlamaCppAssetKind::ServerCuda)
+            .filter(|asset| {
+                asset.kind == LlamaCppAssetKind::ServerCuda
+                    && asset_meets_min_build(asset, min_build)
+            })
             .filter_map(|asset| asset.cuda_version.as_deref())
             .filter_map(parse_version)
             .filter(|version| *version > selected_version)
@@ -3547,6 +3732,7 @@ fn select_cuda_assets(
             executable,
             vulkan_device: None,
             fallback_reason,
+            min_build,
         });
     }
     Err("The selected CUDA runtime requires an eligible NVIDIA GPU.".to_owned())
@@ -3635,22 +3821,34 @@ fn best_cuda_asset(
     supported: (u16, u16),
     minimum: (u16, u16),
     compute_capability: (u16, u16),
+    min_build: Option<u32>,
 ) -> Option<ReleaseAsset> {
     assets
         .iter()
         .filter_map(|asset| {
-            if asset.kind != LlamaCppAssetKind::ServerCuda {
+            if asset.kind != LlamaCppAssetKind::ServerCuda
+                || !asset_meets_min_build(asset, min_build)
+            {
                 return None;
             }
-            let version = asset.cuda_version.as_deref()?;
-            let version = parse_version(version)?;
-            (version >= minimum
+            let cuda_version = asset.cuda_version.as_deref()?;
+            let version = parse_version(cuda_version)?;
+            let has_cudart = assets.iter().any(|candidate| {
+                candidate.kind == LlamaCppAssetKind::CudaRuntime
+                    && candidate.cuda_version.as_deref() == Some(cuda_version)
+            });
+            (has_cudart
+                && version >= minimum
                 && version <= supported
                 && cuda_supports_compute_capability(version, compute_capability))
-            .then_some((version, asset.clone()))
+            .then_some((
+                parse_llama_cpp_build(&asset.name).unwrap_or(0),
+                version,
+                asset.clone(),
+            ))
         })
-        .max_by_key(|(version, _)| *version)
-        .map(|(_, asset)| asset)
+        .max_by_key(|(build, version, _)| (*build, *version))
+        .map(|(_, _, asset)| asset)
 }
 
 fn current_runtime_target() -> String {
@@ -4056,6 +4254,7 @@ mod download_lifecycle_tests {
         fs::create_dir_all(layout.cudnn_runtime_directory("13")).unwrap();
         fs::create_dir_all(layout.runtime_root().join(".onnxruntime-1.28.0-staging")).unwrap();
         fs::create_dir_all(layout.runtime_root().join(".llama.cpp-b8913-staging")).unwrap();
+        fs::create_dir_all(layout.runtime_root().join(".llama.cpp.replaced-99999")).unwrap();
 
         let target = current_runtime_target();
         let active_onnx_asset = onnx_assets_from_config(&config.model_manager.onnxruntime)
@@ -4083,6 +4282,7 @@ mod download_lifecycle_tests {
             executable: "llama-server".into(),
             vulkan_device: None,
             fallback_reason: None,
+            min_build: None,
         };
 
         // First: when cuda-12 ONNX is an obsolete untracked 1.28.0 folder and ONNX CUDA
@@ -4097,6 +4297,7 @@ mod download_lifecycle_tests {
         assert!(layout.cudnn_runtime_directory("12").is_dir());
         assert!(!layout.runtime_root().join(".onnxruntime-1.28.0-staging").exists());
         assert!(!layout.runtime_root().join(".llama.cpp-b8913-staging").exists());
+        assert!(!layout.runtime_root().join(".llama.cpp.replaced-99999").exists());
 
         // Second: when cuda-12 ONNX has a valid 1.28.2 receipt + files, it is preserved
         // even while ONNX CUDA is temporarily inactive.
@@ -4135,5 +4336,334 @@ mod download_lifecycle_tests {
         assert!(!llama_dir.join("cudart64_12.dll").exists());
         assert!(layout.onnx_runtime_directory("12").join("onnxruntime.dll").is_file());
         assert!(!onnx_root.join("onnxruntime.dll").exists());
+    }
+
+    #[test]
+    fn parse_llama_cpp_build_extracts_build_numbers() {
+        assert_eq!(
+            parse_llama_cpp_build("llama-b12887-bin-win-cuda-13.5-x64.zip"),
+            Some(12887)
+        );
+        assert_eq!(
+            parse_llama_cpp_build("llama-b10333-bin-ubuntu-cuda-12.8-x64.tar.gz"),
+            Some(10333)
+        );
+        assert_eq!(
+            parse_llama_cpp_build("llama-b12000-bin-win-cuda-13.4-x64.zip"),
+            Some(12000)
+        );
+        assert_eq!(
+            parse_llama_cpp_build("cudart-llama-bin-win-cuda-13.5-x64.zip"),
+            None
+        );
+        assert_eq!(parse_llama_cpp_build("onnxruntime-linux-x64.tgz"), None);
+    }
+
+    #[test]
+    fn llama_server_readiness_honors_minimum_build_without_forcing_unrelated_redownload() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = RuntimeLayout::for_project_root(root.path());
+        let target = current_runtime_target();
+        let cuda_ver = if cfg!(windows) { "12.4" } else { "12.8" };
+        let server_exe = if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        };
+        let server_lib = if cfg!(windows) {
+            "ggml-cuda.dll"
+        } else {
+            "libggml-cuda.so"
+        };
+        let cudart_file = if cfg!(windows) {
+            "cudart64_12.dll"
+        } else {
+            "libcudart.so.12"
+        };
+
+        let llama_dir = layout.llama_cpp_directory();
+        let cuda_dir = layout.cuda_runtime_directory(cuda_ver);
+        fs::create_dir_all(&llama_dir).unwrap();
+        fs::create_dir_all(&cuda_dir).unwrap();
+        fs::write(llama_dir.join(server_exe), b"server").unwrap();
+        make_executable(&llama_dir.join(server_exe)).unwrap();
+        fs::write(llama_dir.join(server_lib), b"cuda-lib").unwrap();
+        fs::write(cuda_dir.join(cudart_file), b"cudart").unwrap();
+
+        let marker = NativeRuntimeSelection {
+            schema_version: 1,
+            backend: RuntimeBackend::Cuda,
+            llama_cpp_backend: Some(RuntimeBackend::Cuda),
+            vulkan_device: None,
+            onnx_backend: None,
+            cuda_version: Some(cuda_ver.into()),
+            provider_dir: None,
+            onnx_core_library: None,
+            cuda_bin_dir: Some(layout.config_path_for(&cuda_dir)),
+            cudnn_bin_dir: None,
+            preload_libraries: Vec::new(),
+            fallback_reason: None,
+        };
+        persist_native_runtime_selection(&layout, &marker).unwrap();
+
+        let server_asset = ReleaseAsset {
+            name: format!("llama-b12887-bin-cuda-{cuda_ver}-x64.zip"),
+            browser_download_url: "https://example.com/server.zip".into(),
+            size: 12345,
+            archive_format: LlamaCppArchiveFormat::Zip,
+            archive_directory: String::new(),
+            kind: LlamaCppAssetKind::ServerCuda,
+            target: target.clone(),
+            cuda_version: Some(cuda_ver.into()),
+            executable: server_exe.into(),
+            required_files: vec![server_lib.into()],
+            required_file_prefixes: Vec::new(),
+        };
+        let cudart_asset = ReleaseAsset {
+            name: format!("cudart-llama-b12887-cuda-{cuda_ver}-x64.zip"),
+            browser_download_url: "https://example.com/cudart.zip".into(),
+            size: 67890,
+            archive_format: LlamaCppArchiveFormat::Zip,
+            archive_directory: String::new(),
+            kind: LlamaCppAssetKind::CudaRuntime,
+            target,
+            cuda_version: Some(cuda_ver.into()),
+            executable: String::new(),
+            required_files: Vec::new(),
+            required_file_prefixes: vec![if cfg!(windows) {
+                "cudart64_".into()
+            } else {
+                "libcudart.so".into()
+            }],
+        };
+
+        let make_selection = |min_build| RuntimeSelection {
+            assets: vec![server_asset.clone(), cudart_asset.clone()],
+            backend: RuntimeBackend::Cuda,
+            executable: server_exe.into(),
+            vulkan_device: None,
+            fallback_reason: None,
+            min_build,
+        };
+
+        // 1. Legacy untracked install (no archive receipt): ready when min_build is None,
+        //    requires upgrade when min_build is Some(11500).
+        assert!(llama_server_is_ready(&layout, &make_selection(None)));
+        assert!(!llama_server_is_ready(&layout, &make_selection(Some(11500))));
+
+        // 2. Tracked b10333 install: ready when min_build is None (no forced re-download).
+        record_archive_receipt(
+            &llama_dir,
+            &[(
+                "server",
+                &format!("llama-b10333-bin-cuda-{cuda_ver}-x64.zip"),
+                9999,
+            )],
+        )
+        .unwrap();
+        let no_min = make_selection(None);
+        assert!(llama_server_is_ready(&layout, &no_min));
+        assert!(missing_runtime_downloads(root.path(), Some(&no_min), None).is_empty());
+
+        // 3. Same b10333 install when a model requires b11500+: queues ONLY llama-server
+        //    b12887 and reuses existing CUDA runtime directory without re-downloading cudart.
+        let need_11500 = make_selection(Some(11500));
+        assert!(!llama_server_is_ready(&layout, &need_11500));
+        let downloads = missing_runtime_downloads(root.path(), Some(&need_11500), None);
+        assert_eq!(downloads.len(), 1);
+        assert_eq!(downloads[0].archive_name, server_asset.name);
+        assert!(downloads[0].label.contains("b12887"));
+
+        // 4. After upgrading receipt to b12887, readiness succeeds for min_build Some(11500).
+        record_archive_receipt(
+            &llama_dir,
+            &[("server", &server_asset.name, server_asset.size)],
+        )
+        .unwrap();
+        assert!(llama_server_is_ready(&layout, &need_11500));
+        assert!(missing_runtime_downloads(root.path(), Some(&need_11500), None).is_empty());
+    }
+
+    #[test]
+    fn select_cuda_assets_preserves_compatible_install_and_upgrades_on_min_build() {
+        let target = current_runtime_target();
+        let make_pair = |build: u32, cuda_ver: &str| -> [ReleaseAsset; 2] {
+            [
+                ReleaseAsset {
+                    name: format!("llama-b{build}-bin-cuda-{cuda_ver}-x64.zip"),
+                    browser_download_url: format!("https://example.com/llama-b{build}-{cuda_ver}.zip"),
+                    size: 1000,
+                    archive_format: LlamaCppArchiveFormat::Zip,
+                    archive_directory: String::new(),
+                    kind: LlamaCppAssetKind::ServerCuda,
+                    target: target.clone(),
+                    cuda_version: Some(cuda_ver.into()),
+                    executable: "llama-server".into(),
+                    required_files: vec!["ggml-cuda.so".into()],
+                    required_file_prefixes: Vec::new(),
+                },
+                ReleaseAsset {
+                    name: format!("cudart-llama-b{build}-cuda-{cuda_ver}-x64.zip"),
+                    browser_download_url: format!("https://example.com/cudart-{cuda_ver}.zip"),
+                    size: 2000,
+                    archive_format: LlamaCppArchiveFormat::Zip,
+                    archive_directory: String::new(),
+                    kind: LlamaCppAssetKind::CudaRuntime,
+                    target: target.clone(),
+                    cuda_version: Some(cuda_ver.into()),
+                    executable: String::new(),
+                    required_files: Vec::new(),
+                    required_file_prefixes: vec!["cudart".into()],
+                },
+            ]
+        };
+        let assets: Vec<ReleaseAsset> = [
+            make_pair(12887, "12.4"),
+            make_pair(8913, "13.1"),
+            make_pair(10333, "13.3"),
+            make_pair(12000, "13.4"),
+            make_pair(12887, "13.5"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+
+        let rtx_4090_driver_13_5 = NvidiaCuda {
+            gpu: "NVIDIA GeForce RTX 4090".into(),
+            driver_cuda: "13.5".into(),
+            compute_capability: (8, 9),
+            memory_bytes: 24 * 1024 * 1024 * 1024,
+        };
+        let rtx_4090_driver_13_3 = NvidiaCuda {
+            driver_cuda: "13.3".into(),
+            ..rtx_4090_driver_13_5.clone()
+        };
+        let rtx_5070_driver_13_3 = NvidiaCuda {
+            gpu: "NVIDIA GeForce RTX 5070 Ti".into(),
+            driver_cuda: "13.3".into(),
+            compute_capability: (12, 0),
+            memory_bytes: 16 * 1024 * 1024 * 1024,
+        };
+        let rtx_5070_driver_13_4 = NvidiaCuda {
+            driver_cuda: "13.4".into(),
+            ..rtx_5070_driver_13_3.clone()
+        };
+
+        // 1. Existing user on CUDA 13.3 with driver 13.5 and no min_build preserves 13.3.
+        let preserved = select_cuda_assets(
+            &assets,
+            Some(&rtx_4090_driver_13_5),
+            None,
+            Some("13.3"),
+        )
+        .unwrap();
+        assert_eq!(preserved.assets[0].cuda_version.as_deref(), Some("13.3"));
+
+        // 2. Same user switches to a model requiring b11500+: upgrades to CUDA 13.5 (b12887).
+        let upgraded = select_cuda_assets(
+            &assets,
+            Some(&rtx_4090_driver_13_5),
+            Some(11500),
+            Some("13.3"),
+        )
+        .unwrap();
+        assert_eq!(upgraded.assets[0].cuda_version.as_deref(), Some("13.5"));
+        assert_eq!(parse_llama_cpp_build(&upgraded.assets[0].name), Some(12887));
+
+        // 3. Non-Blackwell GPU on driver 13.3 requiring b11500+ picks CUDA 12.4 (b12887).
+        let fallback_12_4 = select_cuda_assets(
+            &assets,
+            Some(&rtx_4090_driver_13_3),
+            Some(11500),
+            Some("13.3"),
+        )
+        .unwrap();
+        assert_eq!(fallback_12_4.assets[0].cuda_version.as_deref(), Some("12.4"));
+        assert_eq!(
+            parse_llama_cpp_build(&fallback_12_4.assets[0].name),
+            Some(12887)
+        );
+
+        // 4. Fresh install on non-Blackwell GPU with driver 13.3 prefers newer build 12.4 (b12887).
+        let fresh_4090 =
+            select_cuda_assets(&assets, Some(&rtx_4090_driver_13_3), None, None).unwrap();
+        assert_eq!(fresh_4090.assets[0].cuda_version.as_deref(), Some("12.4"));
+
+        // 5. Blackwell GPU on driver 13.3 works with min_build=None (13.3 b10333),
+        //    but reports CUDA 13.4 requirement when min_build=Some(11500).
+        let blackwell_old =
+            select_cuda_assets(&assets, Some(&rtx_5070_driver_13_3), None, None).unwrap();
+        assert_eq!(blackwell_old.assets[0].cuda_version.as_deref(), Some("13.3"));
+        let blackwell_err =
+            select_cuda_assets(&assets, Some(&rtx_5070_driver_13_3), Some(11500), None)
+                .unwrap_err();
+        assert!(blackwell_err.contains("CUDA 13.4"), "{blackwell_err}");
+        assert!(blackwell_err.contains("b11500+"), "{blackwell_err}");
+
+        // 6. Blackwell GPU on driver 13.4 satisfies min_build=Some(11500) via CUDA 13.4 (b12000).
+        let blackwell_13_4 =
+            select_cuda_assets(&assets, Some(&rtx_5070_driver_13_4), Some(11500), None).unwrap();
+        assert_eq!(
+            blackwell_13_4.assets[0].cuda_version.as_deref(),
+            Some("13.4")
+        );
+        assert_eq!(
+            parse_llama_cpp_build(&blackwell_13_4.assets[0].name),
+            Some(12000)
+        );
+
+        // 7. End-to-end installed_reusable_llama_cuda_version check on disk.
+        let root = tempfile::tempdir().unwrap();
+        let layout = RuntimeLayout::for_project_root(root.path());
+        let llama_dir = layout.llama_cpp_directory();
+        let cuda_13_3_dir = layout.cuda_runtime_directory("13.3");
+        fs::create_dir_all(&llama_dir).unwrap();
+        fs::create_dir_all(&cuda_13_3_dir).unwrap();
+        fs::write(llama_dir.join("llama-server"), b"server").unwrap();
+        make_executable(&llama_dir.join("llama-server")).unwrap();
+        fs::write(llama_dir.join("ggml-cuda.so"), b"lib").unwrap();
+        fs::write(cuda_13_3_dir.join("cudart64_13.dll"), b"cudart").unwrap();
+        record_archive_receipt(
+            &llama_dir,
+            &[("server", "llama-b10333-bin-cuda-13.3-x64.zip", 1000)],
+        )
+        .unwrap();
+        persist_native_runtime_selection(
+            &layout,
+            &NativeRuntimeSelection {
+                schema_version: 1,
+                backend: RuntimeBackend::Cuda,
+                llama_cpp_backend: Some(RuntimeBackend::Cuda),
+                vulkan_device: None,
+                onnx_backend: None,
+                cuda_version: Some("13.3".into()),
+                provider_dir: None,
+                onnx_core_library: None,
+                cuda_bin_dir: Some(layout.config_path_for(&cuda_13_3_dir)),
+                cudnn_bin_dir: None,
+                preload_libraries: Vec::new(),
+                fallback_reason: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            installed_reusable_llama_cuda_version(
+                &layout,
+                &assets,
+                Some(&rtx_4090_driver_13_5),
+                None,
+            )
+            .as_deref(),
+            Some("13.3")
+        );
+        assert_eq!(
+            installed_reusable_llama_cuda_version(
+                &layout,
+                &assets,
+                Some(&rtx_4090_driver_13_5),
+                Some(11500),
+            ),
+            None
+        );
     }
 }

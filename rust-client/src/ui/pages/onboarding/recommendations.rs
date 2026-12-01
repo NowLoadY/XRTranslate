@@ -66,6 +66,7 @@ pub(super) struct RankedModel {
     pub package: NativeModelPackage,
     pub hardware_supported: bool,
     pub fits_remaining_memory: bool,
+    pub composite_score: Option<u8>,
     pub covered_languages: Vec<(SupportedLanguage, Option<u8>)>,
     pub missing_languages: Vec<SupportedLanguage>,
     pub recommended: bool,
@@ -107,6 +108,7 @@ pub(super) fn rank_local_models(
     struct ScoredEntry {
         item: RankedModel,
         avg_score_bp: u32,
+        composite_score_bp: u32,
         tier_rank: u8,
         tier_default: bool,
         language_count: usize,
@@ -128,27 +130,34 @@ pub(super) fn rank_local_models(
             let mut missing_languages = Vec::new();
             for &lang in &required_languages {
                 if supported_set.contains(lang) {
-                    let score = (capability == ModelCapability::Asr)
-                        .then(|| {
-                            manifest
-                                .asr_language_score(lang)
-                                .map(|s| (f32::from(s) * 100.0).round() as u8)
-                        })
-                        .flatten();
+                    let score = match capability {
+                        ModelCapability::Asr => manifest
+                            .asr_language_score(lang)
+                            .map(|s| (f32::from(s) * 100.0).round() as u8),
+                        ModelCapability::Translation => manifest
+                            .translation_language_score(lang)
+                            .map(|s| s.as_percent()),
+                        _ => None,
+                    };
                     covered_languages.push((lang, score));
                 } else {
                     missing_languages.push(lang);
                 }
             }
 
+            let composite_score = (capability == ModelCapability::Translation)
+                .then(|| manifest.translation_score().map(|s| s.as_percent()))
+                .flatten();
+            let composite_score_bp = composite_score.map_or(0, |v| u32::from(v) * 100);
+
             let scored_values: Vec<u32> = covered_languages
                 .iter()
                 .filter_map(|(_, s)| s.map(|v| u32::from(v) * 100))
                 .collect();
-            let avg_score_bp = if scored_values.is_empty() {
-                0
-            } else {
+            let avg_score_bp = if !scored_values.is_empty() {
                 scored_values.iter().sum::<u32>() / scored_values.len() as u32
+            } else {
+                composite_score_bp
             };
 
             let ample_headroom = high_memory_host
@@ -168,11 +177,13 @@ pub(super) fn rank_local_models(
                     package: package.clone(),
                     hardware_supported,
                     fits_remaining_memory,
+                    composite_score,
                     covered_languages,
                     missing_languages,
                     recommended: false,
                 },
                 avg_score_bp,
+                composite_score_bp,
                 tier_rank,
                 tier_default: manifest.tier_default,
                 language_count: manifest.languages.len(),
@@ -199,6 +210,7 @@ pub(super) fn rank_local_models(
                     .cmp(&a.item.fits_remaining_memory)
             })
             .then_with(|| b.avg_score_bp.cmp(&a.avg_score_bp))
+            .then_with(|| b.composite_score_bp.cmp(&a.composite_score_bp))
             .then_with(|| b.tier_rank.cmp(&a.tier_rank))
             .then_with(|| b.tier_default.cmp(&a.tier_default))
             .then_with(|| b.language_count.cmp(&a.language_count))
@@ -757,6 +769,14 @@ pub(super) fn render_ranked_local_models(
                             theme::primary(),
                         );
 
+                        if let Some(score) = entry.composite_score {
+                            badge_pill(
+                                ui,
+                                &format!("{} {score}%", i18n::tr(language, "Score")),
+                                Color32::from_rgb(79, 70, 229),
+                            );
+                        }
+
                         if entry.recommended {
                             badge_pill(
                                 ui,
@@ -969,8 +989,9 @@ mod tests {
             .unwrap();
         assert!(sensevoice_pos < firered_pos);
 
-        // On an 8 GiB GPU with 3 GiB already used by ASR (5 GiB remaining), Hy-MT2 1.8B Q4_K_M
-        // fits remaining memory and covers ja/en/zh, ranking above 7B (6 GiB > 5 GiB) and Haidass (missing ja).
+        // On an 8 GiB GPU with 3 GiB already used by ASR (5 GiB remaining), PLaMo-3-Translate 2B
+        // fits remaining memory and achieves the highest ja/en/zh composite score, ranking above
+        // Hy-MT3 1.8B, Hy-MT2 1.8B, 7B/8B models (6+ GiB > 5 GiB), and Haidass (missing ja).
         let mt_packages = model_packages_for_provider("hunyuan", ModelCapability::Translation);
         let ranked_mt = rank_local_models(
             &mt_packages,
@@ -980,12 +1001,76 @@ mod tests {
             &gpu,
             3 * GIB,
         );
-        assert_eq!(ranked_mt[0].package.id, ModelAssetId::HunyuanMtGguf);
+        assert_eq!(ranked_mt[0].package.id, ModelAssetId::Plamo3Translate2bGguf);
         assert!(ranked_mt[0].recommended);
         assert_eq!(
             ranked_mt.last().unwrap().package.id,
             ModelAssetId::HaidassTranslate143mQ8Gguf
         );
+    }
+
+    #[test]
+    fn translation_composite_scoring_ranks_hy_mt3_and_plamo3_by_language_and_vram() {
+        let mt_packages = model_packages_for_provider("hunyuan", ModelCapability::Translation);
+        let gpu_16 = cuda_gpu(16);
+
+        // Balanced (no languages chosen) on 16 GiB GPU: Hy-MT3 7B leads by composite score (92%).
+        let balanced = rank_local_models(
+            &mt_packages,
+            ModelCapability::Translation,
+            &[],
+            "zh",
+            &gpu_16,
+            3 * GIB,
+        );
+        assert_eq!(balanced[0].package.id, ModelAssetId::HyMt37bGguf);
+        assert_eq!(balanced[0].composite_score, Some(92));
+        assert_eq!(balanced[1].package.id, ModelAssetId::Plamo3Translate8bGguf);
+        assert_eq!(balanced[1].composite_score, Some(90));
+
+        // Japanese + English on 16 GiB GPU: PLaMo-3-Translate 8B wins on ja/en specialization.
+        let ja_en = rank_local_models(
+            &mt_packages,
+            ModelCapability::Translation,
+            &["ja".to_owned()],
+            "en",
+            &gpu_16,
+            3 * GIB,
+        );
+        assert_eq!(ja_en[0].package.id, ModelAssetId::Plamo3Translate8bGguf);
+        assert!(ja_en[0].recommended);
+
+        // Chinese + Cantonese on 16 GiB GPU: Hy-MT3 7B covers yue and leads; PLaMo-3 is demoted.
+        let zh_yue = rank_local_models(
+            &mt_packages,
+            ModelCapability::Translation,
+            &["yue".to_owned()],
+            "zh",
+            &gpu_16,
+            3 * GIB,
+        );
+        assert_eq!(zh_yue[0].package.id, ModelAssetId::HyMt37bGguf);
+        let plamo8_pos = zh_yue
+            .iter()
+            .position(|m| m.package.id == ModelAssetId::Plamo3Translate8bGguf)
+            .unwrap();
+        let hymt3_small_pos = zh_yue
+            .iter()
+            .position(|m| m.package.id == ModelAssetId::HyMt318bGguf)
+            .unwrap();
+        assert!(hymt3_small_pos < plamo8_pos);
+
+        // Balanced on 8 GiB GPU with 3 GiB ASR used: Hy-MT3 1.8B (50 langs, 85%) wins over PLaMo-3 2B (34 langs, 85%).
+        let gpu_8 = cuda_gpu(8);
+        let balanced_8 = rank_local_models(
+            &mt_packages,
+            ModelCapability::Translation,
+            &[],
+            "zh",
+            &gpu_8,
+            3 * GIB,
+        );
+        assert_eq!(balanced_8[0].package.id, ModelAssetId::HyMt318bGguf);
     }
 
     #[test]

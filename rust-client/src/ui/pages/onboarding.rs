@@ -3171,6 +3171,7 @@ fn render_runtime_installation_section(
                     let result = if downloading {
                         app.runtime_installer.pause()
                     } else {
+                        app.backend_manager.invalidate_runtime();
                         app.runtime_installer
                             .install_recommended(project_root.to_path_buf())
                     };

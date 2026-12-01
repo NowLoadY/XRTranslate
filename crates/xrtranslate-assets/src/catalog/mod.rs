@@ -8,7 +8,7 @@ pub use types::{
     ModelArchiveEntry, ModelArchiveSource, ModelAssetManifest, ModelAudioOutput,
     ModelAudioSampleFormat, ModelBenchmark, ModelCapability, ModelFileRole, ModelFileSource,
     ModelHardwareRequirements, ModelLevel, ModelRuntime, ModelSource, ModelVoicePreset,
-    RequiredModelFile, SherpaOfflineModel, TranslationPromptProfile,
+    RequiredModelFile, SherpaOfflineModel, TranslationLanguageScore, TranslationPromptProfile,
 };
 
 // All model cards, including download artifacts and language capabilities,

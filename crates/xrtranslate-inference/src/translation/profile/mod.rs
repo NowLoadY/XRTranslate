@@ -2,6 +2,7 @@ mod bilingual;
 mod chat_messages;
 mod contextual;
 mod output;
+mod plamo3;
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +22,7 @@ pub(super) use output::translation_output_rejection;
 pub(super) struct TranslationProfile {
     target: PromptTarget,
     graph: fn(&TranslationOptions) -> Result<&PromptNodeGraph, InferenceError>,
+    custom_build: Option<fn(&str, &TranslationOptions) -> Result<RenderedTranslationPrompt, InferenceError>>,
     temperature: f64,
     apply_sampling: fn(&mut Value, &TranslationOptions),
     clean_output: fn(&str) -> String,
@@ -36,6 +38,9 @@ impl TranslationProfile {
         source_text: &str,
         options: &TranslationOptions,
     ) -> Result<RenderedTranslationPrompt, InferenceError> {
+        if let Some(custom_build) = self.custom_build {
+            return custom_build(source_text, options);
+        }
         render_prompt((self.graph)(options)?, self.target, source_text, options)
     }
 
@@ -53,6 +58,7 @@ pub(super) fn registered(provider: TranslationPromptProfile) -> &'static Transla
         TranslationPromptProfile::Contextual => &contextual::PROFILE,
         TranslationPromptProfile::Bilingual => &bilingual::PROFILE,
         TranslationPromptProfile::ChatMessages => &chat_messages::PROFILE,
+        TranslationPromptProfile::Plamo3 => &plamo3::PROFILE,
     }
 }
 

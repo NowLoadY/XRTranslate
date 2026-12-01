@@ -36,27 +36,34 @@ fn capability_segment_color(capability: ModelCapability, fallback_index: usize) 
 }
 
 #[derive(Clone, Copy)]
+enum ChartKind {
+    Benchmark {
+        benchmark: &'static str,
+        source_metric: &'static str,
+        display_metric: &'static str,
+        score: fn(f32) -> f32,
+    },
+    TranslationComposite,
+}
+
+#[derive(Clone, Copy)]
 struct ChartSpec {
-    benchmark: &'static str,
-    source_metric: &'static str,
-    display_metric: &'static str,
-    score: fn(f32) -> f32,
+    kind: ChartKind,
 }
 
 impl ChartSpec {
     fn for_capability(capability: ModelCapability) -> Option<Self> {
         match capability {
             ModelCapability::Asr => Some(Self {
-                benchmark: "AMI",
-                source_metric: "WER",
-                display_metric: "100 − WER (%)",
-                score: |value| 100.0 - value,
+                kind: ChartKind::Benchmark {
+                    benchmark: "AMI",
+                    source_metric: "WER",
+                    display_metric: "100 − WER (%)",
+                    score: |value| 100.0 - value,
+                },
             }),
             ModelCapability::Translation => Some(Self {
-                benchmark: "FLORES-200 XX↔XX",
-                source_metric: "XCOMET-XXL",
-                display_metric: "XCOMET-XXL",
-                score: |value| value,
+                kind: ChartKind::TranslationComposite,
             }),
             ModelCapability::Tts
             | ModelCapability::Ocr
@@ -65,15 +72,46 @@ impl ChartSpec {
         }
     }
 
+    fn display_metric(self, language: i18n::UiLanguage) -> &'static str {
+        match self.kind {
+            ChartKind::Benchmark { display_metric, .. } => display_metric,
+            ChartKind::TranslationComposite => i18n::tr(language, "Composite score"),
+        }
+    }
+
+    fn subtitle(self, language: i18n::UiLanguage) -> &'static str {
+        match self.kind {
+            ChartKind::Benchmark { benchmark, .. } => benchmark,
+            ChartKind::TranslationComposite => i18n::tr(language, "Composite score"),
+        }
+    }
+
+    fn is_asr(self) -> bool {
+        matches!(self.kind, ChartKind::Benchmark { source_metric: "WER", .. })
+    }
+
     fn benchmark(self, model: &ModelAssetManifest) -> Option<ModelBenchmark> {
-        model.benchmark.filter(|result| {
-            result.benchmark == self.benchmark && result.metric == self.source_metric
-        })
+        match self.kind {
+            ChartKind::Benchmark {
+                benchmark,
+                source_metric,
+                ..
+            } => model.benchmark.filter(|result| {
+                result.benchmark == benchmark && result.metric == source_metric
+            }),
+            ChartKind::TranslationComposite => model.benchmark,
+        }
     }
 
     fn value(self, model: &ModelAssetManifest) -> Option<f32> {
-        self.benchmark(model)
-            .map(|result| (self.score)(result.score_centipercent as f32 / 100.0))
+        match self.kind {
+            ChartKind::Benchmark { score, .. } => self
+                .benchmark(model)
+                .map(|result| score(result.score_centipercent as f32 / 100.0)),
+            ChartKind::TranslationComposite => model
+                .translation_score()
+                .map(|score| f32::from(score.as_percent())),
+        }
     }
 }
 
@@ -318,14 +356,16 @@ pub(super) fn model_chart(
         RichText::new(format!(
             "{} · {}",
             i18n::tr(language, "Local model reference"),
-            spec.display_metric
+            spec.display_metric(language)
         ))
         .size(12.0)
         .strong()
         .color(theme::text_strong()),
     );
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(spec.benchmark).size(10.5).weak());
+        if spec.is_asr() {
+            ui.label(RichText::new(spec.subtitle(language)).size(10.5).weak());
+        }
         ui.label(
             RichText::new(format!("↑ {}", i18n::tr(language, "Higher is better")))
                 .size(10.5)
@@ -354,7 +394,7 @@ fn draw_plot(
     let ink = ui.visuals().weak_text_color();
     let fill = if dark {
         Color32::from_rgb(35, 45, 54)
-    } else if spec.source_metric == "WER" {
+    } else if spec.is_asr() {
         Color32::from_rgb(236, 243, 255)
     } else {
         Color32::from_rgb(234, 247, 240)
@@ -444,13 +484,24 @@ fn draw_plot(
         response.on_hover_ui(|ui| {
             ui.set_max_width(300.0);
             ui.label(RichText::new(model.label).strong());
-            ui.label(format!("{}: {percent:.2}", spec.display_metric));
+            ui.label(format!(
+                "{}: {percent:.0}%",
+                spec.display_metric(language)
+            ));
             ui.label(format!(
                 "{}: {:.2}",
                 i18n::tr(language, "Parameters (B)"),
                 parameters as f32 / 1000.0
             ));
             if let Some(result) = spec.benchmark(model) {
+                if !spec.is_asr() {
+                    ui.label(format!(
+                        "{} ({}): {:.2}",
+                        result.benchmark,
+                        result.metric,
+                        result.score_centipercent as f32 / 100.0
+                    ));
+                }
                 ui.label(
                     RichText::new(i18n::tr(language, result.note))
                         .small()

@@ -130,6 +130,18 @@ fn benchmark(value: &Value) -> String {
     )
 }
 
+fn parse_hundredths_score(score: &Value, context: &str) -> u8 {
+    let score = score
+        .as_f64()
+        .unwrap_or_else(|| panic!("{context} score must be a number"));
+    let hundredths = (score * 100.0).round();
+    assert!(
+        (0.0..=1.0).contains(&score) && (score * 100.0 - hundredths).abs() < 1e-9,
+        "{context} score must be between 0 and 1 in hundredths"
+    );
+    hundredths as u8
+}
+
 fn asr_language_scores<'a>(card: &'a Value, id: &str, is_asr: bool) -> Vec<(&'a str, u8)> {
     if !is_asr {
         assert!(
@@ -159,15 +171,68 @@ fn asr_language_scores<'a>(card: &'a Value, id: &str, is_asr: bool) -> Vec<(&'a 
     scores
         .iter()
         .map(|(language, score)| {
-            let score = score
-                .as_f64()
-                .unwrap_or_else(|| panic!("{id}: {language} score must be a number"));
-            let hundredths = (score * 100.0).round();
-            assert!(
-                (0.0..=1.0).contains(&score) && (score * 100.0 - hundredths).abs() < 1e-9,
-                "{id}: {language} score must be between 0 and 1 in hundredths"
-            );
-            (language.as_str(), hundredths as u8)
+            (
+                language.as_str(),
+                parse_hundredths_score(score, &format!("{id}: {language}")),
+            )
+        })
+        .collect()
+}
+
+fn translation_score(card: &Value, id: &str, is_translation: bool) -> Option<u8> {
+    if !is_translation {
+        assert!(
+            card.get("translation_score").is_none(),
+            "{id} is not a translation model"
+        );
+        return None;
+    }
+    Some(parse_hundredths_score(
+        field(card, "translation_score"),
+        &format!("{id}: translation_score"),
+    ))
+}
+
+fn translation_language_scores<'a>(
+    card: &'a Value,
+    id: &str,
+    is_translation: bool,
+) -> Vec<(&'a str, u8)> {
+    if !is_translation {
+        assert!(
+            card.get("translation_language_scores").is_none(),
+            "{id} is not a translation model"
+        );
+        return Vec::new();
+    }
+
+    let scores = field(card, "translation_language_scores")
+        .as_object()
+        .unwrap_or_else(|| panic!("{id}: expected a translation language score map"));
+    assert!(
+        !scores.is_empty(),
+        "{id}: missing translation language scores"
+    );
+    if let Some(languages) = card
+        .get("languages")
+        .and_then(Value::as_array)
+        .filter(|languages| !languages.is_empty())
+    {
+        assert!(
+            languages.len() == scores.len()
+                && languages
+                    .iter()
+                    .all(|language| scores.contains_key(language.as_str().expect("language code"))),
+            "{id}: translation_language_scores must match every declared translation language"
+        );
+    }
+    scores
+        .iter()
+        .map(|(language, score)| {
+            (
+                language.as_str(),
+                parse_hundredths_score(score, &format!("{id}: {language}")),
+            )
         })
         .collect()
 }
@@ -295,6 +360,7 @@ fn runtime(card: &Value) -> String {
                 "chat_messages" => "TranslationPromptProfile::ChatMessages",
                 "contextual" => "TranslationPromptProfile::Contextual",
                 "bilingual" => "TranslationPromptProfile::Bilingual",
+                "plamo3" => "TranslationPromptProfile::Plamo3",
                 other => panic!("unknown translation prompt style {other}"),
             };
             format!(
@@ -366,6 +432,17 @@ fn manifest(value: &Value, variant: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(",");
+    let translation_overall = match translation_score(value, id, kind == "translation") {
+        Some(score) => format!("Some(TranslationLanguageScore::from_hundredths({score}))"),
+        None => "None".into(),
+    };
+    let translation_scores = translation_language_scores(value, id, kind == "translation")
+        .into_iter()
+        .map(|(language, score)| {
+            format!("({language:?}, TranslationLanguageScore::from_hundredths({score}))")
+        })
+        .collect::<Vec<_>>()
+        .join(",");
     let hardware = field(value, "hardware");
     let files = field(value, "required_files")
         .as_array()
@@ -399,8 +476,25 @@ fn manifest(value: &Value, variant: &str) -> String {
         || "None".to_owned(),
         |value| format!("Some({})", number(value)),
     );
+    let runtime_expr = runtime(value);
+    let min_llama_build = match value.get("minimum_llama_cpp_build").filter(|v| !v.is_null()) {
+        Some(build) => {
+            assert!(
+                runtime_expr.contains("LlamaAudioChat")
+                    || runtime_expr.contains("LlamaTextChat")
+                    || runtime_expr.contains("LlamaVisionChat"),
+                "{id}: minimum_llama_cpp_build is only valid for llama.cpp models"
+            );
+            let num = build
+                .as_u64()
+                .unwrap_or_else(|| panic!("{id}: minimum_llama_cpp_build must be a positive integer"));
+            assert!(num > 0, "{id}: minimum_llama_cpp_build must be > 0");
+            format!("Some({num})")
+        }
+        None => "None".to_owned(),
+    };
     format!(
-        "ModelAssetManifest {{ id: ModelAssetId::{variant}, label: {}, default_context_window_tokens: {context}, capability: {capability}, level: {level}, tier_default: {}, estimated_vram_bytes: {}, parameters_millions: {parameters}, benchmark: {}, provider: {}, languages: {}, asr_language_scores: &[{scores}], voice_presets: &[{presets}], hardware: ModelHardwareRequirements {{ accelerator: {}, minimum_memory_bytes: {} }}, audio_output: {}, runtime: {}, relative_directory: {}, required_files: &[{files}], source: {} }}",
+        "ModelAssetManifest {{ id: ModelAssetId::{variant}, label: {}, default_context_window_tokens: {context}, capability: {capability}, level: {level}, tier_default: {}, estimated_vram_bytes: {}, parameters_millions: {parameters}, benchmark: {}, provider: {}, languages: {}, asr_language_scores: &[{scores}], translation_score: {translation_overall}, translation_language_scores: &[{translation_scores}], voice_presets: &[{presets}], hardware: ModelHardwareRequirements {{ accelerator: {}, minimum_memory_bytes: {} }}, audio_output: {}, minimum_llama_cpp_build: {min_llama_build}, runtime: {runtime_expr}, relative_directory: {}, required_files: &[{files}], source: {} }}",
         string(field(value, "label")),
         boolean(field(value, "tier_default")),
         number(field(value, "estimated_vram_bytes")),
@@ -410,7 +504,6 @@ fn manifest(value: &Value, variant: &str) -> String {
         enum_value("ModelAccelerator", field(hardware, "accelerator")),
         number(field(hardware, "minimum_memory_bytes")),
         audio_output(field(value, "audio_output")),
-        runtime(value),
         string(field(value, "relative_directory")),
         source(field(value, "source"))
     )

@@ -47,6 +47,10 @@ ASR、翻译与 TTS 模型切换入口只在欢迎流程；设置页保留 provi
 | 翻译 `hunyuan` small | Hy-MT2 1.8B imatrix Q2_K GGUF，777,483,264 B | 与 ASR 共用 llama.cpp | CUDA / Vulkan / CPU，至少 3 GiB | 在欢迎页下载或修复 |
 | 翻译 `hunyuan` normal | Hy-MT2 1.8B Q4_K_M GGUF，1,133,080,448 B | 与 ASR 共用 llama.cpp | CUDA / Vulkan / CPU，至少 7 GiB | 在欢迎页下载或修复 |
 | 翻译 `hunyuan` 大 | Hy-MT2 7B Q4 GGUF，4,624,648,896 B | 与 ASR 共用 llama.cpp | 同上 | 欢迎页下载/修复 |
+| 翻译 `hy-mt3-1.8b-gguf` | Hy-MT3 1.8B Q4_K_M GGUF + Apache-2.0 许可，1,348,441,833 B | 与 ASR 共用 llama.cpp (`contextual`) | CUDA / Vulkan / CPU，至少 3 GiB，支持 50 种内置语种（上游 102 语种） | 在欢迎页下载或修复 |
+| 翻译 `hy-mt3-7b-gguf` | Hy-MT3 7B Q4_K_M GGUF + Apache-2.0 许可，5,145,540,905 B | 与 ASR 共用 llama.cpp (`contextual`) | CUDA / Vulkan / CPU，至少 7 GiB，支持 50 种内置语种（上游 102 语种） | 在欢迎页下载或修复 |
+| 翻译 `plamo-3-translate-2b-gguf` | PLaMo-3-Translate 2B Q4_K_M GGUF + PLaMo Community License，1,807,217,625 B | 与 ASR 共用 llama.cpp (`plamo3`，附 `--jinja --no-prefill-assistant`，要求 `minimum_llama_cpp_build >= b11500`) | CUDA / Vulkan / CPU，至少 3 GiB，支持 34 种内置语种（上游 53 语种，日英/多语强项） | 在欢迎页下载或修复；旧版 llama.cpp 自动触发升级并清理旧依赖 |
+| 翻译 `plamo-3-translate-8b-gguf` | PLaMo-3-Translate 8B Q4_K_M GGUF + PLaMo Community License，5,280,460,313 B | 与 ASR 共用 llama.cpp (`plamo3`，附 `--jinja --no-prefill-assistant`，要求 `minimum_llama_cpp_build >= b11500`) | CUDA / Vulkan / CPU，至少 7 GiB，支持 34 种内置语种（上游 53 语种，日英/多语强项） | 在欢迎页下载或修复；旧版 llama.cpp 自动触发升级并清理旧依赖 |
 | TTS `audio8` | Audio8 FP16 ONNX 完整包，2,171,728,005 B | ONNX Runtime 1.28 | NVIDIA >= 7 GiB；Auto/CUDA，失败即拒绝，不回退 CPU | TTS 是可选功能，可跳过；启用时下载/修复 |
 | TTS `openvoice` | 可组合语言包：一个 English 变体（v3 EN-Newest，或 v2 五口音）加 Chinese `ZH_MIX_EN` 包；每个包的实时大小来自 manifest | ONNX Runtime 1.28；每个语言包包含 BERT/Melo/converter/reference encoder 四 session | NVIDIA >= 7 GiB；强制 CUDA，任一包/任一 session 失败则 provider 整体未就绪 | TTS 可跳过；最终输出 22,050 Hz；v2 的 US/UK/India/AU/default 是同一包内 preset，不重复下载；只为已激活且支持目标语种的包生成任务 |
 | 远程 OpenAI ASR/翻译 | 无本地模型 | HTTPS + API key | 不需要本地 GPU runtime | 缺 API key 时给出配置诊断，不触发模型下载 |
@@ -57,7 +61,7 @@ ASR、翻译与 TTS 模型切换入口只在欢迎流程；设置页保留 provi
 
 ## 设备到下载计划
 
-Windows 与 Linux 共享统一的运行时规划、归档版本契约（ONNX Runtime 1.28.2、cuDNN 9、收据校验与旧版本自动清理），仅在操作系统动态库文件名与上游 CUDA 发行号边界分化（Windows 提供 CUDA 12.4 / 13.1 / 13.3，Linux x86_64 提供覆盖 Turing 至 Blackwell 的 CUDA 12.8）。
+Windows 与 Linux 共享统一的运行时规划、归档版本契约（llama.cpp 固定主版本 `b12887`、ONNX Runtime 1.28.2、cuDNN 9、收据校验与旧版本自动清理），仅在操作系统动态库文件名与上游 CUDA 发行号边界分化（Windows 提供 CUDA 12.4 / 13.1 / 13.3 / 13.4 / 13.5，Linux x86_64 提供覆盖 Turing 至 Blackwell 的 CUDA 12.8）。模型清单通过可选字段 `minimum_llama_cpp_build` 声明最低所需 llama.cpp 构建号（例如 PLaMo-3 声明 `11500`）：老用户升级应用后，若当前模型不要求更高版本，会直接保留现有可用运行时（含旧版 `b10333` 及对应 CUDA 目录），不强制重下；若已选或新选模型要求更高版本，启动自检或欢迎流程会自动在下载页提示仅更新受影响的运行时槽位，原子替换后自动清理被取代的备份目录、旧 staging 与旧 CUDA/ONNX/cuDNN 子目录。
 
 | 用户设备 | ONNX 计划 | llama.cpp 计划 | 额外下载 |
 | --- | --- | --- | --- |
@@ -65,9 +69,9 @@ Windows 与 Linux 共享统一的运行时规划、归档版本契约（ONNX Run
 | 可用 Vulkan GPU，报告显存至少 1 GiB | CPU ONNX 模型使用 CPU core | 按 GPU 报告的显存和各模型门槛选择 | 按需下载 Vulkan 运行时和所选模型 |
 | NVIDIA GPU，报告显存 3 至 < 7 GiB | 按实际启用的功能选择；TTS 仍需 7 GiB | 首次欢迎流程默认 small ASR + small 翻译，normal/big 按各自门槛禁用 | 模型与运行时照常按需下载 |
 | NVIDIA GPU，报告显存 >= 7 GiB | 按实际启用的功能选择 | 首次欢迎流程保持 normal ASR + normal 翻译默认值 | 可手动选择其他满足门槛的模型 |
-| NVIDIA + 驱动支持 CUDA 12 | ORT 1.28.2 CUDA12 同源核心/provider + cuDNN 9 CUDA12 | Windows: CUDA 12.4；Linux: CUDA 12.8 | 共享 CUDA 包只下载一次；另下载匹配的 cuDNN12 |
-| NVIDIA + 驱动/GPU 支持 CUDA 13 (Windows) | ORT 1.28.2 CUDA13 同源核心/provider + cuDNN 9 CUDA13 | 驱动支持时优先 CUDA 13.3，否则选择 CUDA 13.1 | 匹配版本的共享 CUDA 包只下载一次；另下载匹配的 cuDNN13 |
-| NVIDIA Blackwell (50 系, CC 12.0+) | Windows: ORT 1.28.2 CUDA13；Linux: ORT 1.28.2 CUDA12 | Windows 选 CUDA 13.1/13.3；Linux 选 CUDA 12.8 | 最低 CUDA 12.8，绝不选 12.4；Windows 使用 13.1 时仍提示通过 NVIDIA App 升级驱动 |
+| NVIDIA + 驱动支持 CUDA 12 | ORT 1.28.2 CUDA12 同源核心/provider + cuDNN 9 CUDA12 | Windows: CUDA 12.4 (`b12887`)；Linux: CUDA 12.8 (`b12887`) | 共享 CUDA 包只下载一次；另下载匹配的 cuDNN12 |
+| NVIDIA + 驱动/GPU 支持 CUDA 13 (Windows) | ORT 1.28.2 CUDA13 同源核心/provider + cuDNN 9 CUDA13 | 优先满足 `minimum_llama_cpp_build` 的最新构建与 CUDA 版本（13.5 `b12887` > 13.4 `b12000` > 12.4 `b12887` > 13.3 `b10333` > 13.1 `b8913`）；已有兼容安装且满足最低构建时直接复用 | 匹配版本的共享 CUDA 包只下载一次；另下载匹配的 cuDNN13（或 CUDA 12 对应包） |
+| NVIDIA Blackwell (50 系, CC 12.0+) | Windows: ORT 1.28.2 CUDA13；Linux: ORT 1.28.2 CUDA12 | Windows 选 CUDA 13.5 (`b12887`) / 13.4 (`b12000`) / 13.3 (`b10333`) / 13.1 (`b8913`)；Linux 选 CUDA 12.8 (`b12887`) | 最低 CUDA 12.8，绝不选 12.4；选用要求 `b11500+` 模型时若驱动仅支持 CUDA 13.1/13.3，则明确提示通过 NVIDIA App 升级至 CUDA 13.4+ 驱动 |
 | NVIDIA 存在但无完整兼容归档 | 小型内置 ONNX 仍使用 CPU core | 大型本地模型不可用 | 计划失败并显示明确的驱动/归档修复原因 |
 
 标准发布包内置独立 CPU ONNX 核心（Windows `onnxruntime.dll` 16,277,856 B，Linux `libonnxruntime.so.1.28.0` 24,268,848 B），由 packager 校验文件类型和大小；源码或缺失恢复场景回退至 1.28.2 CPU 归档（Windows 5,936,487 B，Linux 9,307,967 B）或直接复用本地已安装的 1.28.2 CUDA 核心。
@@ -111,7 +115,15 @@ runtime/cuda/
 │  ├─ cudart64_13.dll
 │  ├─ cublasLt64_13.dll
 │  └─ cublas64_13.dll
-└─ 13.3/
+├─ 13.3/
+│  ├─ cudart64_13.dll
+│  ├─ cublasLt64_13.dll
+│  └─ cublas64_13.dll
+├─ 13.4/
+│  ├─ cudart64_13.dll
+│  ├─ cublasLt64_13.dll
+│  └─ cublas64_13.dll
+└─ 13.5/
    ├─ cudart64_13.dll
    ├─ cublasLt64_13.dll
    └─ cublas64_13.dll
@@ -204,7 +216,7 @@ UI 只显示 `计划 CUDA 13/12`、下载/修复进度、以及后端确认后�
 ### AMD llama.cpp runtime
 
 The same `config.json` runtime catalogue includes pinned Windows and Linux x64
-Vulkan archives (b10333), with expected download sizes and explicit extracted files.
+Vulkan archives (`b12887`), with expected download sizes and explicit extracted files.
 `LlamaGpu` model cards can use NVIDIA CUDA or AMD Vulkan 1.2 with 16-bit storage
 and enough device-local memory. No ROCm SDK, separate downloader, CUDA runtime
 or cuDNN download is needed for the Vulkan path. Current ONNX TTS cards retain

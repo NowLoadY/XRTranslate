@@ -9062,4 +9062,25 @@ pub(super) const DICTIONARY: &[(&str, &str, &str, &str, &str)] = &[
         "개 언어 지원",
         "яз. поддерживается",
     ),
+    (
+        "Composite score",
+        "综合评分",
+        "総合スコア",
+        "종합 점수",
+        "Общая оценка",
+    ),
+    (
+        "Score",
+        "综合",
+        "スコア",
+        "점수",
+        "Оценка",
+    ),
+    (
+        "Official GGUF Q4_K_M quantization evaluation in model card.",
+        "模型卡公布的官方 GGUF Q4_K_M 量化评测结果。",
+        "モデルカード記載の公式 GGUF Q4_K_M 量子化評価結果。",
+        "모델 카드에 공개된 공식 GGUF Q4_K_M 양자화 평가 결과.",
+        "Официальная оценка квантования GGUF Q4_K_M из карточки модели.",
+    ),
 ];

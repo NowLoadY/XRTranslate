@@ -432,6 +432,51 @@ fn serialize_asr_language_scores<S: serde::Serializer>(
     serializer.collect_map(scores.iter().copied())
 }
 
+/// Composite translation quality score (`0.00..=1.00` in hundredths),
+/// combining published multilingual benchmarks, instruction/context compliance,
+/// and quantization fidelity.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(try_from = "f64", into = "f32")]
+pub struct TranslationLanguageScore(u8);
+
+impl TranslationLanguageScore {
+    pub(crate) const fn from_hundredths(value: u8) -> Self {
+        assert!(value <= 100);
+        Self(value)
+    }
+
+    #[must_use]
+    pub const fn as_percent(self) -> u8 {
+        self.0
+    }
+}
+
+impl From<TranslationLanguageScore> for f32 {
+    fn from(score: TranslationLanguageScore) -> Self {
+        f32::from(score.0) / 100.0
+    }
+}
+
+impl TryFrom<f64> for TranslationLanguageScore {
+    type Error = &'static str;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        let hundredths = (value * 100.0).round();
+        if (0.0..=1.0).contains(&value) && (value * 100.0 - hundredths).abs() < 1e-9 {
+            Ok(Self::from_hundredths(hundredths as u8))
+        } else {
+            Err("translation scores must be between 0 and 1 in hundredths")
+        }
+    }
+}
+
+fn serialize_translation_language_scores<S: serde::Serializer>(
+    scores: &[(&str, TranslationLanguageScore)],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(scores.iter().copied())
+}
+
 /// Static description of one locally-installed model package.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct ModelAssetManifest {
@@ -456,9 +501,19 @@ pub struct ModelAssetManifest {
     /// Quality estimates keyed by spoken ASR source language.
     #[serde(serialize_with = "serialize_asr_language_scores")]
     pub asr_language_scores: &'static [(&'static str, AsrLanguageScore)],
+    /// Overall composite translation quality score for ranking and comparison.
+    pub translation_score: Option<TranslationLanguageScore>,
+    /// Per-language composite translation quality scores for language-aware ranking.
+    #[serde(serialize_with = "serialize_translation_language_scores")]
+    pub translation_language_scores: &'static [(&'static str, TranslationLanguageScore)],
     pub voice_presets: &'static [ModelVoicePreset],
     pub hardware: ModelHardwareRequirements,
     pub audio_output: Option<ModelAudioOutput>,
+    /// Optional minimum `llama.cpp` build number required by this model's
+    /// architecture or tokenizer (for example `11500` for PLaMo-3 tokenizer
+    /// pre-segmentation). Existing installations below this build are prompted
+    /// to upgrade automatically when the model is selected.
+    pub minimum_llama_cpp_build: Option<u32>,
     /// Local execution contract. TTS packages use their existing provider
     /// adapters and therefore leave this unset.
     pub runtime: Option<ModelRuntime>,
@@ -478,6 +533,41 @@ impl ModelAssetManifest {
                 self.asr_language_scores
                     .iter()
                     .find(|(code, _)| *code == language.base_code())
+            })
+            .map(|(_, score)| *score)
+    }
+
+    #[must_use]
+    pub const fn translation_score(&self) -> Option<TranslationLanguageScore> {
+        self.translation_score
+    }
+
+    #[must_use]
+    pub fn translation_language_score(
+        &self,
+        language: SupportedLanguage,
+    ) -> Option<TranslationLanguageScore> {
+        let code = language.code();
+        let alias = match code {
+            "zh-TW" => Some("zh-Hant"),
+            "fil" => Some("tl"),
+            "tl" => Some("fil"),
+            _ => None,
+        };
+        self.translation_language_scores
+            .iter()
+            .find(|(entry, _)| *entry == code)
+            .or_else(|| {
+                alias.and_then(|alt| {
+                    self.translation_language_scores
+                        .iter()
+                        .find(|(entry, _)| *entry == alt)
+                })
+            })
+            .or_else(|| {
+                self.translation_language_scores
+                    .iter()
+                    .find(|(entry, _)| *entry == language.base_code())
             })
             .map(|(_, score)| *score)
     }

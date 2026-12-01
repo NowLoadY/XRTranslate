@@ -581,6 +581,9 @@ pub struct AppConfig {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RuntimeRequirements {
     pub llama_cpp: bool,
+    /// Highest `llama.cpp` build number required by any active local model.
+    /// `None` means any already-installed valid `llama.cpp` server suffices.
+    pub min_llama_cpp_build: Option<u32>,
     /// A selected model uses the shared CPU ONNX runtime.
     pub onnx_cpu: bool,
     /// Managed ONNX model packages require the shared CUDA/cuDNN closure.
@@ -648,9 +651,23 @@ impl AppConfig {
             agent.agent.model = None;
             let extra = agent.runtime_requirements();
             requirements.llama_cpp |= extra.llama_cpp;
+            requirements.min_llama_cpp_build = requirements
+                .min_llama_cpp_build
+                .max(extra.min_llama_cpp_build);
             requirements.onnx_cpu |= extra.onnx_cpu;
             requirements.onnx_cuda |= extra.onnx_cuda;
             requirements.missing_api_key |= extra.missing_api_key;
+        }
+        for key in self.active_native_model_assets() {
+            if let Some(id) = xrtranslate_assets::ModelAssetId::from_config_key(&key)
+                && let Some(build) = xrtranslate_assets::manifest_for(id).minimum_llama_cpp_build
+            {
+                requirements.min_llama_cpp_build = Some(
+                    requirements
+                        .min_llama_cpp_build
+                        .map_or(build, |current| current.max(build)),
+                );
+            }
         }
         requirements
     }

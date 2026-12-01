@@ -12,6 +12,7 @@ const REPEAT_PENALTY: f64 = 1.05;
 pub(super) static PROFILE: TranslationProfile = TranslationProfile {
     target: TranslationPromptProfile::Contextual.target(),
     graph: super::configured_graph,
+    custom_build: None,
     temperature: TEMPERATURE,
     apply_sampling,
     clean_output: clean_contextual,

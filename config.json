@@ -55,10 +55,13 @@
     "llama_cpp": {
       "downloads": [
         {
-          "bytes": 34147775,
+          "bytes": 40125428,
           "executable": "llama-server.exe",
           "kind": "server-vulkan",
-          "name": "llama-b10333-bin-win-vulkan-x64.zip",
+          "name": "llama-b12887-bin-win-vulkan-x64.zip",
+          "required_file_prefixes": [
+            "libomp"
+          ],
           "required_files": [
             "ggml.dll",
             "ggml-base.dll",
@@ -67,73 +70,73 @@
             "llama.dll",
             "llama-common.dll",
             "llama-server-impl.dll",
-            "mtmd.dll",
-            "libomp140.x86_64.dll"
+            "mtmd.dll"
           ],
           "target": "windows-x86_64",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b10333/llama-b10333-bin-win-vulkan-x64.zip"
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12887/llama-b12887-bin-win-vulkan-x64.zip"
         },
         {
-          "bytes": 32521550,
+          "archive_directory": "llama-b12887",
+          "archive_format": "tar-gz",
+          "bytes": 38168758,
           "executable": "llama-server",
           "kind": "server-vulkan",
-          "name": "llama-b10333-bin-ubuntu-vulkan-x64.tar.gz",
+          "name": "llama-b12887-bin-ubuntu-vulkan-x64.tar.gz",
           "required_files": [
             "libllama-server-impl.so",
             "libggml-vulkan.so",
-            "libllama-common.so.0",
-            "libmtmd.so.0",
-            "libllama.so.0",
-            "libggml.so.0",
-            "libggml-base.so.0",
+            "libllama-common.so",
+            "libmtmd.so",
+            "libllama.so",
+            "libggml.so",
+            "libggml-base.so",
             "libggml-cpu-x64.so"
           ],
           "target": "linux-x86_64",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b10333/llama-b10333-bin-ubuntu-vulkan-x64.tar.gz",
-          "archive_format": "tar-gz",
-          "archive_directory": "llama-b10333"
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12887/llama-b12887-bin-ubuntu-vulkan-x64.tar.gz"
         },
         {
-          "bytes": 18399512,
+          "bytes": 25430120,
           "executable": "llama-server.exe",
           "kind": "server-cpu",
-          "name": "llama-b10333-bin-win-cpu-x64.zip",
+          "name": "llama-b12887-bin-win-cpu-x64.zip",
           "required_files": [
             "ggml.dll"
           ],
           "target": "windows-x86_64",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b10333/llama-b10333-bin-win-cpu-x64.zip"
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12887/llama-b12887-bin-win-cpu-x64.zip"
         },
         {
+          "archive_directory": "llama-b12887",
           "archive_format": "tar-gz",
-          "bytes": 16507165,
-          "executable": "llama-b10333/llama-server",
+          "bytes": 23611552,
+          "executable": "llama-server",
           "kind": "server-cpu",
-          "name": "llama-b10333-bin-ubuntu-x64.tar.gz",
+          "name": "llama-b12887-bin-ubuntu-x64.tar.gz",
           "required_files": [
-            "llama-b10333/libllama-server-impl.so",
-            "llama-b10333/libllama-common.so.0",
-            "llama-b10333/libmtmd.so.0",
-            "llama-b10333/libllama.so.0",
-            "llama-b10333/libggml.so.0",
-            "llama-b10333/libggml-base.so.0",
-            "llama-b10333/libggml-cpu-x64.so"
+            "libllama-server-impl.so",
+            "libllama-common.so",
+            "libmtmd.so",
+            "libllama.so",
+            "libggml.so",
+            "libggml-base.so",
+            "libggml-cpu-x64.so"
           ],
           "target": "linux-x86_64",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b10333/llama-b10333-bin-ubuntu-x64.tar.gz"
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12887/llama-b12887-bin-ubuntu-x64.tar.gz"
         },
         {
-          "bytes": 250679943,
+          "bytes": 371732618,
           "cuda_version": "12.4",
           "executable": "llama-server.exe",
           "kind": "server-cuda",
-          "name": "llama-b10333-bin-win-cuda-12.4-x64.zip",
+          "name": "llama-b12887-bin-win-cuda-12.4-x64.zip",
           "required_files": [
             "ggml.dll",
             "ggml-cuda.dll"
           ],
           "target": "windows-x86_64",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b10333/llama-b10333-bin-win-cuda-12.4-x64.zip"
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12887/llama-b12887-bin-win-cuda-12.4-x64.zip"
         },
         {
           "bytes": 391443627,
@@ -146,7 +149,7 @@
             "cublas64_"
           ],
           "target": "windows-x86_64",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b10333/cudart-llama-bin-win-cuda-12.4-x64.zip"
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12887/cudart-llama-bin-win-cuda-12.4-x64.zip"
         },
         {
           "bytes": 145463676,
@@ -201,44 +204,96 @@
           "url": "https://github.com/ggml-org/llama.cpp/releases/download/b10333/cudart-llama-bin-win-cuda-13.3-x64.zip"
         },
         {
-          "archive_directory": "llama-b10978",
+          "bytes": 165138646,
+          "cuda_version": "13.4",
+          "executable": "llama-server.exe",
+          "kind": "server-cuda",
+          "name": "llama-b12000-bin-win-cuda-13.4-x64.zip",
+          "required_files": [
+            "ggml.dll",
+            "ggml-cuda.dll"
+          ],
+          "target": "windows-x86_64",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12000/llama-b12000-bin-win-cuda-13.4-x64.zip"
+        },
+        {
+          "bytes": 423535356,
+          "cuda_version": "13.4",
+          "kind": "cuda-runtime",
+          "name": "cudart-llama-bin-win-cuda-13.4-x64.zip",
+          "required_file_prefixes": [
+            "cudart64_",
+            "cublasLt64_",
+            "cublas64_"
+          ],
+          "target": "windows-x86_64",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12000/cudart-llama-bin-win-cuda-13.4-x64.zip"
+        },
+        {
+          "bytes": 232623888,
+          "cuda_version": "13.5",
+          "executable": "llama-server.exe",
+          "kind": "server-cuda",
+          "name": "llama-b12887-bin-win-cuda-13.5-x64.zip",
+          "required_files": [
+            "ggml.dll",
+            "ggml-cuda.dll"
+          ],
+          "target": "windows-x86_64",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12887/llama-b12887-bin-win-cuda-13.5-x64.zip"
+        },
+        {
+          "bytes": 426314199,
+          "cuda_version": "13.5",
+          "kind": "cuda-runtime",
+          "name": "cudart-llama-bin-win-cuda-13.5-x64.zip",
+          "required_file_prefixes": [
+            "cudart64_",
+            "cublasLt64_",
+            "cublas64_"
+          ],
+          "target": "windows-x86_64",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12887/cudart-llama-bin-win-cuda-13.5-x64.zip"
+        },
+        {
+          "archive_directory": "llama-b12887",
           "archive_format": "tar-gz",
-          "bytes": 168844112,
+          "bytes": 227455075,
           "cuda_version": "12.8",
           "executable": "llama-server",
           "kind": "server-cuda",
-          "name": "llama-b10978-bin-ubuntu-cuda-12.8-x64.tar.gz",
+          "name": "llama-b12887-bin-ubuntu-cuda-12.8-x64.tar.gz",
           "required_files": [
             "libllama-server-impl.so",
             "libggml-cuda.so",
-            "libllama-common.so.0",
-            "libmtmd.so.0",
-            "libllama.so.0",
-            "libggml.so.0",
-            "libggml-base.so.0",
+            "libllama-common.so",
+            "libmtmd.so",
+            "libllama.so",
+            "libggml.so",
+            "libggml-base.so",
             "libggml-cpu-x64.so"
           ],
           "target": "linux-x86_64",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b10978/llama-b10978-bin-ubuntu-cuda-12.8-x64.tar.gz"
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12887/llama-b12887-bin-ubuntu-cuda-12.8-x64.tar.gz"
         },
         {
-          "archive_directory": "cudart-llama-b10978-bin-ubuntu-cuda-12.8-x64",
+          "archive_directory": "cudart-llama-b12887-bin-ubuntu-cuda-12.8-x64",
           "archive_format": "tar-gz",
-          "bytes": 594373752,
+          "bytes": 594379721,
           "cuda_version": "12.8",
           "kind": "cuda-runtime",
-          "name": "cudart-llama-b10978-bin-ubuntu-cuda-12.8-x64.tar.gz",
+          "name": "cudart-llama-b12887-bin-ubuntu-cuda-12.8-x64.tar.gz",
           "required_file_prefixes": [
             "libcudart.so.12",
             "libcublasLt.so.12",
             "libcublas.so.12"
           ],
           "target": "linux-x86_64",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b10978/cudart-llama-b10978-bin-ubuntu-cuda-12.8-x64.tar.gz"
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12887/cudart-llama-b12887-bin-ubuntu-cuda-12.8-x64.tar.gz"
         }
       ],
-      "release": "b10333",
-      "release_page": "https://github.com/ggml-org/llama.cpp/releases/tag/b10333"
+      "release": "b12887",
+      "release_page": "https://github.com/ggml-org/llama.cpp/releases/tag/b12887"
     },
     "onnxruntime": {
       "release": "1.28.2",

@@ -410,3 +410,64 @@ fn length_gate_allows_normal_cross_language_and_style_expansion() {
         None,
     ));
 }
+
+#[test]
+fn plamo3_profile_builds_history_kwargs_stop_sequences_and_sanitizes_tokens() {
+    let mut options = TranslationOptions::new("ja", "zh");
+    options.prompt_context.terminology_rows = vec![
+        "source,target".into(),
+        "管理画面,控制台".into(),
+    ];
+    options.prompt_context.recent_turns = vec![PromptTurn {
+        turn_id: None,
+        speaker_id: String::new(),
+        source_language: "ja".into(),
+        target_language: "zh".into(),
+        source_text: "会議は明日です。".into(),
+        translated_text: "会议在明天。".into(),
+    }];
+    options.prompt_context.surrounding_source = Some(xrtranslate_prompt::SurroundingSource {
+        speaker_id: String::new(),
+        source_language: "ja".into(),
+        before: "工作で折り紙を作っています。".into(),
+        after: String::new(),
+    });
+
+    let profile = registered(TranslationPromptProfile::Plamo3);
+    let rendered = profile
+        .build_prompt("かみを切りました。<|plamo:tag|>", &options)
+        .unwrap();
+    assert_eq!(rendered.messages.len(), 3);
+    assert_eq!(rendered.messages[0].content, "会議は明日です。");
+    assert_eq!(rendered.messages[1].content, "会议在明天。");
+    assert_eq!(rendered.messages[2].content, "かみを切りました。tag|>");
+
+    let mut payload = json!({});
+    profile.apply_sampling(&mut payload, &options);
+    assert_eq!(payload["chat_template_kwargs"]["target_lang"], "zh-hans");
+    assert_eq!(payload["chat_template_kwargs"]["source_lang"], "ja");
+    assert_eq!(
+        payload["chat_template_kwargs"]["context"],
+        "工作で折り紙を作っています。"
+    );
+    assert_eq!(
+        payload["chat_template_kwargs"]["glossary"],
+        json!([{"source": "管理画面", "target": "控制台"}])
+    );
+    assert_eq!(payload["stop"], json!(["<|plamo:tag|>", "<|plamo:bos|>"]));
+    assert_eq!(
+        profile.clean_output("我剪了纸。<|plamo:tag|>extra"),
+        "我剪了纸。"
+    );
+
+    let mut tw_options = TranslationOptions::new("auto", "zh-TW");
+    let mut tw_payload = json!({});
+    profile.apply_sampling(&mut tw_payload, &tw_options);
+    assert_eq!(tw_payload["chat_template_kwargs"]["target_lang"], "zh-hant");
+    assert!(tw_payload["chat_template_kwargs"].get("source_lang").is_none());
+
+    tw_options.target_language = "ja,en".into();
+    let mut auto_payload = json!({});
+    profile.apply_sampling(&mut auto_payload, &tw_options);
+    assert!(auto_payload.get("chat_template_kwargs").is_none());
+}

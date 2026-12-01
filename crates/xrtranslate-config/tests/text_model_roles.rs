@@ -303,6 +303,10 @@ fn local_translation_capabilities_remain_explicit_without_loading_models() {
         ("hunyuan", "hy-mt2", true),
         ("hunyuan", "hy-mt2-1.8b-q2-k", true),
         ("hunyuan", "hy-mt2-big", true),
+        ("hunyuan", "hy-mt3-1.8b-gguf", true),
+        ("hunyuan", "hy-mt3-7b-gguf", true),
+        ("hunyuan", "plamo-3-translate-2b-gguf", false),
+        ("hunyuan", "plamo-3-translate-8b-gguf", false),
         ("haidass", "haidass-translate-143m-q8-gguf", false),
     ] {
         // Resolve from the catalogue, independent of local package installation.
@@ -313,5 +317,27 @@ fn local_translation_capabilities_remain_explicit_without_loading_models() {
         assert_eq!(route.provider, manifest.provider, "{provider}");
         assert_eq!(route.supports_ask().unwrap(), ask, "{model}");
         assert!(!route.supports_chat().unwrap(), "{model}");
+    }
+}
+
+#[test]
+fn runtime_requirements_propagates_minimum_llama_cpp_build() {
+    let config = config();
+    for (model, expected_min_build) in [
+        ("hy-mt2", None),
+        ("hy-mt3-1.8b-gguf", None),
+        ("hy-mt3-7b-gguf", None),
+        ("haidass-translate-143m-q8-gguf", None),
+        ("plamo-3-translate-2b-gguf", Some(11500)),
+        ("plamo-3-translate-8b-gguf", Some(11500)),
+    ] {
+        let id = xrtranslate_assets::ModelAssetId::from_config_key(model).unwrap();
+        let selected = config.with_model_assets(&[id]).unwrap();
+        let requirements = selected.runtime_requirements();
+        assert!(requirements.llama_cpp, "{model} should require llama.cpp");
+        assert_eq!(
+            requirements.min_llama_cpp_build, expected_min_build,
+            "{model} min_llama_cpp_build mismatch"
+        );
     }
 }

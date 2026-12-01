@@ -268,6 +268,7 @@ impl XRTranslateApp {
                     self.runtime_installer
                         .prepare_for(self.project_root(), reqs)?;
                 } else if !self.runtime_installer.plan_is_ready() {
+                    self.backend_manager.invalidate_runtime();
                     self.runtime_installer
                         .install_recommended(self.project_root())?;
                 }
