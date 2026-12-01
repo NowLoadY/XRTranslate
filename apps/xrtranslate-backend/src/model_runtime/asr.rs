@@ -7,9 +7,9 @@ use xrtranslate_assets::{
 };
 use xrtranslate_config::NativeProviderConfig;
 use xrtranslate_inference::{
-    AsrOptions, AsrTranscript, DoubaoWebAsrAdapter, InferenceError, OpenAiAsrAdapter,
-    Qwen3AsrAdapter, QwenAudioFlashAdapter, QwenAudioStreamingAdapter, ReqwestClient,
-    SherpaOfflineAsrAdapter,
+    AsrOptions, AsrPunctuation, AsrTranscript, DoubaoWebAsrAdapter, InferenceError,
+    OpenAiAsrAdapter, Qwen3AsrAdapter, QwenAudioFlashAdapter, QwenAudioStreamingAdapter,
+    ReqwestClient, SherpaOfflineAsrAdapter,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -162,14 +162,14 @@ impl NativeAsrAdapter {
         }
     }
 
-    pub(crate) fn emits_punctuation(&self) -> bool {
+    pub(crate) fn punctuation_mode(&self) -> AsrPunctuation {
         match self {
-            Self::SherpaOffline(adapter) => adapter.emits_punctuation(),
+            Self::SherpaOffline(adapter) => adapter.punctuation_mode(),
             Self::AudioChat(_)
             | Self::OpenAi(_)
             | Self::QwenAudioFlash(_)
             | Self::QwenAudioStreaming(_)
-            | Self::DoubaoWeb(_) => true,
+            | Self::DoubaoWeb(_) => AsrPunctuation::Acoustic,
         }
     }
 }

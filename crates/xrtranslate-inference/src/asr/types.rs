@@ -30,6 +30,19 @@ pub struct AsrTranscript {
     pub text: String,
 }
 
+/// How an ASR adapter produces sentence punctuation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AsrPunctuation {
+    /// Multimodal/acoustic ASR predicts punctuation directly from audio prosody.
+    Acoustic,
+    /// Text-only post-processor (`FireRedPunc`): internal sentence boundaries have
+    /// bidirectional text context, whereas forced `MaxActiveFrames` audio cuts
+    /// lack right-context at the chunk tail.
+    TextPostProcessor,
+    /// Model emits no punctuation.
+    None,
+}
+
 /// One provider-neutral ASR vocabulary preference.
 ///
 /// Each adapter validates and translates this weight into its provider's

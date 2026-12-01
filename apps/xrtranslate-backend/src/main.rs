@@ -3265,7 +3265,7 @@ async fn run_inference_worker(
                 prompt_graph: prompt_graph_for_revision,
                 queue_elapsed: job_queue_elapsed,
             };
-            match sentence_assembler.push(prepared, inference.asr_emits_punctuation()) {
+            match sentence_assembler.push(prepared, inference.asr_punctuation_mode()) {
                 Ok(ready) => {
                     info!(
                         ready_sentences = ready

@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use xrtranslate_inference::AsrPunctuation;
 use xrtranslate_vad::UtteranceEndReason;
 
 use crate::{PipelineGeneration, UtteranceJob, pipeline::RecognizedOutput};
@@ -13,6 +14,10 @@ use crate::{PipelineGeneration, UtteranceJob, pipeline::RecognizedOutput};
 /// A pathological unpunctuated stream must stop with a recoverable diagnostic,
 /// rather than consume unbounded memory or silently translate arbitrary cuts.
 pub(super) const MAX_PENDING_CHARACTERS: usize = 4096;
+
+/// Soft clause-split threshold when a text-only punctuation restorer produces
+/// commas across long continuous speech without an internal period.
+const TEXT_PUNC_COMMA_FALLBACK_CHARS: usize = 140;
 
 #[derive(Clone)]
 pub(super) struct PreparedRecognition {
@@ -61,14 +66,13 @@ impl SentenceAssembler {
     pub(super) fn push(
         &mut self,
         mut current: PreparedRecognition,
-        asr_emits_punctuation: bool,
+        punctuation: AsrPunctuation,
     ) -> Result<Vec<PreparedRecognition>, AssemblyOverflow> {
         let mut ready = Vec::new();
         // File transcription is consumed by a plugin that owns subtitle editing
-        // and translation context. Recognizers that never emit punctuation
-        // (such as FireRedASR2-AED) must also release each finalized audio
-        // chunk immediately rather than buffering indefinitely for a period.
-        if !asr_emits_punctuation
+        // and translation context. Recognizers that never emit punctuation must
+        // also release each finalized audio chunk immediately.
+        if punctuation == AsrPunctuation::None
             || (current.job.workload == xrtranslate_protocol::InferenceWorkload::Offline
                 && current.job.translation_options.asr_only)
         {
@@ -80,11 +84,31 @@ impl SentenceAssembler {
             ready.push(current);
             return Ok(ready);
         }
+
+        // A text-only punctuation restorer (`FireRedPunc`) has no audio prosody
+        // at a forced `MaxActiveFrames` cut and synthetically places a period on
+        // the final word. Strip that boundary artifact so mid-sentence cuts
+        // stitch seamlessly with the next chunk, while keeping internal periods.
+        if punctuation == AsrPunctuation::TextPostProcessor
+            && current.job.utterance.end_reason == UtteranceEndReason::MaxActiveFrames
+        {
+            let stripped = strip_forced_cut_terminal_period(&current.recognized.source_text);
+            if stripped.len() != current.recognized.source_text.len() {
+                let owned = stripped.to_owned();
+                current.recognized.apply_source_correction(owned);
+            }
+        }
+
         let next_tail_id = format!("{}:tail", current.job.turn_id);
         if let Some(previous) = self.pending.take() {
             if same_stream(&previous, &current) {
                 let mut text = previous.recognized.source_text;
-                append_text(&mut text, &current.recognized.source_text);
+                let continuation = if punctuation == AsrPunctuation::TextPostProcessor {
+                    lowercase_synthetic_continuation_head(&current.recognized.source_text)
+                } else {
+                    std::borrow::Cow::Borrowed(current.recognized.source_text.as_str())
+                };
+                append_text(&mut text, &continuation);
                 current.recognized.apply_source_correction(text);
                 current.recognized.asr_elapsed += previous.recognized.asr_elapsed;
                 current.queue_elapsed += previous.queue_elapsed;
@@ -103,16 +127,32 @@ impl SentenceAssembler {
         // These are final, non-revisable results, not pseudo-streaming windows.
         // Trust reliable sentence punctuation immediately, retaining only the
         // incomplete suffix instead of waiting for the next audio/ASR window.
-        let complete_end = crate::sentence_gate::completed_recognition_prefix(
-            text,
-            current.job.utterance.end_reason,
-        );
-        let tail = text[complete_end..].trim().to_owned();
+        let mut complete_end = if punctuation == AsrPunctuation::TextPostProcessor
+            && current.job.utterance.end_reason == UtteranceEndReason::Silence
+        {
+            text.len()
+        } else {
+            crate::sentence_gate::completed_recognition_prefix(
+                text,
+                current.job.utterance.end_reason,
+            )
+        };
+        if complete_end == 0
+            && punctuation == AsrPunctuation::TextPostProcessor
+            && text.chars().count() >= TEXT_PUNC_COMMA_FALLBACK_CHARS
+        {
+            complete_end = last_clause_comma_offset(text);
+        }
+
+        let mut tail = text[complete_end..].trim().to_owned();
         if tail.is_empty() {
             ready.push(current);
             return Ok(ready);
         }
         if complete_end > 0 {
+            if punctuation == AsrPunctuation::TextPostProcessor {
+                tail = capitalize_leading_ascii_alpha(&tail);
+            }
             // ASR has no word alignment in the neutral result contract. Use
             // explicitly estimated text partitions, never claimed timestamps.
             let prefix = text[..complete_end].trim().to_owned();
@@ -144,6 +184,74 @@ impl SentenceAssembler {
         self.pending = Some(current);
         Ok(ready)
     }
+}
+
+fn strip_forced_cut_terminal_period(text: &str) -> &str {
+    let trimmed = text.trim_end();
+    trimmed
+        .strip_suffix('.')
+        .or_else(|| trimmed.strip_suffix('。'))
+        .or_else(|| trimmed.strip_suffix(','))
+        .or_else(|| trimmed.strip_suffix('，'))
+        .unwrap_or(trimmed)
+}
+
+/// Lowercases a synthetic sentence-initial capital letter (e.g. `"One "` -> `"one "`)
+/// when stitching onto an unfinished preceding tail, while preserving `"I"` / `"I'm"`
+/// and multi-letter acronyms (`"USA"`, `"AI"`).
+fn lowercase_synthetic_continuation_head(text: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = text.trim_start();
+    let bytes = trimmed.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return std::borrow::Cow::Borrowed(trimmed);
+    };
+    if !first.is_ascii_uppercase() {
+        return std::borrow::Cow::Borrowed(trimmed);
+    }
+    if first == b'I' {
+        let second = bytes.get(1).copied();
+        if second.is_none() || second == Some(b' ') || second == Some(b'\'') {
+            return std::borrow::Cow::Borrowed(trimmed);
+        }
+    }
+    if bytes.get(1).is_some_and(u8::is_ascii_uppercase) {
+        return std::borrow::Cow::Borrowed(trimmed);
+    }
+    let mut owned = String::with_capacity(trimmed.len());
+    owned.push(char::from(first.to_ascii_lowercase()));
+    owned.push_str(&trimmed[1..]);
+    std::borrow::Cow::Owned(owned)
+}
+
+fn capitalize_leading_ascii_alpha(text: &str) -> String {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    if first.is_ascii_lowercase() {
+        let mut out = String::with_capacity(text.len());
+        out.push(first.to_ascii_uppercase());
+        out.push_str(chars.as_str());
+        out
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Finds the byte offset immediately after the last internal clause comma/semicolon
+/// that still leaves a non-empty trailing phrase for the next audio chunk.
+fn last_clause_comma_offset(text: &str) -> usize {
+    let trimmed = text.trim_end();
+    let mut best = 0;
+    for (idx, ch) in trimmed.char_indices() {
+        if matches!(ch, ',' | '，' | ';' | '；') {
+            let after = idx + ch.len_utf8();
+            if !trimmed[after..].trim().is_empty() {
+                best = after;
+            }
+        }
+    }
+    best
 }
 
 fn same_stream(previous: &PreparedRecognition, current: &PreparedRecognition) -> bool {
@@ -252,7 +360,7 @@ mod tests {
             let expected_start = input.job.source_start_ms;
             let expected_end = input.job.source_end_ms;
             let ready = assembler
-                .push(input, true)
+                .push(input, AsrPunctuation::Acoustic)
                 .unwrap_or_else(|_| panic!("unexpected overflow"));
             assert_eq!(ready.len(), 1);
             assert_eq!(ready[0].recognized.source_text, source);
@@ -279,13 +387,78 @@ mod tests {
             let ready = assembler
                 .push(
                     recognized_chunk(source, index, InferenceWorkload::Realtime, false),
-                    false,
+                    AsrPunctuation::None,
                 )
                 .unwrap_or_else(|_| panic!("unexpected overflow"));
             assert_eq!(ready.len(), 1);
             assert_eq!(ready[0].recognized.source_text, source);
             assert!(assembler.pending().is_none());
         }
+    }
+
+    #[test]
+    fn text_post_processor_stitches_forced_cuts_across_clauses_and_releases_on_silence() {
+        let mut assembler = SentenceAssembler::default();
+
+        // Chunk 1: forced 8s MaxActiveFrames cut with synthetic trailing `.` on `using.`
+        let mut c1 = recognized_chunk(
+            "Few countries in europe that allow donors to retain their anonymity from the first of october, a new law will reduce the number of women who can be impregnated using.",
+            0,
+            InferenceWorkload::Realtime,
+            false,
+        );
+        c1.job.utterance.end_reason = UtteranceEndReason::MaxActiveFrames;
+        let r1 = assembler
+            .push(c1, AsrPunctuation::TextPostProcessor)
+            .unwrap_or_else(|_| panic!("unexpected overflow"));
+        assert_eq!(r1.len(), 1);
+        assert_eq!(
+            r1[0].recognized.source_text,
+            "Few countries in europe that allow donors to retain their anonymity from the first of october,"
+        );
+        assert_eq!(
+            assembler.pending().unwrap().recognized.source_text,
+            "A new law will reduce the number of women who can be impregnated using"
+        );
+
+        // Chunk 2: forced 8s MaxActiveFrames cut with true internal `.` after `twelve.` and synthetic `.` on `sperm.`
+        let mut c2 = recognized_chunk(
+            "One sperm donor down from twenty five to twelve. It will also require sperm banks and fertility clinics to act more quickly and stop the use of sperm.",
+            1,
+            InferenceWorkload::Realtime,
+            false,
+        );
+        c2.job.utterance.end_reason = UtteranceEndReason::MaxActiveFrames;
+        let r2 = assembler
+            .push(c2, AsrPunctuation::TextPostProcessor)
+            .unwrap_or_else(|_| panic!("unexpected overflow"));
+        assert_eq!(r2.len(), 1);
+        assert_eq!(
+            r2[0].recognized.source_text,
+            "A new law will reduce the number of women who can be impregnated using one sperm donor down from twenty five to twelve."
+        );
+        assert_eq!(
+            assembler.pending().unwrap().recognized.source_text,
+            "It will also require sperm banks and fertility clinics to act more quickly and stop the use of sperm"
+        );
+
+        // Chunk 3: natural Silence pause finishes the relative clause cleanly.
+        let mut c3 = recognized_chunk(
+            "That could pass on an inheritable disease as soon as a suspicion is raised.",
+            2,
+            InferenceWorkload::Realtime,
+            false,
+        );
+        c3.job.utterance.end_reason = UtteranceEndReason::Silence;
+        let r3 = assembler
+            .push(c3, AsrPunctuation::TextPostProcessor)
+            .unwrap_or_else(|_| panic!("unexpected overflow"));
+        assert_eq!(r3.len(), 1);
+        assert_eq!(
+            r3[0].recognized.source_text,
+            "It will also require sperm banks and fertility clinics to act more quickly and stop the use of sperm that could pass on an inheritable disease as soon as a suspicion is raised."
+        );
+        assert!(assembler.pending().is_none());
     }
 
     #[test]
@@ -297,12 +470,18 @@ mod tests {
         ] {
             let mut assembler = SentenceAssembler::default();
             let first = assembler
-                .push(recognized_chunk("We need", 0, workload, asr_only), true)
+                .push(
+                    recognized_chunk("We need", 0, workload, asr_only),
+                    AsrPunctuation::Acoustic,
+                )
                 .unwrap_or_else(|_| panic!("unexpected overflow"));
             assert!(first.is_empty());
             assert!(assembler.pending().is_some());
             let ready = assembler
-                .push(recognized_chunk("more time.", 1, workload, asr_only), true)
+                .push(
+                    recognized_chunk("more time.", 1, workload, asr_only),
+                    AsrPunctuation::Acoustic,
+                )
                 .unwrap_or_else(|_| panic!("unexpected overflow"));
             assert_eq!(ready.len(), 1);
             assert_eq!(ready[0].recognized.source_text, "We need more time.");

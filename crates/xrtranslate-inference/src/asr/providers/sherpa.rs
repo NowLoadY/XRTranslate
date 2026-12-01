@@ -1,7 +1,7 @@
 //! Shared sherpa-onnx offline execution, configured by the model catalog.
 
 use crate::asr::types::parse_language;
-use crate::{AsrTranscript, InferenceError};
+use crate::{AsrPunctuation, AsrTranscript, InferenceError};
 use sherpa_onnx::{
     OfflineFireRedAsrModelConfig, OfflineRecognizer, OfflineRecognizerConfig,
     OfflineSenseVoiceModelConfig, OfflineTransducerModelConfig,
@@ -14,6 +14,7 @@ use xrtranslate_engine::language::LanguageSet;
 
 #[allow(unsafe_code)]
 mod cuda;
+mod firered_punc;
 
 enum Recognizer {
     Cpu(OfflineRecognizer),
@@ -124,11 +125,27 @@ impl SherpaOfflineAsrAdapter {
                 };
             }
         }
+        let punc_files = if model == SherpaOfflineModel::FireRedAed {
+            let file = |role| {
+                asset.file_path(role).ok_or_else(|| InferenceError::InvalidConfiguration {
+                    field: "asr.model_asset",
+                    message: format!("{} is missing {role:?}", manifest.label),
+                })
+            };
+            Some((
+                file(ModelFileRole::PunctuationGraph)?,
+                file(ModelFileRole::PunctuationTokenizer)?,
+                file(ModelFileRole::PunctuationDictionary)?,
+            ))
+        } else {
+            None
+        };
         let (requests, receiver) = mpsc::channel::<RecognitionRequest>();
         thread::Builder::new()
             .name(format!("asr-{}", manifest.id.as_str()))
             .spawn(move || {
                 let mut recognizers = HashMap::new();
+                let mut punctuator: Option<firered_punc::FireRedPunc> = None;
                 for request in receiver {
                     let result = (|| {
                         if let std::collections::hash_map::Entry::Vacant(entry) =
@@ -149,14 +166,27 @@ impl SherpaOfflineAsrAdapter {
                             };
                             entry.insert(recognizer);
                         }
+                        if punctuator.is_none()
+                            && let Some((graph, tok, dict)) = &punc_files
+                        {
+                            let loaded = firered_punc::FireRedPunc::load(graph, tok, dict)?;
+                            tracing::info!(model = manifest.id.as_str(), "FireRedPunc CPU punctuation model initialized");
+                            punctuator = Some(loaded);
+                        }
                         let text = recognizers[&request.language].recognize(&request.samples)?;
                         Ok(match model {
                             // NeMo's tokenizer omits this special token; sherpa exposes it.
                             SherpaOfflineModel::NemoTransducer => {
                                 text.replace("<unk>", "").trim().to_owned()
                             }
-                            // FireRedASR2-AED's vocabulary emits uppercase-only English BPE tokens.
-                            SherpaOfflineModel::FireRedAed => normalize_firered_text(&text),
+                            SherpaOfflineModel::FireRedAed => {
+                                if let Some(punc) = punctuator.as_mut() {
+                                    punc.restore(&text)?
+                                } else {
+                                    let stripped = firered_punc::strip_firered_special_tokens(&text);
+                                    firered_punc::apply_english_casing(&stripped)
+                                }
+                            }
                             SherpaOfflineModel::SenseVoice => text,
                         })
                     })();
@@ -234,10 +264,15 @@ impl SherpaOfflineAsrAdapter {
         })
     }
 
-    /// FireRedASR2-AED's token inventory contains no sentence-ending punctuation.
+    /// Reports how this Sherpa offline card produces punctuation.
     #[must_use]
-    pub fn emits_punctuation(&self) -> bool {
-        !matches!(self.model, SherpaOfflineModel::FireRedAed)
+    pub fn punctuation_mode(&self) -> AsrPunctuation {
+        match self.model {
+            SherpaOfflineModel::FireRedAed => AsrPunctuation::TextPostProcessor,
+            SherpaOfflineModel::SenseVoice | SherpaOfflineModel::NemoTransducer => {
+                AsrPunctuation::Acoustic
+            }
+        }
     }
 
     fn error(&self, error: impl std::fmt::Display) -> InferenceError {
@@ -249,58 +284,6 @@ impl SherpaOfflineAsrAdapter {
     }
 }
 
-/// Normalizes FireRedASR2-AED's all-caps English output into natural sentence case
-/// while leaving CJK characters, digits, and mixed-case text untouched.
-fn normalize_firered_text(text: &str) -> String {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let has_ascii_upper = trimmed.bytes().any(|b| b.is_ascii_uppercase());
-    let has_ascii_lower = trimmed.bytes().any(|b| b.is_ascii_lowercase());
-    if !has_ascii_upper || has_ascii_lower {
-        return trimmed.to_owned();
-    }
-
-    let lowered = trimmed.to_ascii_lowercase();
-    let mut out = String::with_capacity(lowered.len());
-    let bytes = lowered.as_bytes();
-    let mut capitalize_first_alpha = lowered
-        .chars()
-        .next()
-        .is_some_and(|ch| ch.is_ascii_alphabetic());
-
-    let mut i = 0;
-    while i < lowered.len() {
-        let ch = lowered[i..].chars().next().unwrap();
-        let ch_len = ch.len_utf8();
-        if capitalize_first_alpha && ch.is_ascii_alphabetic() {
-            out.push(ch.to_ascii_uppercase());
-            capitalize_first_alpha = false;
-            i += ch_len;
-            continue;
-        }
-        if ch == 'i' {
-            let prev_is_word = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'\'');
-            let rest = &lowered[i + 1..];
-            let next_boundary = rest.is_empty()
-                || !rest.as_bytes()[0].is_ascii_alphanumeric()
-                    && !matches!(rest.as_bytes()[0], b'\'')
-                || rest.starts_with("'m") && !rest.as_bytes().get(2).is_some_and(u8::is_ascii_alphanumeric)
-                || rest.starts_with("'d") && !rest.as_bytes().get(2).is_some_and(u8::is_ascii_alphanumeric)
-                || rest.starts_with("'ve") && !rest.as_bytes().get(3).is_some_and(u8::is_ascii_alphanumeric)
-                || rest.starts_with("'ll") && !rest.as_bytes().get(3).is_some_and(u8::is_ascii_alphanumeric);
-            if !prev_is_word && next_boundary {
-                out.push('I');
-                i += ch_len;
-                continue;
-            }
-        }
-        out.push(ch);
-        i += ch_len;
-    }
-    out
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,24 +291,50 @@ mod tests {
     use xrtranslate_assets::{ModelAssetId, ModelAssetsConfig};
 
     #[test]
-    fn firered_text_normalization_converts_all_caps_english_to_sentence_case() {
+    fn firered_special_token_stripping_and_casing_work() {
+        assert_eq!(firered_punc::strip_firered_special_tokens(" <sil> "), "");
         assert_eq!(
-            normalize_firered_text("  RESCUE TEAMS HAD ALREADY REACHED THE REMOTE VILLAGES "),
-            "Rescue teams had already reached the remote villages"
+            firered_punc::strip_firered_special_tokens("<en> HELLO <sil> I'M DANNY <eos>"),
+            "HELLO I'M DANNY"
         );
         assert_eq!(
-            normalize_firered_text("I THINK I'M READY AND I'LL GO IF I'VE TIME AND I'D LIKE IT"),
-            "I think I'm ready and I'll go if I've time and I'd like it"
+            firered_punc::apply_english_casing(
+                "rescue teams had already reached. now state media is reporting! do i know? yes, i'm sure."
+            ),
+            "Rescue teams had already reached. Now state media is reporting! Do I know? Yes, I'm sure."
         );
         assert_eq!(
-            normalize_firered_text("今天学习 ENGLISH 听力"),
-            "今天学习 english 听力"
+            firered_punc::apply_english_casing("今天学习 english 听力。i'll keep going."),
+            "今天学习 english 听力。I'll keep going."
         );
-        assert_eq!(normalize_firered_text("你好世界"), "你好世界");
-        assert_eq!(
-            normalize_firered_text("Mixed Case Stays Untouched"),
-            "Mixed Case Stays Untouched"
+    }
+
+    #[test]
+    #[ignore = "requires local FireRedPunc ONNX files via FIRERED_PUNC_DIR"]
+    fn firered_punc_real_onnx_fixture_smoke() {
+        let dir = PathBuf::from(
+            std::env::var_os("FIRERED_PUNC_DIR").expect("FIRERED_PUNC_DIR"),
         );
+        let mut punc = firered_punc::FireRedPunc::load(
+            &dir.join("punc.q8w.onnx"),
+            &dir.join("punc_tokenizer.json"),
+            &dir.join("punc_out_dict"),
+        )
+        .unwrap();
+        for sample in [
+            "<sil>",
+            "HELLO MY NAME IS DANNY",
+            "HOW ARE YOU",
+            "DO YOU LIKE PLAYING BASKETBALL",
+            "FEW COUNTRIES IN EUROPE THAT ALLOW DONORS TO RETAIN THEIR ANONYMITY FROM THE FIRST OF OCTOBER A NEW LAW WILL REDUCE THE NUMBER OF WOMEN WHO CAN BE IMPREGNATED USING",
+            "ONE SPERM DONOR DOWN FROM TWENTY FIVE TO TWELVE IT WILL ALSO REQUIRE SPERM BANKS AND FERTILITY CLINICS TO ACT MORE QUICKLY AND STOP THE USE OF SPERM",
+            "THAT COULD PASS ON AN INHERITABLE DISEASE AS SOON AS A SUSPICION IS RAISED",
+            "THE STRONG EMPHASIS ON EDUCATIONAL ACHIEVEMENT IN CHINA JAPAN AND OTHER PARTS OF SOUTHEAST ASIA MAY BECOMING AT A HEAVY PRICE RESEARCHERS",
+            "今天天气真好我们一起去公园散步吧好不好",
+        ] {
+            let out = punc.restore(sample).unwrap();
+            eprintln!("IN : {sample}\nOUT: {out}\n");
+        }
     }
 
     /// Set SENSEVOICE_TEST_DIR to a models root containing SenseVoiceSmall-INT8-ONNX and test WAVs.

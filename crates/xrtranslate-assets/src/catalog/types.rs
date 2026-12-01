@@ -242,6 +242,9 @@ pub enum ModelFileRole {
     PronunciationDictionary,
     Vocabulary,
     SpeakerEmbedding,
+    PunctuationGraph,
+    PunctuationTokenizer,
+    PunctuationDictionary,
     License,
 }
 

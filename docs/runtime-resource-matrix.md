@@ -43,7 +43,7 @@ ASR、翻译与 TTS 模型切换入口只在欢迎流程；设置页保留 provi
 | --- | --- | --- | --- | --- |
 | ASR `qwen3-gguf` small | Qwen3-ASR 0.6B Q8_0 GGUF + mmproj，合计 1,019,141,728 B | llama.cpp server | CUDA / Vulkan / CPU，至少 3 GiB | 在欢迎页下载或修复 |
 | ASR `qwen3-gguf` normal | Qwen3-ASR 1.7B Q4_K_M GGUF + mmproj，合计 1,924,209,664 B | llama.cpp server | CUDA / Vulkan / CPU，至少 7 GiB | 在欢迎页下载或修复 |
-| ASR `fireredasr2-aed-onnx` | FireRedASR2-AED FP32 ONNX，`models/FireRedASR2-AED-ONNX`，4,688,349,388 B | Sherpa-ONNX 2.0.1 CUDA C API，复用 ONNX CUDA 运行时 | Windows/Linux x64，NVIDIA 至少 7 GiB，支持普通话、粤语与英语 | 在欢迎页下载或修复 |
+| ASR `fireredasr2-aed-onnx` | FireRedASR2-AED FP32 ONNX + FireRedPunc 8-bit ONNX，`models/FireRedASR2-AED-ONNX`，4,851,389,587 B | Sherpa-ONNX 2.0.1 CUDA C API + CPU ONNX 标点恢复，复用 ONNX CUDA 运行时 | Windows/Linux x64，NVIDIA 至少 7 GiB，支持普通话、粤语与英语 | 在欢迎页下载或修复 |
 | 翻译 `hunyuan` small | Hy-MT2 1.8B imatrix Q2_K GGUF，777,483,264 B | 与 ASR 共用 llama.cpp | CUDA / Vulkan / CPU，至少 3 GiB | 在欢迎页下载或修复 |
 | 翻译 `hunyuan` normal | Hy-MT2 1.8B Q4_K_M GGUF，1,133,080,448 B | 与 ASR 共用 llama.cpp | CUDA / Vulkan / CPU，至少 7 GiB | 在欢迎页下载或修复 |
 | 翻译 `hunyuan` 大 | Hy-MT2 7B Q4 GGUF，4,624,648,896 B | 与 ASR 共用 llama.cpp | 同上 | 欢迎页下载/修复 |

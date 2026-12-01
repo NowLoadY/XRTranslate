@@ -15,4 +15,4 @@ pub use providers::{
     QwenAudioStreamingAdapter,
 };
 pub use quality::is_probable_asr_hallucination;
-pub use types::{AsrOptions, AsrTranscript, AsrVocabularyBias};
+pub use types::{AsrOptions, AsrPunctuation, AsrTranscript, AsrVocabularyBias};

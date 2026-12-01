@@ -573,6 +573,24 @@
         "bytes": 79172
       },
       {
+        "role": "PunctuationGraph",
+        "relative_path": "punc.q8w.onnx",
+        "purpose": "FireRedPunc 8-bit ONNX punctuation restoration model",
+        "bytes": 162771205
+      },
+      {
+        "role": "PunctuationTokenizer",
+        "relative_path": "punc_tokenizer.json",
+        "purpose": "FireRedPunc Chinese-LERT WordPiece tokenizer",
+        "bytes": 268961
+      },
+      {
+        "role": "PunctuationDictionary",
+        "relative_path": "punc_out_dict",
+        "purpose": "FireRedPunc punctuation class dictionary",
+        "bytes": 33
+      },
+      {
         "role": "License",
         "relative_path": "LICENSE",
         "purpose": "FireRedASR2-AED Apache 2.0 license",
@@ -590,6 +608,30 @@
         "tokens.txt"
       ],
       "file_overrides": [
+        {
+          "HuggingFace": {
+            "relative_path": "punc.q8w.onnx",
+            "repository": "jiangzhuo9357/fireredpunc-onnx",
+            "revision": "21ae0448b33874552d0c69dfcb0f1db45edf3f79",
+            "remote_path": "punc.q8w.onnx"
+          }
+        },
+        {
+          "HuggingFace": {
+            "relative_path": "punc_tokenizer.json",
+            "repository": "jiangzhuo9357/fireredpunc-onnx",
+            "revision": "21ae0448b33874552d0c69dfcb0f1db45edf3f79",
+            "remote_path": "tokenizer.json"
+          }
+        },
+        {
+          "HuggingFace": {
+            "relative_path": "punc_out_dict",
+            "repository": "jiangzhuo9357/fireredpunc-onnx",
+            "revision": "21ae0448b33874552d0c69dfcb0f1db45edf3f79",
+            "remote_path": "out_dict"
+          }
+        },
         {
           "DirectUrl": {
             "relative_path": "LICENSE",
