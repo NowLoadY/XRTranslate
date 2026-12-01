@@ -129,6 +129,7 @@ impl TextTask {
                 vad_threshold: 0.0,
                 vad_silence_ms: 0,
                 continuous_recognition: false,
+                speaker_separation: xrtranslate_protocol::SpeakerSeparation::Off,
                 audio_source: self
                     .scope
                     .text_audio_source()

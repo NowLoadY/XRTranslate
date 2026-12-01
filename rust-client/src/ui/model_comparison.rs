@@ -157,7 +157,13 @@ pub(super) fn vram_budget(
         }
     }
     let estimated: u64 = models.iter().map(|model| model.estimated_vram_bytes).sum();
-    let over = estimated > capacity;
+    let memory_fit = crate::ui::pages::onboarding::recommendations::evaluate_memory_fit(
+        capacity,
+        estimated,
+        availability.is_cpu(),
+    );
+    let over = memory_fit == crate::ui::pages::onboarding::recommendations::MemoryFit::Exceeds;
+    let tight = memory_fit == crate::ui::pages::onboarding::recommendations::MemoryFit::Tight;
     let remaining = capacity.saturating_sub(estimated);
     let excess = estimated.saturating_sub(capacity);
     let dark = ui.visuals().dark_mode;
@@ -168,6 +174,8 @@ pub(super) fn vram_budget(
     };
     let track_stroke = if over {
         Color32::from_rgb(185, 54, 48)
+    } else if tight {
+        Color32::from_rgb(205, 112, 32)
     } else if dark {
         theme::border()
     } else {
@@ -275,7 +283,9 @@ pub(super) fn vram_budget(
         ));
 
         if summary_drawn_inline {
-            render_vram_summary_labels(ui, language, over, remaining, excess, estimated, capacity);
+            render_vram_summary_labels(
+                ui, language, over, tight, remaining, excess, estimated, capacity,
+            );
         }
     });
 
@@ -283,7 +293,9 @@ pub(super) fn vram_budget(
         ui.add_space(2.0);
         ui.with_layout(Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 2.0);
-            render_vram_summary_labels(ui, language, over, remaining, excess, estimated, capacity);
+            render_vram_summary_labels(
+                ui, language, over, tight, remaining, excess, estimated, capacity,
+            );
         });
     }
 
@@ -294,6 +306,7 @@ fn render_vram_summary_labels(
     ui: &mut egui::Ui,
     language: i18n::UiLanguage,
     over: bool,
+    tight: bool,
     remaining: u64,
     excess: u64,
     estimated: u64,
@@ -312,7 +325,12 @@ fn render_vram_summary_labels(
             .color(Color32::from_rgb(185, 54, 48)),
         );
     } else {
-        ui.label(
+        let color = if tight {
+            Color32::from_rgb(205, 112, 32)
+        } else {
+            Color32::from_rgb(16, 150, 110)
+        };
+        let label = ui.label(
             RichText::new(format!(
                 "{} {:.1} GiB",
                 i18n::tr(language, "Remaining ≈"),
@@ -320,8 +338,14 @@ fn render_vram_summary_labels(
             ))
             .size(11.5)
             .strong()
-            .color(Color32::from_rgb(16, 150, 110)),
+            .color(color),
         );
+        if tight {
+            label.on_hover_text(i18n::tr(
+                language,
+                "Leaves limited headroom for games or VR alongside XRTranslate.",
+            ));
+        }
     }
     ui.label(
         RichText::new(format!(

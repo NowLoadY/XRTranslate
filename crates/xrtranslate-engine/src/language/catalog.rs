@@ -87,6 +87,56 @@ language_catalog! {
     ("no", "Norwegian", Some(Latin)),
     ("hr", "Croatian", Some(Latin)),
     ("sk", "Slovak", Some(Latin)),
+    ("sr", "Serbian", None),
+    ("sl", "Slovenian", Some(Latin)),
+    ("sq", "Albanian", Some(Latin)),
+    ("be", "Belarusian", Some(Cyrillic)),
+    ("lt", "Lithuanian", Some(Latin)),
+    ("lv", "Latvian", Some(Latin)),
+    ("et", "Estonian", Some(Latin)),
+    ("nn", "Norwegian Nynorsk", Some(Latin)),
+    ("is", "Icelandic", Some(Latin)),
+    ("ga", "Irish", Some(Latin)),
+    ("gd", "Scottish Gaelic", Some(Latin)),
+    ("cy", "Welsh", Some(Latin)),
+    ("ca", "Catalan", Some(Latin)),
+    ("gl", "Galician", Some(Latin)),
+    ("eu", "Basque", Some(Latin)),
+    ("lb", "Luxembourgish", Some(Latin)),
+    ("mt", "Maltese", Some(Latin)),
+    ("eo", "Esperanto", Some(Latin)),
+    ("yi", "Yiddish", None),
+    ("hy", "Armenian", None),
+    ("ka", "Georgian", None),
+    ("az", "Azerbaijani", Some(Latin)),
+    ("uz", "Uzbek", None),
+    ("ky", "Kyrgyz", Some(Cyrillic)),
+    ("tk", "Turkmen", Some(Latin)),
+    ("tg", "Tajik", Some(Cyrillic)),
+    ("tt", "Tatar", Some(Cyrillic)),
+    ("ba", "Bashkir", Some(Cyrillic)),
+    ("ku", "Kurdish", None),
+    ("ckb", "Central Kurdish", None),
+    ("ps", "Pashto", None),
+    ("ne", "Nepali", Some(Devanagari)),
+    ("si", "Sinhala", None),
+    ("pa", "Punjabi", None),
+    ("sd", "Sindhi", None),
+    ("as", "Assamese", None),
+    ("or", "Odia", None),
+    ("kn", "Kannada", None),
+    ("ml", "Malayalam", None),
+    ("sa", "Sanskrit", Some(Devanagari)),
+    ("lo", "Lao", None),
+    ("jv", "Javanese", Some(Latin)),
+    ("su", "Sundanese", Some(Latin)),
+    ("ceb", "Cebuano", Some(Latin)),
+    ("war", "Waray", Some(Latin)),
+    ("sw", "Swahili", Some(Latin)),
+    ("am", "Amharic", None),
+    ("so", "Somali", Some(Latin)),
+    ("mg", "Malagasy", Some(Latin)),
+    ("ht", "Haitian Creole", Some(Latin)),
 }
 
 impl SupportedLanguage {
@@ -99,7 +149,7 @@ impl SupportedLanguage {
             if parts.clone().any(|tag| tag.eq_ignore_ascii_case("Hant"))
                 || (!parts.clone().any(|tag| tag.eq_ignore_ascii_case("Hans"))
                     && parts.any(|tag| {
-                        ["TW", "HK", "MO"]
+                        ["TW", "HK", "MO", "TR"]
                             .iter()
                             .any(|region| tag.eq_ignore_ascii_case(region))
                     }))
@@ -110,6 +160,8 @@ impl SupportedLanguage {
             }
         } else if primary.eq_ignore_ascii_case("hin") {
             "hi"
+        } else if primary.eq_ignore_ascii_case("nb") {
+            "no"
         } else {
             primary
         };
@@ -135,6 +187,8 @@ impl SupportedLanguage {
                     ("Simplified Chinese", "zh"),
                     ("TraditionalChinese", "zh-TW"),
                     ("Chinese (Traditional)", "zh-TW"),
+                    ("Norwegian Bokmål", "no"),
+                    ("Norwegian Bokmal", "no"),
                 ]
                 .into_iter()
                 .find_map(|(alias, code)| {

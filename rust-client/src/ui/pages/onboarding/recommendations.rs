@@ -61,11 +61,58 @@ fn extra_spoken_languages() -> Vec<&'static str> {
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum MemoryFit {
+    /// Total estimated memory exceeds total device capacity.
+    Exceeds = 0,
+    /// Fits within total capacity, but leaves limited headroom for games or VR.
+    Tight = 1,
+    /// Leaves comfortable headroom for games or VR alongside XRTranslate.
+    Comfortable = 2,
+}
+
+/// Reserves memory headroom for concurrent games, VR runtimes, and desktop compositors
+/// so onboarding recommendations avoid starving VRAM on 8–16 GiB GPUs.
+pub(crate) fn reserved_game_headroom_bytes(capacity: u64, is_cpu: bool) -> u64 {
+    if capacity == 0 {
+        return 0;
+    }
+    if is_cpu {
+        return (capacity / 2).min(8 * GIB);
+    }
+    if capacity >= 10 * GIB {
+        // Reserve ~50% of GPU VRAM (capped at 10 GiB):
+        // - 12 GiB GPU -> ~6 GiB reserved for games
+        // - 16 GiB GPU -> ~8 GiB reserved for games
+        // - 20+ GiB GPU -> 10 GiB reserved for games (allows 7B/8B + ASR comfortably)
+        (capacity / 2).min(10 * GIB)
+    } else {
+        // 6–8 GiB GPUs: reserve ~28% (~2.2 GiB on 8 GiB) so standard 1.8B–2B models
+        // remain comfortable while heavy 4–6+ GiB models are demoted as tight/exceeding.
+        capacity.saturating_mul(28) / 100
+    }
+}
+
+pub(crate) fn evaluate_memory_fit(capacity: u64, projected_used: u64, is_cpu: bool) -> MemoryFit {
+    if capacity == 0 {
+        return MemoryFit::Comfortable;
+    }
+    if projected_used > capacity {
+        return MemoryFit::Exceeds;
+    }
+    let comfortable_budget = capacity.saturating_sub(reserved_game_headroom_bytes(capacity, is_cpu));
+    if projected_used <= comfortable_budget {
+        MemoryFit::Comfortable
+    } else {
+        MemoryFit::Tight
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct RankedModel {
     pub package: NativeModelPackage,
     pub hardware_supported: bool,
-    pub fits_remaining_memory: bool,
+    pub memory_fit: MemoryFit,
     pub composite_score: Option<u8>,
     pub covered_languages: Vec<(SupportedLanguage, Option<u8>)>,
     pub missing_languages: Vec<SupportedLanguage>,
@@ -103,7 +150,8 @@ pub(super) fn rank_local_models(
     }
 
     let capacity = availability.available_memory_bytes().unwrap_or(0);
-    let high_memory_host = capacity >= 12 * GIB;
+    let is_cpu = availability.is_cpu();
+    let high_memory_host = !is_cpu && capacity >= 20 * GIB;
 
     struct ScoredEntry {
         item: RankedModel,
@@ -119,10 +167,13 @@ pub(super) fn rank_local_models(
         .map(|package| {
             let manifest = manifest_for(package.id);
             let hardware_supported = availability.supports(package.hardware);
-            let fits_remaining_memory = capacity == 0
-                || manifest.estimated_vram_bytes == 0
-                || other_selected_vram_bytes.saturating_add(manifest.estimated_vram_bytes)
-                    <= capacity;
+            let projected_used =
+                other_selected_vram_bytes.saturating_add(manifest.estimated_vram_bytes);
+            let memory_fit = if manifest.estimated_vram_bytes == 0 {
+                MemoryFit::Comfortable
+            } else {
+                evaluate_memory_fit(capacity, projected_used, is_cpu)
+            };
             let supported_set =
                 LanguageSet::from_codes(manifest.languages, capability == ModelCapability::Asr);
 
@@ -160,9 +211,7 @@ pub(super) fn rank_local_models(
                 composite_score_bp
             };
 
-            let ample_headroom = high_memory_host
-                && other_selected_vram_bytes.saturating_add(manifest.estimated_vram_bytes)
-                    <= capacity.saturating_mul(85) / 100;
+            let ample_headroom = high_memory_host && memory_fit == MemoryFit::Comfortable;
             let tier_rank = match (ample_headroom, package.level) {
                 (true, ModelLevel::Big | ModelLevel::Ultra) => 3,
                 (true, ModelLevel::Normal) => 2,
@@ -176,7 +225,7 @@ pub(super) fn rank_local_models(
                 item: RankedModel {
                     package: package.clone(),
                     hardware_supported,
-                    fits_remaining_memory,
+                    memory_fit,
                     composite_score,
                     covered_languages,
                     missing_languages,
@@ -204,11 +253,7 @@ pub(super) fn rank_local_models(
                     .len()
                     .cmp(&a.item.covered_languages.len())
             })
-            .then_with(|| {
-                b.item
-                    .fits_remaining_memory
-                    .cmp(&a.item.fits_remaining_memory)
-            })
+            .then_with(|| b.item.memory_fit.cmp(&a.item.memory_fit))
             .then_with(|| b.avg_score_bp.cmp(&a.avg_score_bp))
             .then_with(|| b.composite_score_bp.cmp(&a.composite_score_bp))
             .then_with(|| b.tier_rank.cmp(&a.tier_rank))
@@ -780,7 +825,7 @@ pub(super) fn render_ranked_local_models(
                         if entry.recommended {
                             badge_pill(
                                 ui,
-                                &format!("★ {}", i18n::tr(language, "Recommended")),
+                                i18n::tr(language, "Recommended"),
                                 Color32::from_rgb(16, 150, 110),
                             );
                         }
@@ -837,18 +882,31 @@ pub(super) fn render_ranked_local_models(
                             .color(theme::text_weak()),
                         );
                         if show_remaining_fit && enabled && manifest.estimated_vram_bytes > 0 {
-                            let (fit_label, fit_color) = if entry.fits_remaining_memory {
-                                (
+                            let (fit_label, fit_color, fit_tooltip) = match entry.memory_fit {
+                                MemoryFit::Comfortable => (
                                     i18n::tr(language, "Fits remaining memory"),
                                     Color32::from_rgb(16, 150, 110),
-                                )
-                            } else {
-                                (
-                                    i18n::tr(language, "Exceeds remaining memory"),
+                                    None,
+                                ),
+                                MemoryFit::Tight => (
+                                    i18n::tr(language, "Tight memory headroom"),
                                     Color32::from_rgb(205, 112, 32),
-                                )
+                                    Some(i18n::tr(
+                                        language,
+                                        "Leaves limited headroom for games or VR alongside XRTranslate.",
+                                    )),
+                                ),
+                                MemoryFit::Exceeds => (
+                                    i18n::tr(language, "Exceeds remaining memory"),
+                                    Color32::from_rgb(185, 54, 48),
+                                    None,
+                                ),
                             };
-                            ui.label(RichText::new(fit_label).size(11.5).color(fit_color));
+                            let fit_resp =
+                                ui.label(RichText::new(fit_label).size(11.5).color(fit_color));
+                            if let Some(tip) = fit_tooltip {
+                                fit_resp.on_hover_text(tip);
+                            }
                         }
                     });
 
@@ -863,9 +921,9 @@ pub(super) fn render_ranked_local_models(
                                     .all(|(_, score)| score.is_none())
                             {
                                 ui.label(
-                                    RichText::new(format!(
-                                        "✓ {}",
-                                        i18n::tr(language, "Supports all selected languages")
+                                    RichText::new(i18n::tr(
+                                        language,
+                                        "Supports all selected languages",
                                     ))
                                     .size(11.5)
                                     .color(Color32::from_rgb(16, 150, 110)),
@@ -874,12 +932,10 @@ pub(super) fn render_ranked_local_models(
                                 for (lang, score) in entry.covered_languages.iter().take(6) {
                                     let text = match score {
                                         Some(pct) => format!(
-                                            "✓ {} {pct}%",
+                                            "{} {pct}%",
                                             language_label(language, lang.code())
                                         ),
-                                        None => {
-                                            format!("✓ {}", language_label(language, lang.code()))
-                                        }
+                                        None => language_label(language, lang.code()).to_owned(),
                                     };
                                     ui.label(
                                         RichText::new(text)
@@ -898,7 +954,7 @@ pub(super) fn render_ranked_local_models(
                                     .join(list_sep);
                                 ui.label(
                                     RichText::new(format!(
-                                        "✗ {} {missing_names}",
+                                        "{} {missing_names}",
                                         i18n::tr(language, "Unsupported:")
                                     ))
                                     .size(11.5)
@@ -1012,56 +1068,113 @@ mod tests {
     #[test]
     fn translation_composite_scoring_ranks_hy_mt3_and_plamo3_by_language_and_vram() {
         let mt_packages = model_packages_for_provider("hunyuan", ModelCapability::Translation);
+        let gpu_24 = cuda_gpu(24);
         let gpu_16 = cuda_gpu(16);
+        let gpu_12 = cuda_gpu(12);
+        let gpu_8 = cuda_gpu(8);
 
-        // Balanced (no languages chosen) on 16 GiB GPU: Hy-MT3 7B leads by composite score (92%).
-        let balanced = rank_local_models(
+        // On a 24 GiB GPU with 3 GiB ASR used (14.5 GiB left for games after 7B/8B):
+        // 7B/8B models are Comfortable and lead by composite / language-specific score.
+        let balanced_24 = rank_local_models(
             &mt_packages,
             ModelCapability::Translation,
             &[],
             "zh",
-            &gpu_16,
+            &gpu_24,
             3 * GIB,
         );
-        assert_eq!(balanced[0].package.id, ModelAssetId::HyMt37bGguf);
-        assert_eq!(balanced[0].composite_score, Some(92));
-        assert_eq!(balanced[1].package.id, ModelAssetId::Plamo3Translate8bGguf);
-        assert_eq!(balanced[1].composite_score, Some(90));
+        assert_eq!(balanced_24[0].package.id, ModelAssetId::HyMt37bGguf);
+        assert_eq!(balanced_24[0].memory_fit, MemoryFit::Comfortable);
+        assert_eq!(balanced_24[0].composite_score, Some(92));
+        assert_eq!(balanced_24[1].package.id, ModelAssetId::Plamo3Translate8bGguf);
+        assert_eq!(balanced_24[1].composite_score, Some(90));
 
-        // Japanese + English on 16 GiB GPU: PLaMo-3-Translate 8B wins on ja/en specialization.
-        let ja_en = rank_local_models(
+        // Japanese + English on 24 GiB GPU: PLaMo-3-Translate 8B wins on ja/en specialization.
+        let ja_en_24 = rank_local_models(
             &mt_packages,
             ModelCapability::Translation,
             &["ja".to_owned()],
             "en",
-            &gpu_16,
+            &gpu_24,
             3 * GIB,
         );
-        assert_eq!(ja_en[0].package.id, ModelAssetId::Plamo3Translate8bGguf);
-        assert!(ja_en[0].recommended);
+        assert_eq!(ja_en_24[0].package.id, ModelAssetId::Plamo3Translate8bGguf);
+        assert_eq!(ja_en_24[0].memory_fit, MemoryFit::Comfortable);
+        assert!(ja_en_24[0].recommended);
 
-        // Chinese + Cantonese on 16 GiB GPU: Hy-MT3 7B covers yue and leads; PLaMo-3 is demoted.
-        let zh_yue = rank_local_models(
+        // Chinese + Cantonese on 24 GiB GPU: Hy-MT3 7B covers yue and leads; PLaMo-3 is demoted.
+        let zh_yue_24 = rank_local_models(
             &mt_packages,
             ModelCapability::Translation,
             &["yue".to_owned()],
             "zh",
-            &gpu_16,
+            &gpu_24,
             3 * GIB,
         );
-        assert_eq!(zh_yue[0].package.id, ModelAssetId::HyMt37bGguf);
-        let plamo8_pos = zh_yue
+        assert_eq!(zh_yue_24[0].package.id, ModelAssetId::HyMt37bGguf);
+        let plamo8_pos = zh_yue_24
             .iter()
             .position(|m| m.package.id == ModelAssetId::Plamo3Translate8bGguf)
             .unwrap();
-        let hymt3_small_pos = zh_yue
+        let hymt3_small_pos = zh_yue_24
             .iter()
             .position(|m| m.package.id == ModelAssetId::HyMt318bGguf)
             .unwrap();
         assert!(hymt3_small_pos < plamo8_pos);
 
-        // Balanced on 8 GiB GPU with 3 GiB ASR used: Hy-MT3 1.8B (50 langs, 85%) wins over PLaMo-3 2B (34 langs, 85%).
-        let gpu_8 = cuda_gpu(8);
+        // On a 16 GiB GPU with 3 GiB ASR used, 7B/8B models would leave only ~6.5 GiB for games,
+        // so they are marked Tight and 1.8B/2B models with comfortable gaming headroom rank first.
+        let en_ja_zh_16 = rank_local_models(
+            &mt_packages,
+            ModelCapability::Translation,
+            &["en".to_owned(), "ja".to_owned(), "zh".to_owned()],
+            "zh",
+            &gpu_16,
+            3 * GIB,
+        );
+        assert_eq!(
+            en_ja_zh_16[0].package.id,
+            ModelAssetId::Plamo3Translate2bGguf
+        );
+        assert_eq!(en_ja_zh_16[0].memory_fit, MemoryFit::Comfortable);
+        assert_eq!(en_ja_zh_16[1].package.id, ModelAssetId::HyMt318bGguf);
+        assert_eq!(en_ja_zh_16[1].memory_fit, MemoryFit::Comfortable);
+        let hymt3_7b_entry = en_ja_zh_16
+            .iter()
+            .find(|m| m.package.id == ModelAssetId::HyMt37bGguf)
+            .unwrap();
+        assert_eq!(hymt3_7b_entry.memory_fit, MemoryFit::Tight);
+
+        // On the same 16 GiB GPU with 0 GiB CPU ASR (SenseVoice), 7B leaves ~9.5 GiB -> Comfortable.
+        let cpu_asr_16 = rank_local_models(
+            &mt_packages,
+            ModelCapability::Translation,
+            &[],
+            "zh",
+            &gpu_16,
+            0,
+        );
+        assert_eq!(cpu_asr_16[0].package.id, ModelAssetId::HyMt37bGguf);
+        assert_eq!(cpu_asr_16[0].memory_fit, MemoryFit::Comfortable);
+
+        // On a 12 GiB GPU with 3 GiB ASR used, 1.8B/2B models stay Comfortable while 7B/8B are Tight.
+        let balanced_12 = rank_local_models(
+            &mt_packages,
+            ModelCapability::Translation,
+            &[],
+            "zh",
+            &gpu_12,
+            3 * GIB,
+        );
+        assert_eq!(balanced_12[0].package.id, ModelAssetId::HyMt318bGguf);
+        assert_eq!(balanced_12[0].memory_fit, MemoryFit::Comfortable);
+        let hymt3_7b_12 = balanced_12
+            .iter()
+            .find(|m| m.package.id == ModelAssetId::HyMt37bGguf)
+            .unwrap();
+        assert_eq!(hymt3_7b_12.memory_fit, MemoryFit::Tight);
+
+        // Balanced on 8 GiB GPU with 3 GiB ASR used: Hy-MT3 1.8B (100 langs, 85%) wins over PLaMo-3 2B (34 langs, 85%).
         let balanced_8 = rank_local_models(
             &mt_packages,
             ModelCapability::Translation,
@@ -1071,16 +1184,43 @@ mod tests {
             3 * GIB,
         );
         assert_eq!(balanced_8[0].package.id, ModelAssetId::HyMt318bGguf);
+        assert_eq!(balanced_8[0].memory_fit, MemoryFit::Comfortable);
+        let hymt3_7b_8 = balanced_8
+            .iter()
+            .find(|m| m.package.id == ModelAssetId::HyMt37bGguf)
+            .unwrap();
+        assert_eq!(hymt3_7b_8.memory_fit, MemoryFit::Exceeds);
     }
 
     #[test]
     fn mandarin_and_cantonese_promote_firered_on_high_vram_gpu() {
         let spoken = vec!["zh".to_owned(), "yue".to_owned()];
-        let gpu = cuda_gpu(16);
+        let gpu_24 = cuda_gpu(24);
         let asr_packages = model_packages_for_provider("qwen3-gguf", ModelCapability::Asr);
-        let ranked_asr = rank_local_models(&asr_packages, ModelCapability::Asr, &spoken, "en", &gpu, 0);
+        let ranked_asr =
+            rank_local_models(&asr_packages, ModelCapability::Asr, &spoken, "en", &gpu_24, 2 * GIB);
         assert_eq!(ranked_asr[0].package.id, ModelAssetId::FireRedAsr2AedOnnx);
+        assert_eq!(ranked_asr[0].memory_fit, MemoryFit::Comfortable);
         assert!(ranked_asr[0].recommended);
+
+        // On a 16 GiB GPU when local translation already uses ~2.2 GiB, FireRedASR2 (6 GiB)
+        // leaves <8 GiB for games and is marked Tight, so Qwen3-ASR 1.7B stays recommended.
+        let gpu_16 = cuda_gpu(16);
+        let ranked_16 = rank_local_models(
+            &asr_packages,
+            ModelCapability::Asr,
+            &spoken,
+            "en",
+            &gpu_16,
+            (2.2 * GIB as f64) as u64,
+        );
+        assert_eq!(ranked_16[0].package.id, ModelAssetId::Qwen3AsrGguf);
+        assert_eq!(ranked_16[0].memory_fit, MemoryFit::Comfortable);
+        let firered_16 = ranked_16
+            .iter()
+            .find(|m| m.package.id == ModelAssetId::FireRedAsr2AedOnnx)
+            .unwrap();
+        assert_eq!(firered_16.memory_fit, MemoryFit::Tight);
     }
 
     #[test]

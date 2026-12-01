@@ -157,7 +157,8 @@ impl AvatarPlugin {
                         );
                     });
                     ui.horizontal(|ui| {
-                        ui.label(tr(language, "Display seconds"));
+                        ui.label(tr(language, "Duration"))
+                            .on_hover_text(tr(language, "Display seconds"));
                         components::number_input(
                             ui,
                             &mut self.settings.message_seconds,

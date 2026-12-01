@@ -118,6 +118,14 @@ impl NavigationState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavigationUpdateAction {
+    Download,
+    Install,
+    OpenSettings,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn render_sidebar(
     ui: &mut egui::Ui,
     navigation: &mut NavigationState,
@@ -127,17 +135,21 @@ pub fn render_sidebar(
     onboarding_page: &mut usize,
     language: crate::i18n::UiLanguage,
     expand_factor: f32,
-) {
+    update_state: Option<&crate::app_update::AppUpdateState>,
+) -> Option<NavigationUpdateAction> {
     use egui::include_image;
 
     let icon_guide =
         include_image!("../../../crates/xrtranslate-client-core/resources/icons/guide.svg");
+    let icon_update =
+        include_image!("../../../crates/xrtranslate-client-core/resources/icons/import.svg");
     let icon_expand =
         include_image!("../../../crates/xrtranslate-client-core/resources/icons/chevron-right.svg");
     let icon_collapse =
         include_image!("../../../crates/xrtranslate-client-core/resources/icons/chevron-left.svg");
 
     let compact_height = ui.available_height() < 500.0;
+    let mut update_action = None;
 
     ui.vertical(|ui| {
         ui.add_space(if compact_height { 6.0 } else { 12.0 });
@@ -243,6 +255,20 @@ pub fn render_sidebar(
                 components::wavy_divider_black_shadow(ui);
                 ui.add_space(if compact_height { 4.0 } else { 12.0 });
 
+                if let Some(state) = update_state.filter(|state| state.is_prominent()) {
+                    if let Some(action) = sidebar_update_button(
+                        ui,
+                        state,
+                        icon_update,
+                        language,
+                        expand_factor,
+                        compact_height,
+                    ) {
+                        update_action = Some(action);
+                    }
+                    ui.add_space(if compact_height { 2.0 } else { 4.0 });
+                }
+
                 guide_button_animated(
                     ui,
                     language,
@@ -265,6 +291,131 @@ pub fn render_sidebar(
                 }
             });
     });
+    update_action
+}
+
+fn update_button_copy(
+    state: &crate::app_update::AppUpdateState,
+    language: crate::i18n::UiLanguage,
+) -> Option<(String, String, NavigationUpdateAction)> {
+    use crate::app_update::AppUpdateState;
+    match state {
+        AppUpdateState::Available(info) => Some((
+            format!("{} v{}", crate::i18n::tr(language, "Update"), info.version),
+            format!(
+                "{} · v{}",
+                crate::i18n::tr(language, "Download Update"),
+                info.version
+            ),
+            NavigationUpdateAction::Download,
+        )),
+        AppUpdateState::Ready(info) => Some((
+            crate::i18n::tr(
+                language,
+                if cfg!(target_os = "android") {
+                    "Install"
+                } else {
+                    "Install and restart"
+                },
+            )
+            .to_string(),
+            format!(
+                "{} · v{}",
+                crate::i18n::tr(language, "Ready to install"),
+                info.version
+            ),
+            NavigationUpdateAction::Install,
+        )),
+        AppUpdateState::Downloading {
+            downloaded, total, ..
+        } => {
+            let label = if *total > 0 {
+                let percent = (*downloaded as f64 / *total as f64 * 100.0).clamp(0.0, 100.0);
+                format!(
+                    "{} {:.0}%",
+                    crate::i18n::tr(language, "Downloading..."),
+                    percent
+                )
+            } else {
+                crate::i18n::tr(language, "Downloading...").to_string()
+            };
+            let tooltip = format!(
+                "{}\n{} / {}",
+                crate::i18n::tr(language, "Downloading..."),
+                components::format_file_size(*downloaded),
+                components::format_file_size(*total)
+            );
+            Some((label, tooltip, NavigationUpdateAction::OpenSettings))
+        }
+        AppUpdateState::Installing => Some((
+            crate::i18n::tr(language, "Installing...").to_string(),
+            crate::i18n::tr(language, "Installing...").to_string(),
+            NavigationUpdateAction::OpenSettings,
+        )),
+        _ => None,
+    }
+}
+
+fn sidebar_update_button(
+    ui: &mut egui::Ui,
+    state: &crate::app_update::AppUpdateState,
+    icon: egui::ImageSource<'static>,
+    language: crate::i18n::UiLanguage,
+    expand_factor: f32,
+    compact_height: bool,
+) -> Option<NavigationUpdateAction> {
+    let (label, tooltip, action) = update_button_copy(state, language)?;
+    let id = ui.make_persistent_id("sidebar_update_btn");
+    let hovered = ui.memory(|memory| {
+        memory
+            .data
+            .get_temp::<bool>(id.with("hover_state"))
+            .unwrap_or(false)
+    });
+    let hover = animation::AnimationSystem::hover(ui.ctx(), id.with("hover"), hovered);
+    let fill = theme::primary().gamma_multiply(0.11 + 0.08 * hover);
+    let stroke = Stroke::new(1.0, theme::primary().gamma_multiply(0.32 + 0.25 * hover));
+    let foreground = theme::primary();
+
+    let v_padding = if compact_height { 4 } else { 8 };
+    let response = Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(
+            (12.0 * expand_factor + 8.0 * (1.0 - expand_factor)).round() as i8,
+            v_padding,
+        ))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if expand_factor < 0.2 {
+                    ui.add_space(((ui.available_width() - 16.0) / 2.0).max(0.0));
+                }
+                ui.add(
+                    egui::Image::new(icon)
+                        .fit_to_exact_size(egui::vec2(16.0, 16.0))
+                        .tint(foreground),
+                );
+                if expand_factor > 0.1 {
+                    ui.add_space(10.0 * ((expand_factor - 0.1) / 0.9).clamp(0.0, 1.0));
+                    ui.label(RichText::new(&label).color(foreground).size(13.0).strong());
+                }
+            });
+        })
+        .response
+        .interact(egui::Sense::click())
+        .on_hover_text(tooltip);
+
+    ui.memory_mut(|memory| {
+        memory
+            .data
+            .insert_temp(id.with("hover_state"), response.hovered());
+    });
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.clicked().then_some(action)
 }
 
 fn sidebar_text_button(
@@ -697,6 +848,7 @@ fn navigation_entries(
     entries
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_top_navigation(
     ui: &mut egui::Ui,
     navigation: &mut NavigationState,
@@ -705,16 +857,22 @@ pub fn render_top_navigation(
     first_run: &mut bool,
     onboarding_page: &mut usize,
     language: crate::i18n::UiLanguage,
-) {
+    update_state: Option<&crate::app_update::AppUpdateState>,
+) -> Option<NavigationUpdateAction> {
     let previous = ui
         .ctx()
         .data(|data| data.get_temp::<Page>(egui::Id::unique("top_navigation_selected")));
     let selected_before = navigation.page;
     let icons_only = ui.available_width() < 600.0;
+    let update_copy = update_state
+        .filter(|state| state.is_prominent())
+        .and_then(|state| update_button_copy(state, language));
+    let mut update_action = None;
+    let trailing_width = if update_copy.is_some() { 96.0 } else { 48.0 };
     ui.horizontal(|ui| {
         egui::ScrollArea::horizontal()
             .id_salt("top_navigation")
-            .max_width((ui.available_width() - 48.0).max(0.0))
+            .max_width((ui.available_width() - trailing_width).max(0.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for entry in navigation_entries(plugins, tts_configured) {
@@ -743,6 +901,26 @@ pub fn render_top_navigation(
                     }
                 });
             });
+        if let Some((_, tooltip, action)) = update_copy {
+            let icon = egui::Image::new(egui::include_image!(
+                "../../../crates/xrtranslate-client-core/resources/icons/import.svg"
+            ))
+            .fit_to_exact_size(egui::vec2(16.0, 16.0))
+            .tint(theme::primary());
+            if ui
+                .add(
+                    egui::Button::image(icon)
+                        .fill(theme::primary().gamma_multiply(0.12))
+                        .stroke(Stroke::new(1.0, theme::primary().gamma_multiply(0.35)))
+                        .min_size(egui::vec2(40.0, 40.0))
+                        .corner_radius(16),
+                )
+                .on_hover_text(tooltip)
+                .clicked()
+            {
+                update_action = Some(action);
+            }
+        }
         let menu_button = ui.add(
             egui::Button::new(RichText::new("…").size(15.0).strong())
                 .min_size(egui::vec2(if icons_only { 40.0 } else { 0.0 }, 40.0))
@@ -815,4 +993,5 @@ pub fn render_top_navigation(
     ui.ctx().data_mut(|data| {
         data.insert_temp(egui::Id::unique("top_navigation_selected"), selected_before)
     });
+    update_action
 }

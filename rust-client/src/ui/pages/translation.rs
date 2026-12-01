@@ -277,8 +277,9 @@ fn render_translation_controls(app: &mut crate::XRTranslateApp, ui: &mut egui::U
                     crate::feature_access::Feature::FloatingSubtitles,
                     app.ui_language,
                     &mut floating_enabled,
-                    crate::i18n::tr(app.ui_language, "Floating subtitles"),
+                    crate::i18n::tr(app.ui_language, "Subtitles"),
                 )
+                .on_hover_text(crate::i18n::tr(app.ui_language, "Floating subtitles"))
                 .changed()
                 {
                     app.set_floating_subtitles_enabled(floating_enabled);
@@ -420,7 +421,7 @@ fn render_translation_controls(app: &mut crate::XRTranslateApp, ui: &mut egui::U
                         Some(xrtranslate_protocol::VoiceClonePhase::Registering) => {
                             crate::i18n::tr(app.ui_language, "Creating voice…").into()
                         }
-                        _ => crate::i18n::tr(app.ui_language, "Clone microphone voice").into(),
+                        _ => crate::i18n::tr(app.ui_language, "Clone voice").into(),
                     };
                     let enabled = app.host_channels().any(|channel| {
                         channel.source == CaptureSource::Microphone && channel.capturing
@@ -535,11 +536,14 @@ fn render_input_adaptation(
         );
         preprocessing_action = preprocessing_response.action;
         let mode = ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            components::setting_label_icon(ui, components::recognition_mode_icon());
             ui.label(
-                egui::RichText::new(recognition_mode)
+                egui::RichText::new(crate::i18n::tr(language, "Mode"))
                     .color(crate::ui::theme::text_strong())
                     .strong(),
-            );
+            )
+            .on_hover_text(recognition_mode);
             let previous = recognition.continuous_recognition;
             let selected_mode = if recognition.continuous_recognition {
                 pseudo_streaming
@@ -573,30 +577,99 @@ fn render_input_adaptation(
             }),
             mode.response.rect,
         );
-        let background_response = components::modern_slider_f32(
-            ui,
+        let speaker_label = |mode: xrtranslate_protocol::SpeakerSeparation| match mode {
+            xrtranslate_protocol::SpeakerSeparation::Off => crate::i18n::tr(language, "Off"),
+            xrtranslate_protocol::SpeakerSeparation::Conservative => {
+                crate::i18n::tr(language, "Gentle")
+            }
+            xrtranslate_protocol::SpeakerSeparation::Balanced => {
+                crate::i18n::tr(language, "Standard")
+            }
+            xrtranslate_protocol::SpeakerSeparation::Sensitive => {
+                crate::i18n::tr(language, "Sensitive")
+            }
+        };
+        let speaker_hint = |mode: xrtranslate_protocol::SpeakerSeparation| match mode {
+            xrtranslate_protocol::SpeakerSeparation::Off => {
+                crate::i18n::tr(language, "Off (Single speaker)")
+            }
+            xrtranslate_protocol::SpeakerSeparation::Conservative => {
+                crate::i18n::tr(language, "Gentle (No mid-sentence cuts)")
+            }
+            xrtranslate_protocol::SpeakerSeparation::Balanced => {
+                crate::i18n::tr(language, "Standard")
+            }
+            xrtranslate_protocol::SpeakerSeparation::Sensitive => {
+                crate::i18n::tr(language, "Sensitive (Fast multi-speaker)")
+            }
+        };
+        let speaker_separation_changed = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                components::setting_label_icon(ui, components::speaker_separation_icon());
+                ui.label(
+                    egui::RichText::new(crate::i18n::tr(language, "Speakers"))
+                        .color(crate::ui::theme::text_strong())
+                        .strong(),
+                )
+                .on_hover_text(crate::i18n::tr(language, "Speaker separation:"));
+                let previous = recognition.speaker_separation;
+                let selected_text = speaker_label(recognition.speaker_separation);
+                components::combobox_ui(ui, ("speaker_separation", source), selected_text, |ui| {
+                    for option in [
+                        xrtranslate_protocol::SpeakerSeparation::Off,
+                        xrtranslate_protocol::SpeakerSeparation::Conservative,
+                        xrtranslate_protocol::SpeakerSeparation::Balanced,
+                        xrtranslate_protocol::SpeakerSeparation::Sensitive,
+                    ] {
+                        components::selectable_value(
+                            ui,
+                            &mut recognition.speaker_separation,
+                            option,
+                            speaker_label(option),
+                        )
+                        .on_hover_text(speaker_hint(option));
+                    }
+                });
+                recognition.speaker_separation != previous
+            })
+            .inner;
+        let background_response = components::ModernSlider::new(
+            crate::i18n::tr(language, "Filter"),
             &mut recognition.background_noise,
             0.05..=0.8,
             0.30,
-            filter_strength,
-            &[],
-        );
+        )
+        .record_label(filter_strength)
+        .tooltip(filter_strength)
+        .icon(components::filter_strength_icon())
+        .step(0.01)
+        .precision(2)
+        .show(ui);
         let background_changed = background_response.drag_stopped()
             || (background_response.changed() && !background_response.dragged());
         let pause_changed = if recognition.continuous_recognition {
             false
         } else {
-            let response = components::modern_slider_f32(
-                ui,
+            let response = components::ModernSlider::new(
+                crate::i18n::tr(language, "Silence"),
                 &mut recognition.pause_tolerance,
                 0.0..=1.0,
                 crate::client_settings::DEFAULT_PAUSE_TOLERANCE,
-                pause_tolerance,
-                &[],
-            );
+            )
+            .record_label(pause_tolerance)
+            .tooltip(pause_tolerance)
+            .icon(components::pause_tolerance_icon())
+            .step(0.01)
+            .precision(2)
+            .show(ui);
             response.drag_stopped() || (response.changed() && !response.dragged())
         };
-        preprocessing_changed || mode_changed || background_changed || pause_changed
+        preprocessing_changed
+            || mode_changed
+            || speaker_separation_changed
+            || background_changed
+            || pause_changed
     };
     if changed {
         app.set_audio_adaptation(source);

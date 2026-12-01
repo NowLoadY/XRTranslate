@@ -63,6 +63,7 @@ struct RuntimePlan {
     llama_cpp: Option<RuntimeSelection>,
     onnx: Option<OnnxRuntimeSelection>,
     downloads: Vec<RuntimeDownload>,
+    updating_existing_runtime: bool,
     marker_ready: bool,
     requirements: RuntimeRequirements,
     model_assets: Vec<xrtranslate_assets::ModelAssetId>,
@@ -420,6 +421,13 @@ impl RuntimeInstaller {
         self.cancellation = Some(cancellation);
         self.active_project_root = Some(project_root);
         Ok(())
+    }
+
+    #[must_use]
+    pub fn is_updating_existing_runtime(&self) -> bool {
+        self.selection
+            .as_ref()
+            .is_some_and(|plan| plan.updating_existing_runtime)
     }
 
     #[must_use]
@@ -2671,7 +2679,7 @@ fn configured_runtime_plan(
         })
         .flatten();
     #[cfg(target_os = "android")]
-    let (llama_cpp, onnx, downloads, marker_ready) = {
+    let (llama_cpp, onnx, downloads, updating_existing_runtime, marker_ready) = {
         let executable = crate::android::native_executable("llama-server");
         let core = crate::android::native_executable("onnxruntime");
         let marker_ready = crate::android::resources_ready()
@@ -2686,10 +2694,10 @@ fn configured_runtime_plan(
             fallback_reason: None,
             min_build: requirements.min_llama_cpp_build,
         });
-        (llama_cpp, None, Vec::new(), marker_ready)
+        (llama_cpp, None, Vec::new(), false, marker_ready)
     };
     #[cfg(not(target_os = "android"))]
-    let (llama_cpp, onnx, downloads, marker_ready) = {
+    let (llama_cpp, onnx, downloads, updating_existing_runtime, marker_ready) = {
         let layout = config.runtime_layout(project_root);
         let required_model_vram_bytes = required_local_model_vram_bytes(&config);
         let eligible_nvidia = hardware.nvidia.as_ref().filter(|_| {
@@ -2763,6 +2771,12 @@ fn configured_runtime_plan(
         };
         let runtime_downloads =
             missing_runtime_downloads(project_root, llama_cpp.as_ref(), onnx.as_ref());
+        let updating_existing_runtime = planned_downloads_update_existing_runtime(
+            &layout,
+            llama_cpp.as_ref(),
+            onnx.as_ref(),
+            &runtime_downloads,
+        );
         let cpu_from_provider = bundled_cpu::provider_download_supplies_cpu_core(
             &config,
             onnx.as_ref(),
@@ -2774,7 +2788,6 @@ fn configured_runtime_plan(
         let marker_ready =
             runtime_marker_matches_plan(project_root, llama_cpp.as_ref(), onnx.as_ref());
         if blocking_error.is_none() && downloads.is_empty() && marker_ready {
-            let layout = config.runtime_layout(project_root);
             prune_superseded_managed_runtimes(
                 &layout,
                 project_root,
@@ -2783,18 +2796,84 @@ fn configured_runtime_plan(
                 onnx.as_ref(),
             );
         }
-        (llama_cpp, onnx, downloads, marker_ready)
+        (
+            llama_cpp,
+            onnx,
+            downloads,
+            updating_existing_runtime,
+            marker_ready,
+        )
     };
     Ok(RuntimePlan {
         llama_cpp,
         onnx,
         downloads,
+        updating_existing_runtime,
         marker_ready,
         requirements,
         model_assets,
         local_models,
         blocking_error,
     })
+}
+
+#[cfg(any(not(target_os = "android"), test))]
+fn planned_downloads_update_existing_runtime(
+    layout: &RuntimeLayout,
+    llama: Option<&RuntimeSelection>,
+    onnx: Option<&OnnxRuntimeSelection>,
+    downloads: &[RuntimeDownload],
+) -> bool {
+    if downloads.is_empty() {
+        return false;
+    }
+    let queued = |archive_name: &str| {
+        downloads
+            .iter()
+            .any(|download| download.archive_name == archive_name)
+    };
+    let runtime_root = layout.runtime_root();
+    if let Some(selection) = llama {
+        for asset in &selection.assets {
+            if !queued(&asset.name) {
+                continue;
+            }
+            if asset.kind == LlamaCppAssetKind::CudaRuntime {
+                if directory_has_managed_subdirs(&runtime_root.join("cuda"), &[]) {
+                    return true;
+                }
+            } else if layout.llama_cpp_directory().is_dir() {
+                return true;
+            }
+        }
+    }
+    if let Some(selection) = onnx {
+        if selection
+            .cuda_runtime
+            .as_ref()
+            .is_some_and(|asset| queued(&asset.name))
+            && directory_has_managed_subdirs(&runtime_root.join("cuda"), &[])
+        {
+            return true;
+        }
+        if selection
+            .provider
+            .as_ref()
+            .is_some_and(|asset| queued(&asset.name))
+            && directory_has_managed_subdirs(&runtime_root.join("onnxruntime"), &["cpu"])
+        {
+            return true;
+        }
+        if selection
+            .cudnn
+            .as_ref()
+            .is_some_and(|asset| queued(&asset.name))
+            && directory_has_managed_subdirs(&runtime_root.join("cudnn"), &[])
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(any(not(target_os = "android"), test))]
@@ -3993,6 +4072,7 @@ mod download_lifecycle_tests {
             llama_cpp: None,
             onnx: None,
             downloads: Vec::new(),
+            updating_existing_runtime: false,
             marker_ready: false,
             requirements: RuntimeRequirements::default(),
             model_assets: Vec::new(),
@@ -4473,6 +4553,20 @@ mod download_lifecycle_tests {
         assert_eq!(downloads.len(), 1);
         assert_eq!(downloads[0].archive_name, server_asset.name);
         assert!(downloads[0].label.contains("b12887"));
+        assert!(planned_downloads_update_existing_runtime(
+            &layout,
+            Some(&need_11500),
+            None,
+            &downloads,
+        ));
+        let fresh_root = tempfile::tempdir().unwrap();
+        let fresh_layout = RuntimeLayout::for_project_root(fresh_root.path());
+        assert!(!planned_downloads_update_existing_runtime(
+            &fresh_layout,
+            Some(&need_11500),
+            None,
+            &downloads,
+        ));
 
         // 4. After upgrading receipt to b12887, readiness succeeds for min_build Some(11500).
         record_archive_receipt(

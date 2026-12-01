@@ -66,8 +66,9 @@ impl StableIdentityTracker {
         tracker: &mut OnlineSpeakerTracker,
         embedding: &[f32],
         observed_at: usize,
-        window_samples: usize,
+        min_evidence_span: usize,
         required_observations: usize,
+        allow_mid_utterance_cut: bool,
     ) -> Result<StableIdentityDecision, SpeakerError> {
         let observation = tracker.observe(embedding, self.current.is_some())?;
 
@@ -87,6 +88,13 @@ impl StableIdentityTracker {
             }
         }
 
+        if !allow_mid_utterance_cut
+            && let Some(current) = self.current.clone()
+        {
+            self.pending = None;
+            return Ok(StableIdentityDecision::Continues(current));
+        }
+
         let consistency_threshold = tracker.config.similarity_threshold;
         match &mut self.pending {
             Some(candidate)
@@ -103,12 +111,8 @@ impl StableIdentityTracker {
         }
 
         let candidate = self.pending.as_ref().expect("candidate was just created");
-        // Two overlapping windows still contain independently arrived speech.
-        // Requiring three quarters of a window made normal conversational
-        // turns wait for a third inference even after two coherent results.
-        let minimum_evidence_span = window_samples.saturating_mul(3) / 8;
         if candidate.observations < required_observations.max(2)
-            || observed_at.saturating_sub(candidate.first_observed_at) < minimum_evidence_span
+            || observed_at.saturating_sub(candidate.first_observed_at) < min_evidence_span
         {
             return Ok(StableIdentityDecision::Pending);
         }

@@ -2888,8 +2888,51 @@ pub fn sub_sidebar<T: Copy + PartialEq>(
     );
 }
 
+pub fn audio_processing_icon() -> egui::ImageSource<'static> {
+    egui::include_image!("../../resources/icons/audio-processing.svg")
+}
+
+pub fn recognition_mode_icon() -> egui::ImageSource<'static> {
+    egui::include_image!("../../resources/icons/recognition-mode.svg")
+}
+
+pub fn speaker_separation_icon() -> egui::ImageSource<'static> {
+    egui::include_image!("../../resources/icons/speaker-separation.svg")
+}
+
+pub fn filter_strength_icon() -> egui::ImageSource<'static> {
+    egui::include_image!("../../resources/icons/filter-strength.svg")
+}
+
+pub fn pause_tolerance_icon() -> egui::ImageSource<'static> {
+    egui::include_image!("../../resources/icons/pause-tolerance.svg")
+}
+
+pub fn microphone_icon() -> egui::ImageSource<'static> {
+    egui::include_image!("../../resources/icons/microphone.svg")
+}
+
+pub fn system_audio_icon() -> egui::ImageSource<'static> {
+    egui::include_image!("../../resources/icons/system-audio.svg")
+}
+
+pub fn text_input_icon() -> egui::ImageSource<'static> {
+    egui::include_image!("../../resources/icons/text.svg")
+}
+
+pub fn setting_label_icon(ui: &mut Ui, icon: egui::ImageSource<'_>) {
+    ui.add(
+        egui::Image::new(icon)
+            .fit_to_exact_size(Vec2::splat(15.5))
+            .tint(theme::text_strong()),
+    );
+}
+
 pub struct ModernSlider<'a, Num: egui::emath::Numeric> {
     label: &'a str,
+    record_label: Option<&'a str>,
+    tooltip: Option<&'a str>,
+    icon: Option<egui::ImageSource<'a>>,
     value: &'a mut Num,
     range: std::ops::RangeInclusive<Num>,
     default: Num,
@@ -2912,6 +2955,9 @@ impl<'a, Num: egui::emath::Numeric> ModernSlider<'a, Num> {
     ) -> Self {
         Self {
             label,
+            record_label: None,
+            tooltip: None,
+            icon: None,
             value,
             range,
             default,
@@ -2924,6 +2970,21 @@ impl<'a, Num: egui::emath::Numeric> ModernSlider<'a, Num> {
             label_width: None,
             value_badge: None,
         }
+    }
+
+    pub fn record_label(mut self, label: &'a str) -> Self {
+        self.record_label = Some(label);
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: &'a str) -> Self {
+        self.tooltip = Some(tooltip);
+        self
+    }
+
+    pub fn icon(mut self, icon: egui::ImageSource<'a>) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     pub fn step(mut self, step: f64) -> Self {
@@ -2970,22 +3031,34 @@ impl<'a, Num: egui::emath::Numeric> ModernSlider<'a, Num> {
         ui.horizontal(|ui| {
             let available = ui.available_width();
             let is_narrow = available < 280.0;
-            let default_label_w = if is_narrow { 85.0 } else { 110.0 };
-            let label_w = self.label_width.unwrap_or(default_label_w);
+            let default_label_w = if is_narrow { 72.0 } else { 88.0 };
+            let icon_extra = if self.icon.is_some() { 22.0 } else { 0.0 };
+            let label_w = self.label_width.unwrap_or(default_label_w + icon_extra);
 
-            if !self.label.is_empty() {
-                ui.allocate_ui_with_layout(
-                    Vec2::new(label_w, 20.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.label(
-                            egui::RichText::new(self.label)
-                                .color(crate::ui::theme::text_strong())
-                                .size(if is_narrow { 12.0 } else { 13.0 })
-                                .strong(),
-                        );
-                    },
-                );
+            if !self.label.is_empty() || self.icon.is_some() {
+                let label_resp = ui
+                    .allocate_ui_with_layout(
+                        Vec2::new(label_w, 20.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if let Some(icon) = self.icon {
+                                setting_label_icon(ui, icon);
+                            }
+                            if !self.label.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(self.label)
+                                        .color(crate::ui::theme::text_strong())
+                                        .size(if is_narrow { 12.0 } else { 13.0 })
+                                        .strong(),
+                                );
+                            }
+                        },
+                    )
+                    .response;
+                if let Some(tooltip) = self.tooltip {
+                    label_resp.on_hover_text(tooltip);
+                }
             }
 
             let badge_text = if let Some((_, text)) = &self.value_badge {
@@ -3049,18 +3122,22 @@ impl<'a, Num: egui::emath::Numeric> ModernSlider<'a, Num> {
                 })
                 .inner;
 
-            let salt_str = self.id_salt.as_deref().unwrap_or(self.label);
+            let salt_str = self
+                .id_salt
+                .as_deref()
+                .or(self.record_label)
+                .unwrap_or(self.label);
             let salt = if salt_str.is_empty() {
                 "slider"
             } else {
                 salt_str
             };
             let slider_id = ui.make_persistent_id(salt);
-            let record_label = if self.label.is_empty() {
+            let record_label = self.record_label.unwrap_or(if self.label.is_empty() {
                 salt
             } else {
                 self.label
-            };
+            });
             use ui_director::egui::{Control, ControlAction, ElementKind, ElementValue};
             if let Some(ControlAction::Set(ElementValue::Number(value))) = Control::new(
                 record_label,

@@ -10,6 +10,7 @@ use eframe::egui;
 pub struct VrOverlayPageContext<'a> {
     pub language: crate::i18n::UiLanguage,
     pub status: &'a VrRuntimeStatus,
+    pub speaker_separation_available: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -88,7 +89,7 @@ fn render_header(
     ui.horizontal_wrapped(|ui| {
         for (label, enabled) in [
             ("Subtitles", &mut settings.captions_enabled),
-            ("Avatar in VR", &mut settings.avatar_enabled),
+            ("Avatar", &mut settings.avatar_enabled),
         ] {
             let label = tr(label);
             let width = ui
@@ -113,31 +114,28 @@ fn render_header(
         }
     });
     let english = lang == crate::i18n::UiLanguage::English;
-    if ui
-        .checkbox(
-            &mut settings.interaction_enabled,
-            if english {
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .checkbox(&mut settings.interaction_enabled, tr("Voice controls"))
+            .on_hover_text(if english {
                 "Spatial voice controls"
             } else {
                 "空间语音交互"
-            },
-        )
-        .changed()
-        && settings.interaction_enabled
-    {
-        settings.avatar_enabled = true;
-    }
-    if settings.interaction_enabled {
-        crate::ui::components::checkbox(
-            ui,
-            &mut settings.review_before_send,
-            if english {
-                "Review before sending to OSC"
-            } else {
-                "审核后发送 OSC 正文"
-            },
-        );
-    }
+            })
+            .changed()
+            && settings.interaction_enabled
+        {
+            settings.avatar_enabled = true;
+        }
+        if settings.interaction_enabled {
+            crate::ui::components::checkbox(ui, &mut settings.review_before_send, tr("Review OSC"))
+                .on_hover_text(if english {
+                    "Review before sending to OSC"
+                } else {
+                    "审核后发送 OSC 正文"
+                });
+        }
+    });
     crate::ui::notifications::observe_error(
         ui.ctx(),
         egui::Id::unique("steamvr_subtitles"),
@@ -170,7 +168,7 @@ fn render_position_card(
     let tr = |s| crate::i18n::tr(lang, s);
     card(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(tr("Position Controls")).strong());
+            ui.label(egui::RichText::new(tr("Position")).strong());
             if crate::ui::components::reset_button(ui, "vr_spatial_all_reset").clicked() {
                 settings.distance_meters = VrOverlaySettings::DEFAULT_DISTANCE;
                 settings.vertical_offset_meters = VrOverlaySettings::DEFAULT_VERTICAL_OFFSET;
@@ -179,44 +177,49 @@ fn render_position_card(
         });
         ui.add_space(6.0);
         ModernSlider::new(
-            &tr("Distance in Front"),
+            tr("Distance"),
             &mut settings.distance_meters,
             0.5..=2.5,
             VrOverlaySettings::DEFAULT_DISTANCE,
         )
+        .record_label(tr("Distance in Front"))
+        .tooltip(tr("Distance in Front"))
         .step(0.05)
         .precision(2)
         .suffix(" m")
         .id_salt("vr_dist")
-        .label_width(92.0)
+        .label_width(64.0)
         .show(ui);
-        crate::ui::components::CollapsingHeader::new(tr("Precise Position"))
+        crate::ui::components::CollapsingHeader::new(tr("Adjust"))
             .id_salt("vr_precise_position")
             .default_open(true)
             .show(ui, |ui| {
                 ModernSlider::new(
-                    &tr("Height Offset"),
+                    tr("Height"),
                     &mut settings.vertical_offset_meters,
                     -0.8..=0.4,
                     VrOverlaySettings::DEFAULT_VERTICAL_OFFSET,
                 )
+                .tooltip(tr("Height Offset"))
                 .step(0.02)
                 .precision(2)
                 .suffix(" m")
                 .id_salt("vr_v_offset")
-                .label_width(92.0)
+                .label_width(64.0)
                 .show(ui);
                 ModernSlider::new(
-                    &tr("Overlay Width"),
+                    tr("Width"),
                     &mut settings.overlay_width_meters,
                     0.3..=1.5,
                     VrOverlaySettings::DEFAULT_OVERLAY_WIDTH,
                 )
+                .record_label(tr("Overlay Width"))
+                .tooltip(tr("Overlay Width"))
                 .step(0.02)
                 .precision(2)
                 .suffix(" m")
                 .id_salt("vr_width")
-                .label_width(92.0)
+                .label_width(64.0)
                 .show(ui);
             });
     });
@@ -226,11 +229,12 @@ fn render_display_card(
     settings: &mut VrOverlaySettings,
     ui: &mut egui::Ui,
     lang: crate::i18n::UiLanguage,
+    speaker_separation_available: bool,
 ) {
     let tr = |s| crate::i18n::tr(lang, s);
     card(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(tr("Display Settings")).strong());
+            ui.label(egui::RichText::new(tr("Display")).strong());
             if crate::ui::components::reset_button(ui, "vr_display_all_reset").clicked() {
                 settings.max_items = VrOverlaySettings::DEFAULT_MAX_ITEMS;
                 settings.bilingual = true;
@@ -242,17 +246,27 @@ fn render_display_card(
         });
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(tr("Max Subtitle Count"));
+            ui.label(tr("Max")).on_hover_text(tr("Max Subtitle Count"));
             for count in 1..=5 {
                 components::selectable_value(ui, &mut settings.max_items, count, count.to_string());
             }
         });
         ui.horizontal_wrapped(|ui| {
-            crate::ui::components::checkbox(ui, &mut settings.bilingual, tr("Bilingual Subtitles"));
-            crate::ui::components::checkbox(ui, &mut settings.show_speaker, tr("Speaker numbers"));
+            crate::ui::components::checkbox(ui, &mut settings.bilingual, tr("Bilingual"))
+                .on_hover_text(tr("Bilingual Subtitles"));
+            ui.add_enabled_ui(speaker_separation_available, |ui| {
+                let mut shown = speaker_separation_available && settings.show_speaker;
+                let response = crate::ui::components::checkbox(ui, &mut shown, tr("ID"));
+                if speaker_separation_available && response.changed() {
+                    settings.show_speaker = shown;
+                }
+                response
+                    .on_hover_text(tr("Speaker numbers"))
+                    .on_disabled_hover_text(tr("Speaker separation is off in Translation."));
+            });
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label(tr("Font Size"));
+            ui.label(tr("Size")).on_hover_text(tr("Font Size"));
             let response = ui.add(
                 egui::DragValue::new(&mut settings.font_size)
                     .range(12.0..=36.0)
@@ -267,7 +281,7 @@ fn render_display_card(
                 response,
             );
             ui.add_space(8.0);
-            ui.label(tr("Display Duration"));
+            ui.label(tr("Duration")).on_hover_text(tr("Display Duration"));
             let response = ui.add(
                 egui::DragValue::new(&mut settings.display_timeout_seconds)
                     .range(3.0..=30.0)
@@ -283,7 +297,7 @@ fn render_display_card(
             );
         });
         ModernSlider::new(
-            &tr("Opacity"),
+            tr("Opacity"),
             &mut settings.opacity,
             0.2..=1.0,
             VrOverlaySettings::DEFAULT_OPACITY,
@@ -291,7 +305,7 @@ fn render_display_card(
         .step(0.01)
         .percentage(true)
         .id_salt("vr_opacity")
-        .label_width(92.0)
+        .label_width(64.0)
         .show(ui);
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
@@ -399,7 +413,7 @@ fn render_preview_card(
     let tr = |s| crate::i18n::tr(lang, s);
     card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(tr("Live Caption Preview")).strong());
+            ui.label(egui::RichText::new(tr("Preview")).strong());
             if context.status.cards.is_empty() {
                 ui.label(
                     egui::RichText::new(tr("Sample"))
@@ -408,7 +422,7 @@ fn render_preview_card(
                 );
             }
             if !context.status.cards.is_empty()
-                && crate::ui::components::secondary_button(ui, tr("Clear Subtitles")).clicked()
+                && crate::ui::components::secondary_button(ui, tr("Clear")).clicked()
             {
                 actions.push(VrOverlayUiAction::ClearSubtitles);
             }
@@ -447,7 +461,7 @@ fn render_combined_preview_and_position_card(
     let tr = |s| crate::i18n::tr(lang, s);
     card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(tr("Live Caption Preview")).strong());
+            ui.label(egui::RichText::new(tr("Preview")).strong());
             if context.status.cards.is_empty() {
                 ui.label(
                     egui::RichText::new(tr("Sample"))
@@ -461,7 +475,7 @@ fn render_combined_preview_and_position_card(
                 settings.overlay_width_meters = VrOverlaySettings::DEFAULT_OVERLAY_WIDTH;
             }
             if !context.status.cards.is_empty()
-                && crate::ui::components::secondary_button(ui, tr("Clear Subtitles")).clicked()
+                && crate::ui::components::secondary_button(ui, tr("Clear")).clicked()
             {
                 actions.push(VrOverlayUiAction::ClearSubtitles);
             }
@@ -487,43 +501,48 @@ fn render_combined_preview_and_position_card(
         };
         spatial_preview(ui, settings, cards, preview_height, lang);
         ModernSlider::new(
-            &tr("Distance in Front"),
+            tr("Distance"),
             &mut settings.distance_meters,
             0.5..=2.5,
             VrOverlaySettings::DEFAULT_DISTANCE,
         )
+        .record_label(tr("Distance in Front"))
+        .tooltip(tr("Distance in Front"))
         .step(0.05)
         .precision(2)
         .suffix(" m")
         .id_salt("vr_dist")
-        .label_width(92.0)
+        .label_width(64.0)
         .show(ui);
-        crate::ui::components::CollapsingHeader::new(tr("Precise Position"))
+        crate::ui::components::CollapsingHeader::new(tr("Adjust"))
             .id_salt("vr_precise_position")
             .show(ui, |ui| {
                 ModernSlider::new(
-                    &tr("Height Offset"),
+                    tr("Height"),
                     &mut settings.vertical_offset_meters,
                     -0.8..=0.4,
                     VrOverlaySettings::DEFAULT_VERTICAL_OFFSET,
                 )
+                .tooltip(tr("Height Offset"))
                 .step(0.02)
                 .precision(2)
                 .suffix(" m")
                 .id_salt("vr_v_offset")
-                .label_width(92.0)
+                .label_width(64.0)
                 .show(ui);
                 ModernSlider::new(
-                    &tr("Overlay Width"),
+                    tr("Width"),
                     &mut settings.overlay_width_meters,
                     0.3..=1.5,
                     VrOverlaySettings::DEFAULT_OVERLAY_WIDTH,
                 )
+                .record_label(tr("Overlay Width"))
+                .tooltip(tr("Overlay Width"))
                 .step(0.02)
                 .precision(2)
                 .suffix(" m")
                 .id_salt("vr_width")
-                .label_width(92.0)
+                .label_width(64.0)
                 .show(ui);
             });
     });
@@ -568,7 +587,12 @@ pub fn render(
                         .show(ui, |ui| {
                             render_position_card(settings, ui, lang);
                             ui.add_space(10.0);
-                            render_display_card(settings, ui, lang);
+                            render_display_card(
+                                settings,
+                                ui,
+                                lang,
+                                context.speaker_separation_available,
+                            );
                         });
                 },
             );
@@ -598,7 +622,12 @@ pub fn render(
                     230.0,
                 );
                 ui.add_space(12.0);
-                render_display_card(settings, ui, lang);
+                render_display_card(
+                    settings,
+                    ui,
+                    lang,
+                    context.speaker_separation_available,
+                );
             });
     }
 

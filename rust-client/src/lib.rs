@@ -2114,6 +2114,7 @@ impl XRTranslateApp {
             vad_threshold,
             vad_silence_ms: pause_tolerance_to_ms(recognition.pause_tolerance),
             continuous_recognition: recognition.continuous_recognition,
+            speaker_separation: recognition.speaker_separation,
             audio_source,
             finish_when_audio_ends,
             workload: if finish_when_audio_ends {
@@ -4817,6 +4818,7 @@ impl XRTranslateApp {
                     vad_threshold_for_background_noise(recognition.background_noise),
                     pause_tolerance_to_ms(recognition.pause_tolerance),
                     recognition.continuous_recognition,
+                    recognition.speaker_separation,
                     source_language.clone(),
                     target_language.clone(),
                 );
@@ -5628,6 +5630,8 @@ impl eframe::App for XRTranslateApp {
                 self.background_settings.opacity,
             );
         ui::theme::set_custom_background(ui.ctx(), custom_background);
+        self.show_available_update();
+        self.show_ready_update();
         if self.first_run {
             ui::tutorial::cancel(ui.ctx(), self);
             self.audio_system.set_audio_studio_metering(false);
@@ -5644,9 +5648,6 @@ impl eframe::App for XRTranslateApp {
             ui_director::egui::finish_frame(&self.current_page_route());
             return;
         }
-
-        self.show_available_update();
-        self.show_ready_update();
 
         let viewport_focused = ui.input(|input| input.viewport().focused.unwrap_or(true));
 
@@ -5677,6 +5678,9 @@ impl eframe::App for XRTranslateApp {
             let prev_page = self.navigation.page;
 
             // 1. Native Sidebar Panel (Animated width, full height)
+            let update_state = app_update::AppUpdateManager::is_supported()
+                .then(|| self.app_update_state().clone());
+            let mut nav_update_action = None;
             if ui.available_width() < 680.0 {
                 egui::Panel::top("navigation_panel")
                     .frame(
@@ -5689,7 +5693,7 @@ impl eframe::App for XRTranslateApp {
                             .inner_margin(8),
                     )
                     .show(ui, |ui| {
-                        ui::render_top_navigation(
+                        nav_update_action = ui::render_top_navigation(
                             ui,
                             &mut self.navigation,
                             &self.plugin_pages,
@@ -5697,7 +5701,8 @@ impl eframe::App for XRTranslateApp {
                             &mut self.first_run,
                             &mut self.onboarding_page,
                             self.ui_language,
-                        )
+                            update_state.as_ref(),
+                        );
                     });
             } else {
                 egui::Panel::left("sidebar_panel")
@@ -5717,7 +5722,7 @@ impl eframe::App for XRTranslateApp {
                             )),
                     )
                     .show(ui, |ui| {
-                        ui::render_sidebar(
+                        nav_update_action = ui::render_sidebar(
                             ui,
                             &mut self.navigation,
                             &self.plugin_pages,
@@ -5726,8 +5731,17 @@ impl eframe::App for XRTranslateApp {
                             &mut self.onboarding_page,
                             self.ui_language,
                             eased_expand,
+                            update_state.as_ref(),
                         );
                     });
+            }
+            match nav_update_action {
+                Some(ui::NavigationUpdateAction::Download) => self.download_update(),
+                Some(ui::NavigationUpdateAction::Install) => self.install_update_and_restart(),
+                Some(ui::NavigationUpdateAction::OpenSettings) => {
+                    self.navigation.open(Page::Settings);
+                }
+                None => {}
             }
             if self.navigation.collapsed != prev_collapsed || self.navigation.page != prev_page {
                 self.save_settings();

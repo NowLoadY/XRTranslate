@@ -65,6 +65,14 @@ impl AppUpdateState {
             Self::Checking | Self::Downloading { .. } | Self::Installing
         )
     }
+
+    #[must_use]
+    pub const fn is_prominent(&self) -> bool {
+        matches!(
+            self,
+            Self::Available(_) | Self::Downloading { .. } | Self::Ready(_) | Self::Installing
+        )
+    }
 }
 
 #[derive(Clone, Debug)]

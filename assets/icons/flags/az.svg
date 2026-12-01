@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<defs><clipPath id="disc"><circle cx="32" cy="32" r="29"/></clipPath></defs>
+<g clip-path="url(#disc)"><rect x="0" y="0" width="64" height="21.3333" fill="#62c8dc"/><rect x="0" y="21.3333" width="64" height="21.3333" fill="#ef6570"/><rect x="0" y="42.6667" width="64" height="21.3333" fill="#54ac83"/><circle cx="30" cy="32" r="6.4" fill="#fffdf8"/><circle cx="31.8" cy="32" r="5.1" fill="#ef6570"/><polygon points="36.80 28.40 37.49 30.34 39.35 29.45 38.46 31.31 40.40 32.00 38.46 32.69 39.35 34.55 37.49 33.66 36.80 35.60 36.11 33.66 34.25 34.55 35.14 32.69 33.20 32.00 35.14 31.31 34.25 29.45 36.11 30.34" fill="#fffdf8"/></g>
+<circle cx="32" cy="32" r="29" fill="none" stroke="#344451" stroke-opacity=".12" stroke-width="1.5"/>
+</svg>

@@ -115,33 +115,44 @@ pub fn audio_preprocessing_selector(
 ) -> AudioPreprocessingResponse {
     let labels = match language {
         UiLanguage::English => [
-            "Audio processing",
+            "Audio",
             "None",
             "Speech denoising",
             "Vocal separation",
             "Available for media files",
+            "Audio processing",
         ],
-        UiLanguage::Chinese => ["音频处理", "无", "语音降噪", "人声分离", "适用于媒体文件"],
+        UiLanguage::Chinese => [
+            "音频",
+            "无",
+            "语音降噪",
+            "人声分离",
+            "适用于媒体文件",
+            "音频处理",
+        ],
         UiLanguage::Japanese => [
-            "音声処理",
+            "音声",
             "なし",
             "音声ノイズ除去",
             "ボーカル分離",
             "メディアファイルで利用できます",
+            "音声処理",
         ],
         UiLanguage::Korean => [
-            "오디오 처리",
+            "오디오",
             "없음",
             "음성 잡음 제거",
             "보컬 분리",
             "미디어 파일에서 사용할 수 있습니다",
+            "오디오 처리",
         ],
         UiLanguage::Russian => [
-            "Обработка звука",
+            "Звук",
             "Нет",
             "Подавление шума речи",
             "Выделение вокала",
             "Доступно для медиафайлов",
+            "Обработка звука",
         ],
     };
     let choices = [
@@ -162,7 +173,14 @@ pub fn audio_preprocessing_selector(
     let mut action = None;
     let mut response = ui
         .horizontal_wrapped(|ui| {
-            ui.label(labels[0]);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            super::setting_label_icon(ui, super::audio_processing_icon());
+            ui.label(
+                egui::RichText::new(labels[0])
+                    .color(theme::text_strong())
+                    .strong(),
+            )
+            .on_hover_text(labels[5]);
             egui::ComboBox::from_id_salt(id_salt)
                 .width(160.0_f32.min(ui.available_width()))
                 .selected_text(selected_label)

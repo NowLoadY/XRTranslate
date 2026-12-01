@@ -179,6 +179,7 @@ pub(super) fn default_video_recognition() -> RecognitionSettings {
         pause_tolerance: DEFAULT_PAUSE_TOLERANCE,
         continuous_recognition: false,
         preprocessing: Some(xrtranslate_protocol::AudioPreprocessing::None),
+        speaker_separation: xrtranslate_protocol::SpeakerSeparation::default(),
     }
 }
 

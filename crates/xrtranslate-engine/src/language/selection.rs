@@ -5,11 +5,26 @@
 use super::{LANGUAGES, SupportedLanguage};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct LanguageSet(u64);
+pub struct LanguageSet([u64; 2]);
+
+const _: () = assert!(LANGUAGES.len() <= 128);
 
 impl LanguageSet {
-    pub const ALL: Self = Self((1 << LANGUAGES.len()) - 1);
-    pub const EMPTY: Self = Self(0);
+    pub const ALL: Self = Self([
+        if LANGUAGES.len() >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << LANGUAGES.len()) - 1
+        },
+        if LANGUAGES.len() <= 64 {
+            0
+        } else if LANGUAGES.len() >= 128 {
+            u64::MAX
+        } else {
+            (1u64 << (LANGUAGES.len() - 64)) - 1
+        },
+    ]);
+    pub const EMPTY: Self = Self([0, 0]);
 
     pub fn from_codes(codes: &[&str], spoken: bool) -> Self {
         Self::matching(|language| {
@@ -18,20 +33,23 @@ impl LanguageSet {
                 .filter_map(|code| SupportedLanguage::parse(code))
                 .any(|candidate| {
                     candidate == language
+                        || matches!(
+                            (candidate.code(), language.code()),
+                            ("fil", "tl") | ("tl", "fil")
+                        )
                         || (spoken && candidate.base_code() == language.base_code())
                 })
         })
     }
 
     pub fn matching(mut predicate: impl FnMut(SupportedLanguage) -> bool) -> Self {
-        Self(
-            LANGUAGES
-                .iter()
-                .enumerate()
-                .fold(0, |bits, (index, language)| {
-                    bits | (u64::from(predicate(*language)) << index)
-                }),
-        )
+        let mut words = [0u64; 2];
+        for (index, language) in LANGUAGES.iter().enumerate() {
+            if predicate(*language) {
+                words[index / 64] |= 1u64 << (index % 64);
+            }
+        }
+        Self(words)
     }
 
     pub fn contains(self, language: SupportedLanguage) -> bool {
@@ -39,17 +57,16 @@ impl LanguageSet {
     }
 
     pub fn iter(self) -> impl Iterator<Item = SupportedLanguage> {
-        LANGUAGES
-            .iter()
-            .enumerate()
-            .filter_map(move |(index, language)| (self.0 & (1 << index) != 0).then_some(*language))
+        LANGUAGES.iter().enumerate().filter_map(move |(index, language)| {
+            (self.0[index / 64] & (1u64 << (index % 64)) != 0).then_some(*language)
+        })
     }
 
     pub const fn intersection(self, other: Self) -> Self {
-        Self(self.0 & other.0)
+        Self([self.0[0] & other.0[0], self.0[1] & other.0[1]])
     }
     pub const fn is_empty(self) -> bool {
-        self.0 == 0
+        self.0[0] == 0 && self.0[1] == 0
     }
 
     pub fn options(self) -> Vec<(&'static str, &'static str)> {

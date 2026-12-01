@@ -42,7 +42,7 @@ use xrtranslate_inference::{
 use xrtranslate_prompt::{
     AsrPromptContext, PromptExecutionTrace, PromptNodeGraph, TranslationPromptContext,
 };
-use xrtranslate_protocol::{AudioPreprocessing, AudioSource, InferenceWorkload};
+use xrtranslate_protocol::{AudioPreprocessing, AudioSource, InferenceWorkload, SpeakerSeparation};
 use xrtranslate_speaker::{
     OnlineSpeakerDiarizer, StreamingDiarizerConfig, StreamingSpeakerEvent,
     StreamingSpeakerSegmenter, TrackerConfig,
@@ -217,6 +217,7 @@ pub(crate) struct NativePipeline {
     vocal_activity: VocalActivity,
     streaming_speaker: Option<StreamingSpeakerSegmenter>,
     speaker_recognition_enabled: bool,
+    speaker_separation: SpeakerSeparation,
     fixed_window: Option<FixedWindow>,
     live_capture: Option<LiveCapture>,
     audio: AudioBuffer,
@@ -581,13 +582,11 @@ impl NativePipeline {
         };
 
         let streaming_speaker = if let Some(speaker_cfg) = &speaker {
-            let streaming_cfg = StreamingDiarizerConfig {
-                tracker: speaker_cfg.tracker,
-                min_speech_samples: (SAMPLE_RATE_HZ as f32
-                    * (speaker_cfg.min_utterance_ms as f32 / 1000.0))
-                    .max(4800.0) as usize,
-                ..StreamingDiarizerConfig::default()
-            };
+            let streaming_cfg = streaming_speaker_config_for_preset(
+                SpeakerSeparation::Balanced,
+                speaker_cfg.tracker,
+                speaker_cfg.min_utterance_ms,
+            );
             StreamingSpeakerSegmenter::from_file(
                 &speaker_cfg.model_path,
                 speaker_cfg.intra_threads,
@@ -609,6 +608,7 @@ impl NativePipeline {
             vocal_activity: VocalActivity::default(),
             streaming_speaker,
             speaker_recognition_enabled: false,
+            speaker_separation: SpeakerSeparation::Balanced,
             fixed_window: None,
             live_capture: None,
             audio: AudioBuffer::default(),
@@ -874,6 +874,28 @@ impl NativePipeline {
         }
     }
 
+    pub(crate) fn configure_speaker_separation(
+        &mut self,
+        mode: SpeakerSeparation,
+    ) -> Result<bool, String> {
+        let enabled = mode != SpeakerSeparation::Off && self.inference.speaker_is_available();
+        let changed = self.speaker_separation != mode || self.speaker_recognition_enabled != enabled;
+        self.speaker_separation = mode;
+        self.speaker_recognition_enabled = enabled;
+        if let Some(streaming) = &mut self.streaming_speaker {
+            if enabled {
+                if let Some(cfg) = self.inference.speaker_streaming_config(mode) {
+                    streaming
+                        .reconfigure(cfg)
+                        .map_err(|error| error.to_string())?;
+                }
+            } else {
+                streaming.reset();
+            }
+        }
+        Ok(changed)
+    }
+
     pub(crate) fn take_vad_transitions(&mut self) -> Vec<bool> {
         std::mem::take(&mut self.vad_transitions)
     }
@@ -1127,23 +1149,38 @@ impl NativeInference {
 
     /// Opens one stateless embedding model and generation-local tracker on the
     /// bounded inference worker. Disabled configurations allocate nothing.
-    pub(crate) fn speaker_diarizer(&self) -> Result<Option<OnlineSpeakerDiarizer>, String> {
+    pub(crate) fn speaker_diarizer(
+        &self,
+        mode: SpeakerSeparation,
+    ) -> Result<Option<OnlineSpeakerDiarizer>, String> {
         self.speaker
             .as_ref()
             .map(|config| {
-                OnlineSpeakerDiarizer::from_file(
-                    &config.model_path,
-                    config.intra_threads,
-                    config.tracker,
-                )
-                .map_err(|error| {
-                    format!(
-                        "cannot load speaker embedding model {}: {error}",
-                        config.model_path.display()
-                    )
-                })
+                let tracker = tracker_config_for_preset(mode, config.tracker);
+                OnlineSpeakerDiarizer::from_file(&config.model_path, config.intra_threads, tracker)
+                    .map_err(|error| {
+                        format!(
+                            "cannot load speaker embedding model {}: {error}",
+                            config.model_path.display()
+                        )
+                    })
             })
             .transpose()
+    }
+
+    pub(crate) fn speaker_tracker_config(&self, mode: SpeakerSeparation) -> Option<TrackerConfig> {
+        self.speaker
+            .as_ref()
+            .map(|config| tracker_config_for_preset(mode, config.tracker))
+    }
+
+    pub(crate) fn speaker_streaming_config(
+        &self,
+        mode: SpeakerSeparation,
+    ) -> Option<StreamingDiarizerConfig> {
+        self.speaker.as_ref().map(|config| {
+            streaming_speaker_config_for_preset(mode, config.tracker, config.min_utterance_ms)
+        })
     }
 
     pub(crate) fn asr_supports_recognition_bias(&self) -> bool {
@@ -1157,6 +1194,72 @@ impl NativeInference {
     pub(crate) fn speaker_is_available(&self) -> bool {
         self.speaker.is_some()
     }
+}
+
+pub(crate) fn tracker_config_for_preset(
+    mode: SpeakerSeparation,
+    base: TrackerConfig,
+) -> TrackerConfig {
+    match mode {
+        SpeakerSeparation::Off | SpeakerSeparation::Balanced => base,
+        SpeakerSeparation::Conservative => TrackerConfig {
+            similarity_threshold: (base.similarity_threshold - 0.06).clamp(0.35, 0.70),
+            same_speaker_hysteresis: (base.same_speaker_hysteresis + 0.02).min(0.25),
+            speaker_switch_margin: (base.speaker_switch_margin + 0.04).min(0.25),
+            max_speakers: base.max_speakers,
+        },
+        SpeakerSeparation::Sensitive => TrackerConfig {
+            similarity_threshold: (base.similarity_threshold + 0.06).clamp(0.45, 0.80),
+            same_speaker_hysteresis: (base.same_speaker_hysteresis - 0.02).max(0.02),
+            speaker_switch_margin: (base.speaker_switch_margin - 0.04).max(0.04),
+            max_speakers: base.max_speakers,
+        },
+    }
+}
+
+pub(crate) fn streaming_speaker_config_for_preset(
+    mode: SpeakerSeparation,
+    base_tracker: TrackerConfig,
+    base_min_utterance_ms: u32,
+) -> StreamingDiarizerConfig {
+    let tracker = tracker_config_for_preset(mode, base_tracker);
+    let base_min_samples =
+        (SAMPLE_RATE_HZ as f32 * (base_min_utterance_ms as f32 / 1000.0)).max(8000.0) as usize;
+    match mode {
+        SpeakerSeparation::Off | SpeakerSeparation::Balanced => StreamingDiarizerConfig {
+            tracker,
+            window_samples: (SAMPLE_RATE_HZ as f32 * 1.4) as usize,
+            min_speech_samples: base_min_samples.max((SAMPLE_RATE_HZ as f32 * 0.8) as usize),
+            min_evidence_span_samples: (SAMPLE_RATE_HZ as f32 * 0.7) as usize,
+            identity_continuity_gap_samples: (SAMPLE_RATE_HZ as f32 * 0.5) as usize,
+            consecutive_confirmations: 2,
+            target_duty_cycle: 0.30,
+            allow_mid_utterance_cut: true,
+        },
+        SpeakerSeparation::Conservative => StreamingDiarizerConfig {
+            tracker,
+            window_samples: (SAMPLE_RATE_HZ as f32 * 1.6) as usize,
+            min_speech_samples: base_min_samples.max((SAMPLE_RATE_HZ as f32 * 0.9) as usize),
+            min_evidence_span_samples: (SAMPLE_RATE_HZ as f32 * 0.8) as usize,
+            identity_continuity_gap_samples: (SAMPLE_RATE_HZ as f32 * 0.25) as usize,
+            consecutive_confirmations: 2,
+            target_duty_cycle: 0.30,
+            allow_mid_utterance_cut: false,
+        },
+        SpeakerSeparation::Sensitive => StreamingDiarizerConfig {
+            tracker,
+            window_samples: (SAMPLE_RATE_HZ as f32 * 1.0) as usize,
+            min_speech_samples: (SAMPLE_RATE_HZ as f32 * 0.6) as usize,
+            min_evidence_span_samples: (SAMPLE_RATE_HZ as f32 * 0.45) as usize,
+            identity_continuity_gap_samples: (SAMPLE_RATE_HZ as f32 * 0.2) as usize,
+            consecutive_confirmations: 2,
+            target_duty_cycle: 0.30,
+            allow_mid_utterance_cut: true,
+        },
+    }
+}
+
+impl NativeInference {
 
     pub(crate) fn prompt_context_token_budgets(&self) -> (usize, usize) {
         const REQUEST_RESERVE: u32 = 256;

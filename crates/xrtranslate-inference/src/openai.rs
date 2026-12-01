@@ -1,7 +1,13 @@
 use serde_json::{Value, json};
-use std::ops::ControlFlow;
+use std::{ops::ControlFlow, time::Duration};
 
 mod stream;
+
+const LOCAL_LOADING_MAX_RETRIES: usize = 6;
+#[cfg(not(test))]
+const LOCAL_LOADING_RETRY_DELAY: Duration = Duration::from_millis(350);
+#[cfg(test)]
+const LOCAL_LOADING_RETRY_DELAY: Duration = Duration::from_millis(1);
 
 use crate::{
     AsrTranscript, AsyncHttpClient, HttpRequest, InferenceError, MultipartBody, error::preview,
@@ -160,35 +166,62 @@ impl<C: AsyncHttpClient> OpenAiCompatibleClient<C> {
         request
             .headers
             .push(("accept".into(), "text/event-stream".into()));
-        let mut stream = stream::ChatStream::new(cumulative);
-        let response = self
-            .http
-            .execute_streaming(request, |chunk| {
-                let update = stream.push(&chunk);
-                let completed = stream.is_completed();
-                let callback = update
-                    .as_ref()
-                    .ok()
-                    .and_then(|value| value.clone())
-                    .map(&mut on_update);
-                async move {
-                    update?;
-                    if let Some(callback) = callback {
-                        callback.await;
+        let max_attempts = if is_loopback_endpoint(&self.endpoint) {
+            1 + LOCAL_LOADING_MAX_RETRIES
+        } else {
+            1
+        };
+        let mut request = Some(request);
+        for attempt in 0..max_attempts {
+            let mut stream = stream::ChatStream::new(cumulative);
+            let outgoing = if attempt + 1 == max_attempts {
+                request.take().unwrap()
+            } else {
+                request.as_ref().unwrap().clone()
+            };
+            let response = self
+                .http
+                .execute_streaming(outgoing, |chunk| {
+                    let update = stream.push(&chunk);
+                    let completed = stream.is_completed();
+                    let callback = update
+                        .as_ref()
+                        .ok()
+                        .and_then(|value| value.clone())
+                        .map(&mut on_update);
+                    async move {
+                        update?;
+                        if let Some(callback) = callback {
+                            callback.await;
+                        }
+                        Ok(if completed {
+                            ControlFlow::Break(())
+                        } else {
+                            ControlFlow::Continue(())
+                        })
                     }
-                    Ok(if completed {
-                        ControlFlow::Break(())
-                    } else {
-                        ControlFlow::Continue(())
-                    })
-                }
-            })
-            .await
-            .map_err(|source| InferenceError::Transport {
-                endpoint: self.endpoint.clone(),
-                source,
-            })?;
-        if !(200..300).contains(&response.status) {
+                })
+                .await
+                .map_err(|source| InferenceError::Transport {
+                    endpoint: self.endpoint.clone(),
+                    source,
+                })?;
+            if (200..300).contains(&response.status) {
+                let completion = stream.finish(&self.endpoint)?;
+                on_update(completion.text.clone()).await;
+                return Ok(completion);
+            }
+            if attempt + 1 < max_attempts
+                && is_local_loading_model(&self.endpoint, response.status, &response.body)
+            {
+                tracing::warn!(
+                    attempt = attempt + 1,
+                    endpoint = %self.endpoint,
+                    "Local llama-server is loading model; retrying streaming request"
+                );
+                tokio::time::sleep(LOCAL_LOADING_RETRY_DELAY).await;
+                continue;
+            }
             return Err(InferenceError::HttpStatus {
                 endpoint: self.endpoint.clone(),
                 status: response.status,
@@ -196,9 +229,7 @@ impl<C: AsyncHttpClient> OpenAiCompatibleClient<C> {
                 retry_after: response.retry_after,
             });
         }
-        let completion = stream.finish(&self.endpoint)?;
-        on_update(completion.text.clone()).await;
-        Ok(completion)
+        unreachable!("max_attempts is always at least 1")
     }
 
     pub async fn audio_transcription(
@@ -243,15 +274,40 @@ impl<C: AsyncHttpClient> OpenAiCompatibleClient<C> {
     }
 
     async fn execute(&self, request: HttpRequest) -> Result<String, InferenceError> {
-        let response =
-            self.http
-                .execute(request)
-                .await
-                .map_err(|source| InferenceError::Transport {
-                    endpoint: self.endpoint.clone(),
-                    source,
-                })?;
-        if !(200..300).contains(&response.status) {
+        let max_attempts = if is_loopback_endpoint(&self.endpoint) {
+            1 + LOCAL_LOADING_MAX_RETRIES
+        } else {
+            1
+        };
+        let mut request = Some(request);
+        for attempt in 0..max_attempts {
+            let outgoing = if attempt + 1 == max_attempts {
+                request.take().unwrap()
+            } else {
+                request.as_ref().unwrap().clone()
+            };
+            let response =
+                self.http
+                    .execute(outgoing)
+                    .await
+                    .map_err(|source| InferenceError::Transport {
+                        endpoint: self.endpoint.clone(),
+                        source,
+                    })?;
+            if (200..300).contains(&response.status) {
+                return Ok(response.body);
+            }
+            if attempt + 1 < max_attempts
+                && is_local_loading_model(&self.endpoint, response.status, &response.body)
+            {
+                tracing::warn!(
+                    attempt = attempt + 1,
+                    endpoint = %self.endpoint,
+                    "Local llama-server is loading model; retrying request"
+                );
+                tokio::time::sleep(LOCAL_LOADING_RETRY_DELAY).await;
+                continue;
+            }
             return Err(InferenceError::HttpStatus {
                 endpoint: self.endpoint.clone(),
                 status: response.status,
@@ -259,8 +315,19 @@ impl<C: AsyncHttpClient> OpenAiCompatibleClient<C> {
                 retry_after: response.retry_after,
             });
         }
-        Ok(response.body)
+        unreachable!("max_attempts is always at least 1")
     }
+}
+
+fn is_loopback_endpoint(endpoint: &str) -> bool {
+    reqwest::Url::parse(endpoint)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]"))
+}
+
+fn is_local_loading_model(endpoint: &str, status: u16, body: &str) -> bool {
+    status == 503 && is_loopback_endpoint(endpoint) && body.contains("Loading model")
 }
 
 pub(crate) fn parse_chat_completion(
@@ -361,4 +428,92 @@ pub(crate) fn remove_completion_markers(text: &str) -> String {
         .replace("</s>", "")
         .trim()
         .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{HttpResponse, TransportError};
+    use std::{
+        collections::VecDeque,
+        sync::{Arc, Mutex},
+    };
+
+    #[derive(Clone, Default)]
+    struct ScriptedHttp {
+        responses: Arc<Mutex<VecDeque<HttpResponse>>>,
+        attempts: Arc<Mutex<usize>>,
+    }
+
+    impl AsyncHttpClient for ScriptedHttp {
+        async fn execute(&self, _request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            *self.attempts.lock().unwrap() += 1;
+            Ok(self.responses.lock().unwrap().pop_front().unwrap())
+        }
+    }
+
+    #[tokio::test]
+    async fn retries_local_loading_model_503_until_ready() {
+        let http = ScriptedHttp::default();
+        http.responses.lock().unwrap().extend([
+            HttpResponse {
+                status: 503,
+                body: r#"{"error":{"message":"Loading model","type":"unavailable_error","code":503}}"#
+                    .into(),
+                retry_after: None,
+            },
+            HttpResponse {
+                status: 503,
+                body: r#"{"error":{"message":"Loading model","type":"unavailable_error","code":503}}"#
+                    .into(),
+                retry_after: None,
+            },
+            HttpResponse {
+                status: 200,
+                body: json!({"choices":[{"message":{"content":"hello"},"finish_reason":"stop"}]})
+                    .to_string(),
+                retry_after: None,
+            },
+        ]);
+        let client =
+            OpenAiCompatibleClient::new(http.clone(), "http://127.0.0.1:8001/v1/chat/completions")
+                .unwrap();
+        let completion = client
+            .chat_completion(json!({"model": "qwen3-asr"}))
+            .await
+            .unwrap();
+        assert_eq!(completion.text, "hello");
+        assert_eq!(*http.attempts.lock().unwrap(), 3);
+    }
+
+    #[tokio::test]
+    async fn does_not_retry_remote_503_or_non_loading_local_503() {
+        let remote_http = ScriptedHttp::default();
+        remote_http.responses.lock().unwrap().push_back(HttpResponse {
+            status: 503,
+            body: r#"{"error":{"message":"Loading model"}}"#.into(),
+            retry_after: None,
+        });
+        let remote = OpenAiCompatibleClient::new(
+            remote_http.clone(),
+            "https://api.example.com/v1/chat/completions",
+        )
+        .unwrap();
+        assert!(remote.chat_completion(json!({})).await.is_err());
+        assert_eq!(*remote_http.attempts.lock().unwrap(), 1);
+
+        let local_http = ScriptedHttp::default();
+        local_http.responses.lock().unwrap().push_back(HttpResponse {
+            status: 503,
+            body: r#"{"error":{"message":"Server overloaded"}}"#.into(),
+            retry_after: None,
+        });
+        let local = OpenAiCompatibleClient::new(
+            local_http.clone(),
+            "http://127.0.0.1:8001/v1/chat/completions",
+        )
+        .unwrap();
+        assert!(local.chat_completion(json!({})).await.is_err());
+        assert_eq!(*local_http.attempts.lock().unwrap(), 1);
+    }
 }

@@ -9,7 +9,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -40,7 +40,7 @@ use xrtranslate_protocol::{
     ActionControl, AudioSource, ClientControl, DrainReason, ErrorEvent, ErrorScope, EventControl,
     Feature, InferenceWorkload, LatencyMetrics, PcmFormat, PcmFrame, PipelineDrained,
     PromptGraphSet, RecognitionStreamEnded, RouteChanged, SegmentBoundary, SegmentTiming,
-    ServerEvent, SessionReady, VadActivity, VoiceClonePhase, VoiceCloneState,
+    ServerEvent, SessionReady, SpeakerSeparation, VadActivity, VoiceClonePhase, VoiceCloneState,
 };
 use xrtranslate_supervisor::{
     LlamaServerLauncher, LlamaServerProcess, LlamaServerProcessHandle, StdLlamaServerLauncher,
@@ -842,6 +842,9 @@ async fn serve_session(socket: WebSocket, state: BackendState, options: SessionO
     let mut input_format = PcmFormat::mono_s16le(state.config.audio.sample_rate);
     let speaker_available = inference.speaker_is_available();
     let speaker_recognition_enabled = Arc::new(AtomicBool::new(false));
+    let speaker_separation_mode = Arc::new(AtomicU8::new(encode_speaker_separation(
+        SpeakerSeparation::Balanced,
+    )));
     let speaker_state_revision = Arc::new(AtomicU64::new(0));
 
     let (job_sender, job_receiver) = mpsc::channel(INFERENCE_QUEUE_CAPACITY);
@@ -872,6 +875,7 @@ async fn serve_session(socket: WebSocket, state: BackendState, options: SessionO
         input_source,
         state.inference_scheduler.clone(),
         Arc::clone(&speaker_recognition_enabled),
+        Arc::clone(&speaker_separation_mode),
         Arc::clone(&speaker_state_revision),
         Arc::clone(&prompt_graphs),
         prompt_trace_sender,
@@ -1249,6 +1253,7 @@ async fn serve_session(socket: WebSocket, state: BackendState, options: SessionO
                             vad_threshold,
                             vad_silence_ms,
                             continuous_recognition: configured_continuous_recognition,
+                            speaker_separation: configured_speaker_separation,
                             workload: configured_workload,
                             translation_options,
                         })) => {
@@ -1275,6 +1280,26 @@ async fn serve_session(socket: WebSocket, state: BackendState, options: SessionO
                                     break;
                                 }
                                 continue;
+                            }
+                            if let Some(mode) = configured_speaker_separation {
+                                let previous_mode = decode_speaker_separation(
+                                    speaker_separation_mode.swap(
+                                        encode_speaker_separation(mode),
+                                        Ordering::AcqRel,
+                                    ),
+                                );
+                                let enabled = mode != SpeakerSeparation::Off && speaker_available;
+                                let previous_enabled =
+                                    speaker_recognition_enabled.swap(enabled, Ordering::AcqRel);
+                                if previous_mode != mode || previous_enabled != enabled {
+                                    speaker_state_revision.fetch_add(1, Ordering::AcqRel);
+                                }
+                                if let Err(error) = pipeline.configure_speaker_separation(mode) {
+                                    if send_error(&outbound_sender, error).await.is_err() {
+                                        break;
+                                    }
+                                    continue;
+                                }
                             }
                             if let Err(error) = state.model_plan.language_capabilities
                                 .select_with_options(&source, &target, translation_options.additional_target_lang.as_deref(), translation_options.asr_only)
@@ -2075,10 +2100,29 @@ fn flush_sentence_before_boundary(
     }
 }
 
+fn encode_speaker_separation(mode: SpeakerSeparation) -> u8 {
+    match mode {
+        SpeakerSeparation::Off => 0,
+        SpeakerSeparation::Conservative => 1,
+        SpeakerSeparation::Balanced => 2,
+        SpeakerSeparation::Sensitive => 3,
+    }
+}
+
+fn decode_speaker_separation(value: u8) -> SpeakerSeparation {
+    match value {
+        0 => SpeakerSeparation::Off,
+        1 => SpeakerSeparation::Conservative,
+        3 => SpeakerSeparation::Sensitive,
+        _ => SpeakerSeparation::Balanced,
+    }
+}
+
 fn resolve_speaker(
     inference: &NativeInference,
     job: &UtteranceJob,
     speaker_enabled: bool,
+    speaker_mode: SpeakerSeparation,
     diarizer: &mut Option<xrtranslate_speaker::OnlineSpeakerDiarizer>,
     speaker_load_failed: &mut bool,
 ) -> String {
@@ -2086,10 +2130,11 @@ fn resolve_speaker(
     if let Some(assigned) = job.speaker_id.clone() {
         assigned
     } else if speaker_enabled
+        && speaker_mode != SpeakerSeparation::Off
         && duration_ms >= f64::from(inference.speaker_min_utterance_ms().unwrap_or(0))
     {
         if diarizer.is_none() && !*speaker_load_failed {
-            match tokio::task::block_in_place(|| inference.speaker_diarizer()) {
+            match tokio::task::block_in_place(|| inference.speaker_diarizer(speaker_mode)) {
                 Ok(loaded) => *diarizer = loaded,
                 Err(error) => {
                     *speaker_load_failed = true;
@@ -2135,6 +2180,7 @@ async fn run_inference_worker(
     input_source: String,
     scheduler: InferenceScheduler,
     speaker_recognition_enabled: Arc<AtomicBool>,
+    speaker_separation_mode: Arc<AtomicU8>,
     speaker_state_revision: Arc<AtomicU64>,
     prompt_graphs: Arc<tokio::sync::RwLock<PromptGraphSet>>,
     prompt_traces: watch::Sender<Option<(PipelineGeneration, PromptExecutionTrace)>>,
@@ -2871,11 +2917,19 @@ async fn run_inference_worker(
             job.topic_turn_id = active.logical_turn_id.clone();
         }
         let speaker_enabled = speaker_recognition_enabled.load(Ordering::Acquire);
+        let speaker_mode = decode_speaker_separation(speaker_separation_mode.load(Ordering::Acquire));
         let speaker_revision = speaker_state_revision.load(Ordering::Acquire);
         if speaker_revision != speaker_revision_seen {
             recognition_bias.clear();
             if let Some(diarizer) = &mut diarizer {
-                diarizer.reset();
+                if let Some(tracker) = inference.speaker_tracker_config(speaker_mode) {
+                    if let Err(error) = diarizer.reconfigure(tracker) {
+                        warn!(%error, "failed to reconfigure speaker tracker; resetting");
+                        diarizer.reset();
+                    }
+                } else {
+                    diarizer.reset();
+                }
             }
             speaker_revision_seen = speaker_revision;
             speaker_load_failed = false;
@@ -2887,6 +2941,7 @@ async fn run_inference_worker(
                 &inference,
                 &job,
                 speaker_enabled,
+                speaker_mode,
                 &mut diarizer,
                 &mut speaker_load_failed,
             ));
@@ -3126,6 +3181,7 @@ async fn run_inference_worker(
             &inference,
             &job,
             speaker_enabled,
+            speaker_mode,
             &mut diarizer,
             &mut speaker_load_failed,
         );

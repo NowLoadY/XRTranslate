@@ -295,6 +295,8 @@ impl surface::UiPlugin for App {
         let (Some(output), Some(services)) = (&mut self.output, &self.services) else {
             return;
         };
+        let speaker_separation_available =
+            services.speaker_separation_active_for(output.draft().audio_source_filter);
         let actions = output.render_page(
             ui,
             OscPageContext {
@@ -304,6 +306,7 @@ impl surface::UiPlugin for App {
                 can_copy_text: services.text.can_copy && self.submit.is_none(),
                 recognition_input: services.text.recognition.as_ref(),
                 microphone_sync_enabled: services.text.microphone_sync,
+                speaker_separation_available,
                 lyrics_available: self.lyrics_available,
                 languages: services.languages,
                 source_lang: &services.source_language,

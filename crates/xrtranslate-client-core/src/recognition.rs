@@ -14,6 +14,9 @@ pub struct RecognitionSettings {
     #[serde(default)]
     /// Explicit pseudo-streaming opt-in; false selects the model’s native delivery.
     pub continuous_recognition: bool,
+    #[serde(default)]
+    /// Controls voiceprint speaker separation and mid-utterance turn-cut sensitivity.
+    pub speaker_separation: xrtranslate_protocol::SpeakerSeparation,
 }
 
 impl Default for RecognitionSettings {
@@ -23,6 +26,7 @@ impl Default for RecognitionSettings {
             background_noise: default_background_noise(),
             pause_tolerance: default_pause_tolerance(),
             continuous_recognition: false,
+            speaker_separation: xrtranslate_protocol::SpeakerSeparation::default(),
         }
     }
 }

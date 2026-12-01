@@ -4,13 +4,17 @@ use eframe::egui::{self, Color32, FontId, Painter, Pos2, Rect, Vec2};
 use std::borrow::Cow;
 use unicode_segmentation::UnicodeSegmentation;
 
-const PAGE_GRAPHEMES: usize = 96;
+/// Comfortable single-utterance budget for a floating speech bubble (~140 Latin
+/// characters or ~70 CJK characters, at most 4 lines). Overlong messages such as
+/// raw error dumps are shortened with an ellipsis instead of paginating.
+const MAX_SPEECH_UNITS: usize = 140;
+const MAX_SPEECH_LINES: usize = 4;
+const ELLIPSIS: &str = "…";
+const ELLIPSIS_UNITS: usize = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Speech {
     text: Cow<'static, str>,
-    #[serde(default)]
-    page_start: usize,
     end: usize,
     next_letter: f64,
     last_letter: Option<f64>,
@@ -18,7 +22,7 @@ pub struct Speech {
     #[serde(default)]
     held: bool,
     #[serde(default)]
-    letter_scale: Option<f64>,
+    min_dismiss_at: Option<f64>,
     #[serde(skip)]
     position: Option<Pos2>,
     #[serde(skip)]
@@ -45,23 +49,22 @@ impl Speech {
     }
 
     pub fn say(&mut self, text: impl Into<Cow<'static, str>>, now: f64) {
-        self.text = text.into();
-        self.page_start = 0;
+        self.text = truncate_speech(text.into());
         self.end = 0;
         self.next_letter = now;
         self.last_letter = None;
         self.dismiss_at = None;
         self.held = false;
-        self.letter_scale = None;
+        self.min_dismiss_at = None;
         self.settled_for = 0.0;
     }
 
-    /// Pace a short narrated line to its bundled audio, then leave time to read it.
+    /// Reveal a narrated line at its natural typing speed while keeping the bubble
+    /// visible for at least `seconds` so bundled voice playback is not cut short.
     pub fn say_timed(&mut self, text: impl Into<Cow<'static, str>>, now: f64, seconds: f64) {
         self.say(text, now);
-        let natural: f64 = self.text.graphemes(true).map(letter_delay).sum();
-        if seconds.is_finite() && seconds > 0.0 && natural > 0.0 {
-            self.letter_scale = Some(seconds / natural);
+        if seconds.is_finite() && seconds > 0.0 {
+            self.min_dismiss_at = Some(now + seconds);
         }
     }
 
@@ -117,73 +120,29 @@ impl Speech {
         if self.finished(now) {
             return 0.0;
         }
-        let page_end = self.page_end();
         while self.end < self.text.len() && now >= self.next_letter {
-            if self.end >= page_end {
-                self.page_start = self.end;
-                self.next_letter = now;
-                self.last_letter = None;
-                break;
-            }
             let letter = self.text[self.end..].graphemes(true).next().unwrap();
             self.end += letter.len();
             let delay = letter_delay(letter);
             self.last_letter =
                 (delay < 0.15 && !letter.trim().is_empty()).then_some(self.next_letter);
-            self.next_letter += delay * self.letter_scale.unwrap_or(1.0);
-            if self.end == page_end {
-                let count = self.text[self.page_start..self.end].graphemes(true).count() as f64;
-                let reading_time = if self.end == self.text.len() {
-                    (count * 0.028).clamp(1.6, 3.0)
-                } else {
-                    (count * 0.012).clamp(0.45, 0.95)
-                };
-                // Keep a completed page readable even after a delayed frame.
-                self.next_letter = self.next_letter.max(now) + reading_time;
-                if self.end == self.text.len() {
-                    self.dismiss_at = Some(self.next_letter);
-                }
+            self.next_letter += delay;
+            if self.end == self.text.len() {
+                let count = self.text.graphemes(true).count() as f64;
+                let reading_time = (count * 0.028).clamp(1.6, 3.0);
+                // Keep the finished message readable even after a delayed frame.
+                let next_at = self.next_letter.max(now) + reading_time;
+                let dismiss = self
+                    .min_dismiss_at
+                    .map_or(next_at, |min_at| next_at.max(min_at));
+                self.next_letter = dismiss;
+                self.dismiss_at = Some(dismiss);
             }
         }
         self.last_letter.map_or(0.0, |at| {
             let age = ((now - at) / 0.12).clamp(0.0, 1.0) as f32;
             (age * std::f32::consts::PI).sin().max(0.0) * 0.65
         })
-    }
-
-    /// Page boundaries belong to the dialogue, so every surface shares its timing.
-    fn page_end(&self) -> usize {
-        let mut boundary = 0;
-        let mut newlines = 0;
-        for (count, (offset, letter)) in self.text[self.page_start..]
-            .grapheme_indices(true)
-            .enumerate()
-        {
-            if count == PAGE_GRAPHEMES {
-                return self.page_start
-                    + if boundary >= offset / 2 {
-                        boundary
-                    } else {
-                        offset
-                    };
-            }
-            if letter.contains('\n') {
-                newlines += 1;
-                if newlines == 4 {
-                    return self.page_start + offset + letter.len();
-                }
-            }
-            if letter.chars().next().is_some_and(|c| {
-                c.is_whitespace()
-                    || matches!(
-                        c,
-                        '.' | '!' | '?' | '。' | '！' | '？' | '，' | ',' | ';' | '；'
-                    )
-            }) {
-                boundary = offset + letter.len();
-            }
-        }
-        self.text.len()
     }
 
     /// Paint without a widget or hit region; the bubble never steals page input.
@@ -226,7 +185,7 @@ impl Speech {
         let width_limit = if bounds.height() < 72.0 { 340.0 } else { 260.0 };
         let max_width = (bounds.width() - radius * 3.0 - 44.0).clamp(80.0, width_limit);
         let galley = painter.layout(
-            self.text[self.page_start..self.end].to_owned(),
+            self.text[..self.end].to_owned(),
             FontId::proportional(14.0),
             theme::text_strong(),
             max_width,
@@ -241,10 +200,10 @@ impl Speech {
         // smooth contraction when a shorter sentence replaces the current one.
         self.size += (desired_size - self.size) * (1.0 - (-dt / 0.12).exp());
         self.size = self.size.min(bounds.size());
-        // Use the current page to choose a stable side ahead of typing.
+        // Use the full utterance to choose a stable side ahead of typing.
         let full_size = (painter
             .layout(
-                self.text[self.page_start..self.page_end()].to_owned(),
+                self.text.as_ref().to_owned(),
                 FontId::proportional(14.0),
                 theme::text_strong(),
                 max_width,
@@ -428,6 +387,99 @@ fn bubble_direction(
     .unwrap()
 }
 
+fn truncate_speech(text: Cow<'static, str>) -> Cow<'static, str> {
+    let mut units = 0usize;
+    let mut lines = 1usize;
+    let mut cut_offset = None;
+    let mut boundary_at_cut = 0usize;
+    let mut last_boundary = 0usize;
+    let mut exceeded = false;
+
+    for (offset, letter) in text.grapheme_indices(true) {
+        if letter.contains('\n') {
+            if lines >= MAX_SPEECH_LINES {
+                if !text[offset..].trim().is_empty() {
+                    if cut_offset.is_none() {
+                        cut_offset = Some(offset);
+                        boundary_at_cut = offset;
+                    }
+                    exceeded = true;
+                }
+                break;
+            }
+            lines += 1;
+        }
+
+        let w = grapheme_units(letter);
+        if units + w > MAX_SPEECH_UNITS - ELLIPSIS_UNITS && cut_offset.is_none() {
+            cut_offset = Some(offset);
+            boundary_at_cut = last_boundary;
+        }
+        units += w;
+        if units > MAX_SPEECH_UNITS {
+            exceeded = true;
+            break;
+        }
+
+        if letter.chars().next().is_some_and(|c| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '.' | '!' | '?' | '。' | '！' | '？' | '，' | ',' | ';' | '；' | ':' | '：'
+                )
+        }) {
+            last_boundary = offset + letter.len();
+        }
+    }
+
+    if !exceeded {
+        return text;
+    }
+
+    let raw_cut = cut_offset.unwrap_or(text.len());
+    let cut = if boundary_at_cut >= raw_cut / 2
+        && boundary_at_cut <= raw_cut
+        && !text[..boundary_at_cut].trim().is_empty()
+    {
+        boundary_at_cut
+    } else {
+        raw_cut
+    };
+    let prefix = text[..cut].trim_end_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '.' | '。' | ',' | '，' | '、' | ';' | '；' | ':' | '：' | '…'
+            )
+    });
+    let mut out = String::with_capacity(prefix.len() + ELLIPSIS.len());
+    out.push_str(prefix);
+    out.push_str(ELLIPSIS);
+    Cow::Owned(out)
+}
+
+fn grapheme_units(letter: &str) -> usize {
+    match letter.chars().next() {
+        Some(c) if is_wide_char(c) => 2,
+        _ => 1,
+    }
+}
+
+fn is_wide_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
+            | 0x20000..=0x2FFFD
+    )
+}
+
 fn letter_delay(letter: &str) -> f64 {
     match letter.chars().next().unwrap_or(' ') {
         '.' | '!' | '?' | '。' | '！' | '？' | '؟' | '।' | '॥' | '\n' => 0.17,
@@ -452,19 +504,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn narrated_greeting_types_for_the_clip_duration_and_keeps_a_reading_interval() {
+    fn narrated_greeting_reveals_at_natural_speed_while_staying_open_for_audio() {
         let mut speech = Speech::default();
         speech.say_timed("A short greeting.", 0.0, 6.0);
-        for frame in 0..=30 {
+        for frame in 0..=20 {
             speech.advance(frame as f64 / 10.0);
         }
-        assert!(speech.end < speech.text.len());
-        speech.advance(6.1);
+        // Natural reveal finishes well before the 6s audio clip ends.
         assert_eq!(speech.end, speech.text.len());
-        assert!(!speech.finished(6.1));
-        assert!(speech.finished(9.0));
+        // Bubble stays visible through the narration duration so playback is not cut short.
+        assert!(!speech.finished(5.9));
+        assert!(speech.finished(6.1));
         speech.say("An ordinary message", 10.0);
-        assert!(speech.letter_scale.is_none());
+        assert!(speech.min_dismiss_at.is_none());
     }
 
     #[test]
@@ -494,63 +546,61 @@ mod tests {
     }
 
     #[test]
-    fn long_speech_clears_each_page_and_delivers_the_complete_message() {
+    fn long_speech_truncates_with_ellipsis_without_paginating() {
         let text = format!(
-            "{}最后一页。",
-            "中文 e\u{301} 👩🏽‍💻 with words and punctuation.\n另一行文字。\n".repeat(12)
+            "Something went wrong: {}",
+            "中文 e\u{301} 👩🏽‍💻 failed to connect to upstream endpoint with verbose trace. "
+                .repeat(6)
         );
         let mut speech = Speech::default();
         speech.say(text.clone(), 0.0);
-        let mut pages = Vec::new();
-        let mut visible = String::new();
-        let mut last_change = 0.0;
-        let mut now = 0.0;
-        while !speech.finished(now) && now < 180.0 {
-            let previous_start = speech.page_start;
-            speech.advance(now);
-            let current = &speech.text[speech.page_start..speech.end];
-            if speech.page_start != previous_start {
-                assert!(
-                    (0.44..1.25).contains(&(now - last_change)),
-                    "a short pause between pages"
-                );
-                assert!(current.is_empty(), "clear before continuing to type");
-                pages.push(std::mem::take(&mut visible));
-                // Native and VR surfaces receive the same page and clock state.
-                let restored: Speech =
-                    serde_json::from_str(&serde_json::to_string(&speech).unwrap()).unwrap();
-                assert_eq!(restored.page_start, speech.page_start);
-                assert_eq!(restored.next_letter, speech.next_letter);
-                assert_eq!(
-                    restored.on_surface(&Speech::default()).page_start,
-                    speech.page_start
-                );
-            }
-            if visible != current {
-                visible = current.to_owned();
-                last_change = now;
-            }
-            now += 0.05;
-        }
-        assert!(speech.finished(now));
-        assert_eq!(speech.end, text.len());
-        pages.push(visible);
-        assert!(pages.len() > 2);
-        assert_eq!(pages.concat(), text, "no omitted or duplicated characters");
+        assert!(speech.text.ends_with(ELLIPSIS));
+        let units: usize = speech.text.graphemes(true).map(grapheme_units).sum();
+        assert!(units <= MAX_SPEECH_UNITS);
+
+        // Cut lands on a grapheme cluster boundary of the original string.
+        let prefix = speech.text.strip_suffix(ELLIPSIS).unwrap();
         let boundaries: Vec<_> = text
             .grapheme_indices(true)
             .map(|(offset, _)| offset)
             .chain(std::iter::once(text.len()))
             .collect();
-        let mut offset = 0;
-        for page in pages {
-            assert!(page.graphemes(true).count() <= PAGE_GRAPHEMES);
-            offset += page.len();
-            assert!(
-                boundaries.contains(&offset),
-                "do not split emoji or accents"
-            );
+        assert!(
+            boundaries.contains(&prefix.len()),
+            "do not split emoji or combining accents"
+        );
+
+        // Reveal grows monotonically in a single bubble without clearing/paginating.
+        let mut previous_end = 0;
+        let mut now = 0.0;
+        while !speech.finished(now) && now < 60.0 {
+            speech.advance(now);
+            assert!(speech.end >= previous_end);
+            previous_end = speech.end;
+            now += 0.05;
         }
+        assert!(speech.finished(now));
+        assert_eq!(speech.end, speech.text.len());
+
+        // Serialization and surface transfer preserve the truncated utterance.
+        let restored: Speech =
+            serde_json::from_str(&serde_json::to_string(&speech).unwrap()).unwrap();
+        assert_eq!(restored.text, speech.text);
+        assert_eq!(restored.on_surface(&Speech::default()).text, speech.text);
+    }
+
+    #[test]
+    fn speech_truncates_excess_lines_and_preserves_normal_messages() {
+        let normal = "Choose languages, enable an audio source, then start translation.";
+        let mut speech = Speech::default();
+        speech.say(normal, 0.0);
+        assert_eq!(speech.text, normal);
+        assert!(matches!(speech.text, Cow::Borrowed(_)));
+
+        let multiline = "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6";
+        speech.say(multiline, 0.0);
+        assert_eq!(speech.text, "Line 1\nLine 2\nLine 3\nLine 4…");
+        assert!(speech.text.lines().count() <= MAX_SPEECH_LINES);
     }
 
     #[test]

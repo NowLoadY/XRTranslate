@@ -46,7 +46,7 @@ fn render(
             ui.vertical(|ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        egui::RichText::new(crate::i18n::tr(language, "OSC Network Settings"))
+                        egui::RichText::new(crate::i18n::tr(language, "Network"))
                             .size(14.0)
                             .color(crate::ui::theme::text_strong())
                             .strong(),
@@ -78,7 +78,7 @@ fn render(
                     .spacing([24.0, 10.0])
                     .show(ui, |ui| {
                         ui.label(
-                            egui::RichText::new(crate::i18n::tr(language, "Target IP:"))
+                            egui::RichText::new(crate::i18n::tr(language, "IP"))
                                 .color(crate::ui::theme::text_strong())
                                 .size(12.5),
                         );
@@ -97,10 +97,11 @@ fn render(
                         ui.end_row();
 
                         ui.label(
-                            egui::RichText::new(crate::i18n::tr(language, "Send Port:"))
+                            egui::RichText::new(crate::i18n::tr(language, "Send"))
                                 .color(crate::ui::theme::text_strong())
                                 .size(12.5),
-                        );
+                        )
+                        .on_hover_text(crate::i18n::tr(language, "Send Port:"));
                         components::number_input(
                             ui,
                             &mut plugin.draft_mut().send_port,
@@ -111,10 +112,11 @@ fn render(
 
                         if game == super::super::OscGame::VRChat {
                             ui.label(
-                                egui::RichText::new(crate::i18n::tr(language, "Listen Port:"))
+                                egui::RichText::new(crate::i18n::tr(language, "Listen"))
                                     .color(crate::ui::theme::text_strong())
                                     .size(12.5),
-                            );
+                            )
+                            .on_hover_text(crate::i18n::tr(language, "Listen Port:"));
                             components::number_input(
                                 ui,
                                 &mut plugin.draft_mut().listen_port,
@@ -125,10 +127,11 @@ fn render(
                         }
 
                         ui.label(
-                            egui::RichText::new(crate::i18n::tr(language, "Max Text Length:"))
+                            egui::RichText::new(crate::i18n::tr(language, "Max chars"))
                                 .color(crate::ui::theme::text_strong())
                                 .size(12.5),
-                        );
+                        )
+                        .on_hover_text(crate::i18n::tr(language, "Max Text Length:"));
                         components::number_input(
                             ui,
                             &mut plugin.draft_mut().max_text_length,
@@ -142,7 +145,7 @@ fn render(
 
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if components::primary_button(ui, crate::i18n::tr(language, "Apply & Save"))
+                        if components::primary_button(ui, crate::i18n::tr(language, "Save"))
                             .clicked()
                         {
                             actions.push(super::OscUiAction::ApplySettings);

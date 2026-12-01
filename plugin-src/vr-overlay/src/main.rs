@@ -16,6 +16,7 @@ use xrtranslate_plugin::{Context, Environment, Plugin, surface};
 #[derive(Default)]
 struct App {
     overlay: Option<VrOverlayPlugin>,
+    services: Option<xrtranslate_client_core::services::Capabilities>,
     language: i18n::UiLanguage,
     state: Value,
 }
@@ -79,6 +80,12 @@ impl Plugin for App {
         }
         let result = (|| -> Result<(), serde_json::Error> {
             match name {
+                "host.services" => {
+                    let services: xrtranslate_client_core::services::Capabilities =
+                        serde_json::from_value(value)?;
+                    self.language = services.language;
+                    self.services = Some(services);
+                }
                 "translation.output" => {
                     let event: HostOutputEvent<'static> = serde_json::from_value(value)?;
                     self.overlay
@@ -146,12 +153,16 @@ impl surface::UiPlugin for App {
             return;
         };
         let status = overlay.manager().status();
+        let speaker_separation_available = self.services.as_ref().map_or(true, |services| {
+            services.speaker_separation_active_for(overlay.draft().audio_source_filter)
+        });
         let actions = overlay::ui::render(
             overlay.draft_mut(),
             ui,
             VrOverlayPageContext {
                 language: self.language,
                 status: &status,
+                speaker_separation_available,
             },
         );
         for action in actions {

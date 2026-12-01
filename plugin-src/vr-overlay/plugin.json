@@ -10,6 +10,7 @@
   "executable": "xrt-vr-overlay",
   "page": true,
   "subscriptions": [
+    "host.services",
     "translation.output",
     "companion.presentation",
     "companion.command",

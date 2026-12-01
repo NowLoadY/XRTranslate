@@ -430,6 +430,9 @@ pub enum EventControl {
         vad_silence_ms: Option<u32>,
         #[serde(default, skip_serializing_if = "is_false")]
         continuous_recognition: bool,
+        /// Per-session speaker separation preset; omission preserves the default balanced profile.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speaker_separation: Option<SpeakerSeparation>,
         #[serde(default, skip_serializing_if = "is_realtime_workload")]
         workload: InferenceWorkload,
     },
@@ -467,6 +470,21 @@ pub enum AudioPreprocessing {
     None,
     Gtcrn,
     VocalSeparation,
+}
+
+/// Speaker diarization and mid-utterance turn-splitting sensitivity.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeakerSeparation {
+    /// Disable speaker identification and speaker-change cuts (best for single-speaker audio).
+    Off,
+    /// Label speakers across pauses without forcing mid-utterance cuts.
+    Conservative,
+    /// Balanced multi-speaker tracking that resists single-speaker intonation swings.
+    #[default]
+    Balanced,
+    /// Responsive multi-speaker separation for closely matched voices or rapid turn-taking.
+    Sensitive,
 }
 
 const fn mono_channels() -> u16 {

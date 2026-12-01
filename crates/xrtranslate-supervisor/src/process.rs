@@ -286,25 +286,8 @@ impl LlamaServerLauncher for StdLlamaServerLauncher {
             child_command.creation_flags(CREATE_NO_WINDOW);
         }
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        {
-            use std::os::unix::process::CommandExt;
-
-            // The GUI may terminate its backend abruptly. Ask Linux to kill
-            // this model process if that backend dies before Rust can drop it.
-            let parent_pid = unsafe { libc::getpid() };
-            unsafe {
-                child_command.pre_exec(move || {
-                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    // Close the race where the parent exits before prctl runs.
-                    if libc::getppid() != parent_pid {
-                        return Err(io::Error::from_raw_os_error(libc::ESRCH));
-                    }
-                    Ok(())
-                });
-            }
-        }
+        let child = spawn_with_parent_death_signal(child_command)?;
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let child = child_command.spawn()?;
         #[cfg(windows)]
         {
@@ -315,6 +298,58 @@ impl LlamaServerLauncher for StdLlamaServerLauncher {
         }
         LlamaServerProcess::new(child, spec).map_err(SupervisorError::Spawn)
     }
+}
+
+/// Spawns a child with `PR_SET_PDEATHSIG` on a dedicated launcher thread.
+///
+/// Linux delivers `PR_SET_PDEATHSIG` when the spawning *thread* exits rather
+/// than when the parent process exits. Tokio worker threads demoted by
+/// `block_in_place` are reaped after 10 seconds of idle time, which would
+/// `SIGKILL` healthy `llama-server` children unless every spawn runs on a
+/// thread that stays alive for the lifetime of the parent process.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn spawn_with_parent_death_signal(command: std::process::Command) -> io::Result<Child> {
+    use std::{
+        os::unix::process::CommandExt,
+        sync::{OnceLock, mpsc},
+    };
+
+    type SpawnRequest = (std::process::Command, mpsc::SyncSender<io::Result<Child>>);
+    static LAUNCHER: OnceLock<mpsc::SyncSender<SpawnRequest>> = OnceLock::new();
+
+    let launcher = LAUNCHER.get_or_init(|| {
+        let (sender, receiver) = mpsc::sync_channel::<SpawnRequest>(1);
+        std::thread::Builder::new()
+            .name("llama-server-launcher".into())
+            .spawn(move || {
+                while let Ok((mut command, reply)) = receiver.recv() {
+                    let parent_pid = unsafe { libc::getpid() };
+                    unsafe {
+                        command.pre_exec(move || {
+                            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                                return Err(io::Error::last_os_error());
+                            }
+                            // Close the race where the parent exits before prctl runs.
+                            if libc::getppid() != parent_pid {
+                                return Err(io::Error::from_raw_os_error(libc::ESRCH));
+                            }
+                            Ok(())
+                        });
+                    }
+                    let _ = reply.send(command.spawn());
+                }
+            })
+            .expect("llama-server launcher thread must start");
+        sender
+    });
+
+    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    launcher
+        .send((command, reply_tx))
+        .map_err(|error| io::Error::other(format!("launcher thread stopped: {error}")))?;
+    reply_rx
+        .recv()
+        .map_err(|error| io::Error::other(format!("launcher thread exited: {error}")))?
 }
 
 /// Failure to construct or start a local llama-server process.
@@ -441,6 +476,39 @@ mod tests {
     fn stderr_child() {
         eprintln!("cudaMalloc failed: out of memory");
         std::process::exit(1);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn child_survives_spawning_thread_exit() {
+        let executable = std::env::current_exe().unwrap();
+        let mut child = std::thread::spawn(move || {
+            let mut command = Command::new(executable);
+            command
+                .args(["--ignored", "--exact", "process::tests::sleep_child"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            spawn_with_parent_death_signal(command).unwrap()
+        })
+        .join()
+        .unwrap();
+
+        // Give the kernel time to deliver PR_SET_PDEATHSIG if the child were
+        // mistakenly tied to the short-lived caller thread above.
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "child must not receive SIGKILL when the caller thread exits"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    #[ignore = "subprocess fixture"]
+    fn sleep_child() {
+        std::thread::sleep(Duration::from_secs(30));
     }
 
     #[cfg(windows)]

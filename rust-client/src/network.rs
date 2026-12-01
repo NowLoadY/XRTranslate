@@ -186,12 +186,14 @@ enum SessionCommand {
         vad_threshold: f32,
         vad_silence_ms: u32,
         continuous_recognition: bool,
+        speaker_separation: xrtranslate_protocol::SpeakerSeparation,
     },
     UpdateAudioSegmentation {
         preprocessing: Option<xrtranslate_protocol::AudioPreprocessing>,
         vad_threshold: f32,
         vad_silence_ms: u32,
         continuous_recognition: bool,
+        speaker_separation: xrtranslate_protocol::SpeakerSeparation,
         source_lang: String,
         target_lang: String,
     },
@@ -377,6 +379,7 @@ impl SessionHandle {
         vad_threshold: f32,
         vad_silence_ms: u32,
         continuous_recognition: bool,
+        speaker_separation: xrtranslate_protocol::SpeakerSeparation,
     ) {
         let _ = self
             .command_tx
@@ -388,6 +391,7 @@ impl SessionHandle {
                 vad_threshold,
                 vad_silence_ms,
                 continuous_recognition,
+                speaker_separation,
             });
     }
 
@@ -397,6 +401,7 @@ impl SessionHandle {
         vad_threshold: f32,
         vad_silence_ms: u32,
         continuous_recognition: bool,
+        speaker_separation: xrtranslate_protocol::SpeakerSeparation,
         source_lang: String,
         target_lang: String,
     ) {
@@ -407,6 +412,7 @@ impl SessionHandle {
                 vad_threshold,
                 vad_silence_ms,
                 continuous_recognition,
+                speaker_separation,
                 source_lang,
                 target_lang,
             });
@@ -430,6 +436,7 @@ pub struct SessionConfig {
     pub vad_threshold: f32,
     pub vad_silence_ms: u32,
     pub continuous_recognition: bool,
+    pub speaker_separation: xrtranslate_protocol::SpeakerSeparation,
     pub audio_source: CaptureSource,
     /// Finish only after every locally queued audio frame has reached the
     /// websocket writer. This is required for file import and graceful live
@@ -545,6 +552,7 @@ async fn run_session(
         vad_threshold,
         vad_silence_ms,
         mut continuous_recognition,
+        speaker_separation,
         mut audio_source,
         finish_when_audio_ends,
         workload,
@@ -628,15 +636,16 @@ async fn run_session(
         return;
     }
     if !text_only {
-        if let Err(error) = send_json(
-            &mut write,
-            json!({
-                "action": "toggle_feature",
-                "feature": "speaker_recognition",
-                "enabled": true,
-            }),
-        )
-        .await
+        if speaker_separation != xrtranslate_protocol::SpeakerSeparation::Off
+            && let Err(error) = send_json(
+                &mut write,
+                json!({
+                    "action": "toggle_feature",
+                    "feature": "speaker_recognition",
+                    "enabled": true,
+                }),
+            )
+            .await
         {
             let _ = event_tx.send(SessionEvent::Error(format!(
                 "Cannot configure speaker recognition: {error}"
@@ -657,6 +666,7 @@ async fn run_session(
                 "vad_threshold": vad_threshold,
                 "vad_silence_ms": vad_silence_ms,
                 "continuous_recognition": continuous_recognition,
+                "speaker_separation": speaker_separation,
                 "audio_source": audio_source_name(audio_source),
                 "workload": workload,
             }),
@@ -983,6 +993,7 @@ where
             vad_threshold,
             vad_silence_ms,
             continuous_recognition,
+            speaker_separation,
         } => {
             log::info!("Resetting backend audio pipeline after capture-source switch");
             send_json(
@@ -998,6 +1009,7 @@ where
                     "vad_threshold": vad_threshold,
                     "vad_silence_ms": vad_silence_ms,
                     "continuous_recognition": continuous_recognition,
+                    "speaker_separation": speaker_separation,
                 }),
             )
             .await
@@ -1007,6 +1019,7 @@ where
             vad_threshold,
             vad_silence_ms,
             continuous_recognition,
+            speaker_separation,
             source_lang,
             target_lang,
         } => {
@@ -1019,6 +1032,7 @@ where
                     "translation_options": translation_options,
                     "vad_threshold": vad_threshold, "vad_silence_ms": vad_silence_ms,
                     "continuous_recognition": continuous_recognition,
+                    "speaker_separation": speaker_separation,
                     "audio_source": audio_source_name(audio_source),
                 }),
             )
@@ -1144,6 +1158,7 @@ mod tests {
                     vad_threshold: 0.5,
                     vad_silence_ms: 600,
                     continuous_recognition: false,
+                    speaker_separation: xrtranslate_protocol::SpeakerSeparation::Conservative,
                     source_lang: "ja".into(),
                     target_lang: "zh".into(),
                 },
@@ -1152,6 +1167,7 @@ mod tests {
                     vad_threshold: 0.5,
                     vad_silence_ms: 600,
                     continuous_recognition: false,
+                    speaker_separation: xrtranslate_protocol::SpeakerSeparation::Off,
                     source_lang: "ja".into(),
                     target_lang: "zh".into(),
                     audio_source: CaptureSource::Microphone,
@@ -1168,11 +1184,18 @@ mod tests {
                 .await
                 .unwrap();
             }
-            for message in messages.lock().unwrap().iter() {
+            let expected_speaker_modes = [
+                Some(xrtranslate_protocol::SpeakerSeparation::Conservative),
+                Some(xrtranslate_protocol::SpeakerSeparation::Off),
+            ];
+            for (message, expected_speaker) in
+                messages.lock().unwrap().iter().zip(expected_speaker_modes)
+            {
                 let ClientControl::Event(EventControl::ConfigAudio {
                     preprocessing,
                     channels,
                     sample_rate,
+                    speaker_separation,
                     workload,
                     ..
                 }) = serde_json::from_str(message.to_text().unwrap()).unwrap()
@@ -1181,6 +1204,7 @@ mod tests {
                 };
                 assert_eq!(preprocessing, Some(selected));
                 assert_eq!((sample_rate, channels), (16_000, 1));
+                assert_eq!(speaker_separation, expected_speaker);
                 assert_eq!(workload, InferenceWorkload::Realtime);
             }
         }

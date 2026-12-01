@@ -14,6 +14,7 @@ pub struct OscPageContext<'a> {
     pub can_copy_text: bool,
     pub recognition_input: Option<&'a xrtranslate_client_core::services::RecognitionInput>,
     pub microphone_sync_enabled: bool,
+    pub speaker_separation_available: bool,
     pub lyrics_available: bool,
     pub languages: xrtranslate_engine::language::LanguageCapabilities,
     pub source_lang: &'a str,
@@ -135,6 +136,7 @@ fn render_page(
                                 ui,
                                 context.language,
                                 context.microphone_sync_enabled,
+                                context.speaker_separation_available,
                                 context.lyrics_available,
                                 &mut actions,
                             );
@@ -160,6 +162,7 @@ fn render_page(
                     ui,
                     context.language,
                     context.microphone_sync_enabled,
+                    context.speaker_separation_available,
                     context.lyrics_available,
                     &mut actions,
                 );

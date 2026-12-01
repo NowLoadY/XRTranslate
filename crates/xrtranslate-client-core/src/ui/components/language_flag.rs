@@ -50,46 +50,75 @@ fn flag_for_language(code: &str) -> (&'static str, egui::ImageSource<'static>) {
     }
     let country = match base {
         "af" => "za",
+        "am" => "et",
         "ar" => "eg",
+        "as" | "gu" | "hi" | "kn" | "ml" | "mr" | "or" | "pa" | "sa" | "ta" | "te" => "in",
+        "az" => "az",
+        "ba" | "ru" | "tt" => "ru",
+        "be" => "by",
         "bg" => "bg",
         "bn" => "bd",
         "bo" | "ug" | "yue" | "zh" => "cn",
+        "ca" | "es" | "eu" | "gl" => "es",
+        "ceb" | "fil" | "tl" | "war" => "ph",
+        "ckb" | "ku" => "iq",
         "cs" => "cz",
+        "cy" | "en" | "gd" => "gb",
         "da" => "dk",
         "de" => "de",
         "el" => "gr",
-        "en" => "gb",
-        "es" => "es",
+        "eo" => "globe",
+        "et" => "ee",
         "fa" => "ir",
         "fi" => "fi",
-        "fil" | "tl" => "ph",
         "fr" => "fr",
-        "gu" | "hi" | "mr" | "ta" | "te" => "in",
-        "he" => "il",
+        "ga" => "ie",
+        "he" | "yi" => "il",
         "hr" => "hr",
+        "ht" => "ht",
         "hu" => "hu",
-        "id" => "id",
+        "hy" => "am",
+        "id" | "jv" | "su" => "id",
+        "is" => "is",
         "it" => "it",
         "ja" => "jp",
+        "ka" => "ge",
         "kk" => "kz",
         "km" => "kh",
         "ko" => "kr",
+        "ky" => "kg",
+        "lb" => "lu",
+        "lo" => "la",
+        "lt" => "lt",
+        "lv" => "lv",
+        "mg" => "mg",
         "mk" => "mk",
         "mn" => "mn",
         "ms" => "my",
+        "mt" => "mt",
         "my" => "mm",
+        "nb" | "nn" | "no" => "no",
+        "ne" => "np",
         "nl" => "nl",
-        "no" => "no",
         "pl" => "pl",
+        "ps" => "af",
         "pt" => "pt",
         "ro" => "ro",
-        "ru" => "ru",
+        "sd" | "ur" => "pk",
+        "si" => "lk",
         "sk" => "sk",
+        "sl" => "si",
+        "so" => "so",
+        "sq" => "al",
+        "sr" => "rs",
         "sv" => "se",
+        "sw" => "tz",
+        "tg" => "tj",
         "th" => "th",
+        "tk" => "tm",
         "tr" => "tr",
         "uk" => "ua",
-        "ur" => "pk",
+        "uz" => "uz",
         "vi" => "vn",
         _ => "globe",
     };
@@ -113,9 +142,44 @@ fn country_flag(country: &str) -> Option<(&'static str, egui::ImageSource<'stati
         };
     }
     flags!(
-        "bd", "bg", "br", "cn", "cz", "de", "dk", "eg", "es", "fi", "fr", "gb", "gr", "hk", "hr",
-        "hu", "id", "il", "in", "ir", "it", "jp", "kh", "kr", "kz", "mk", "mm", "mn", "my", "nl",
-        "no", "ph", "pk", "pl", "pt", "ro", "ru", "se", "sk", "th", "tr", "tw", "ua", "us", "vn",
-        "za",
+        "af", "al", "am", "az", "bd", "bg", "br", "by", "cn", "cz", "de", "dk", "ee", "eg", "es",
+        "et", "fi", "fr", "gb", "ge", "gr", "hk", "hr", "ht", "hu", "id", "ie", "il", "in", "iq",
+        "ir", "is", "it", "jp", "kg", "kh", "kr", "kz", "la", "lk", "lt", "lu", "lv", "mg", "mk",
+        "mm", "mn", "mt", "my", "nl", "no", "np", "ph", "pk", "pl", "pt", "ro", "rs", "ru", "se",
+        "si", "sk", "so", "th", "tj", "tm", "tr", "tw", "tz", "ua", "us", "uz", "vn", "za",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::UiLanguage;
+    use xrtranslate_engine::language::LANGUAGES;
+
+    #[test]
+    fn every_registered_language_has_flag_and_localized_label() {
+        for language in LANGUAGES {
+            let (country, _) = flag_for_language(language.code());
+            if language.code() == "eo" {
+                assert_eq!(country, "globe");
+            } else {
+                assert_ne!(
+                    country,
+                    "globe",
+                    "missing flag mapping for language {} ({})",
+                    language.code(),
+                    language.name()
+                );
+            }
+            for ui_lang in UiLanguage::ALL {
+                let label = crate::language_label(ui_lang, language.code());
+                assert_ne!(
+                    label,
+                    crate::i18n::tr(ui_lang, "Unknown language"),
+                    "missing label for {} in {ui_lang:?}",
+                    language.code()
+                );
+            }
+        }
+    }
 }

@@ -277,20 +277,26 @@ pub(super) fn render_task_control_card(
                                 Some(xrtranslate_protocol::AudioPreprocessing::None);
                         }
                         changed |= components::ModernSlider::new(
-                            tr(language, "Filter strength"),
+                            tr(language, "Filter"),
                             &mut recognition.background_noise,
                             0.02..=0.95,
                             0.6,
                         )
+                        .record_label(tr(language, "Filter strength"))
+                        .tooltip(tr(language, "Filter strength"))
+                        .icon(components::filter_strength_icon())
                         .show(ui)
                         .changed();
                         let pause_ms = crate::pause_tolerance_to_ms(recognition.pause_tolerance);
                         changed |= components::ModernSlider::new(
-                            tr(language, "Pause tolerance"),
+                            tr(language, "Silence"),
                             &mut recognition.pause_tolerance,
                             0.0..=1.0,
                             DEFAULT_PAUSE_TOLERANCE,
                         )
+                        .record_label(tr(language, "Pause tolerance"))
+                        .tooltip(tr(language, "Pause tolerance"))
+                        .icon(components::pause_tolerance_icon())
                         .suffix(format!(" ({pause_ms} ms)"))
                         .show(ui)
                         .changed();

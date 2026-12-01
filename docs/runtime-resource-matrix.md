@@ -47,8 +47,8 @@ ASR、翻译与 TTS 模型切换入口只在欢迎流程；设置页保留 provi
 | 翻译 `hunyuan` small | Hy-MT2 1.8B imatrix Q2_K GGUF，777,483,264 B | 与 ASR 共用 llama.cpp | CUDA / Vulkan / CPU，至少 3 GiB | 在欢迎页下载或修复 |
 | 翻译 `hunyuan` normal | Hy-MT2 1.8B Q4_K_M GGUF，1,133,080,448 B | 与 ASR 共用 llama.cpp | CUDA / Vulkan / CPU，至少 7 GiB | 在欢迎页下载或修复 |
 | 翻译 `hunyuan` 大 | Hy-MT2 7B Q4 GGUF，4,624,648,896 B | 与 ASR 共用 llama.cpp | 同上 | 欢迎页下载/修复 |
-| 翻译 `hy-mt3-1.8b-gguf` | Hy-MT3 1.8B Q4_K_M GGUF + Apache-2.0 许可，1,348,441,833 B | 与 ASR 共用 llama.cpp (`contextual`) | CUDA / Vulkan / CPU，至少 3 GiB，支持 50 种内置语种（上游 102 语种） | 在欢迎页下载或修复 |
-| 翻译 `hy-mt3-7b-gguf` | Hy-MT3 7B Q4_K_M GGUF + Apache-2.0 许可，5,145,540,905 B | 与 ASR 共用 llama.cpp (`contextual`) | CUDA / Vulkan / CPU，至少 7 GiB，支持 50 种内置语种（上游 102 语种） | 在欢迎页下载或修复 |
+| 翻译 `hy-mt3-1.8b-gguf` | Hy-MT3 1.8B Q4_K_M GGUF + Apache-2.0 许可，1,348,441,833 B | 与 ASR 共用 llama.cpp (`contextual`) | CUDA / Vulkan / CPU，至少 3 GiB，支持 100 种规范语种（覆盖上游全部 102 语种/文字变体） | 在欢迎页下载或修复 |
+| 翻译 `hy-mt3-7b-gguf` | Hy-MT3 7B Q4_K_M GGUF + Apache-2.0 许可，5,145,540,905 B | 与 ASR 共用 llama.cpp (`contextual`) | CUDA / Vulkan / CPU，至少 7 GiB，支持 100 种规范语种（覆盖上游全部 102 语种/文字变体） | 在欢迎页下载或修复 |
 | 翻译 `plamo-3-translate-2b-gguf` | PLaMo-3-Translate 2B Q4_K_M GGUF + PLaMo Community License，1,807,217,625 B | 与 ASR 共用 llama.cpp (`plamo3`，附 `--jinja --no-prefill-assistant`，要求 `minimum_llama_cpp_build >= b11500`) | CUDA / Vulkan / CPU，至少 3 GiB，支持 34 种内置语种（上游 53 语种，日英/多语强项） | 在欢迎页下载或修复；旧版 llama.cpp 自动触发升级并清理旧依赖 |
 | 翻译 `plamo-3-translate-8b-gguf` | PLaMo-3-Translate 8B Q4_K_M GGUF + PLaMo Community License，5,280,460,313 B | 与 ASR 共用 llama.cpp (`plamo3`，附 `--jinja --no-prefill-assistant`，要求 `minimum_llama_cpp_build >= b11500`) | CUDA / Vulkan / CPU，至少 7 GiB，支持 34 种内置语种（上游 53 语种，日英/多语强项） | 在欢迎页下载或修复；旧版 llama.cpp 自动触发升级并清理旧依赖 |
 | TTS `audio8` | Audio8 FP16 ONNX 完整包，2,171,728,005 B | ONNX Runtime 1.28 | NVIDIA >= 7 GiB；Auto/CUDA，失败即拒绝，不回退 CPU | TTS 是可选功能，可跳过；启用时下载/修复 |

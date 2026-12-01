@@ -11,41 +11,43 @@ pub fn audio_source_filter(
 ) -> bool {
     let before = *filter;
     ui.push_id("audio_source_filter", |ui| {
-        ui.label(tr(language, "Audio sources")).on_hover_text(tr(
-            language,
-            "Only affects this plugin. Text translations are always shown.",
-        ));
         ui.horizontal_wrapped(|ui| {
-            for (label, enabled) in [
-                ("Microphone", &mut filter.microphone),
-                ("System Audio", &mut filter.system_audio),
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(
+                egui::RichText::new(tr(language, "Sources"))
+                    .color(theme::text_strong())
+                    .strong(),
+            )
+            .on_hover_text(tr(
+                language,
+                "Only affects this plugin. Text translations are always shown.",
+            ));
+            for (id, microphone, label, enabled) in [
+                ("filter_microphone", true, "Microphone", &mut filter.microphone),
+                (
+                    "filter_system_audio",
+                    false,
+                    "System Audio",
+                    &mut filter.system_audio,
+                ),
             ] {
-                let label = tr(language, label);
-                let width = ui
-                    .painter()
-                    .layout_no_wrap(
-                        label.to_owned(),
-                        egui::FontId::proportional(13.0),
-                        theme::text_strong(),
-                    )
-                    .size()
-                    .x
-                    + 40.0
-                    + ui.spacing().item_spacing.x * 2.0;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(width, 28.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| super::toggle_with_label(ui, enabled, label),
-                );
+                let tooltip = tr(language, label);
+                if super::input_toggle(ui, id, *enabled, microphone, tooltip)
+                    .on_hover_text(tooltip)
+                    .clicked()
+                {
+                    *enabled = !*enabled;
+                }
+            }
+            if !filter.microphone && !filter.system_audio {
+                ui.label(
+                    egui::RichText::new(tr(language, "Hidden"))
+                        .small()
+                        .color(theme::text_weak()),
+                )
+                .on_hover_text(tr(language, "Audio translations hidden"));
             }
         });
-        if !filter.microphone && !filter.system_audio {
-            ui.label(
-                egui::RichText::new(tr(language, "Audio translations hidden"))
-                    .small()
-                    .color(theme::text_weak()),
-            );
-        }
     });
     *filter != before
 }

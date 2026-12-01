@@ -239,6 +239,7 @@ impl ClientSettings {
                 background_noise: self.background_noise,
                 pause_tolerance: self.pause_tolerance,
                 continuous_recognition: self.continuous_recognition,
+                speaker_separation: xrtranslate_protocol::SpeakerSeparation::default(),
             };
             self.microphone_recognition = legacy.clone();
             self.loopback_recognition = legacy;

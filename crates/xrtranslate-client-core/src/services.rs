@@ -63,6 +63,35 @@ pub struct Capabilities {
     pub text: TextState,
 }
 
+impl Capabilities {
+    /// Whether the Translation Hub enables speaker separation for a capture route.
+    pub fn speaker_separation_enabled_for(&self, source: crate::recognition::CaptureSource) -> bool {
+        self.profiles
+            .iter()
+            .find(|(route, _)| *route == source)
+            .map_or(true, |(_, settings)| {
+                settings.speaker_separation != xrtranslate_protocol::SpeakerSeparation::Off
+            })
+    }
+
+    /// Whether the Translation Hub produces speaker identities for any route
+    /// listened to by `filter` (falling back to checking all routes when both
+    /// filter switches are off).
+    pub fn speaker_separation_active_for(
+        &self,
+        filter: xrtranslate_plugin::translation::AudioSourceFilter,
+    ) -> bool {
+        let check_mic = filter.microphone || !filter.system_audio;
+        let check_sys = filter.system_audio || !filter.microphone;
+        (check_mic
+            && self.speaker_separation_enabled_for(crate::recognition::CaptureSource::Microphone))
+            || (check_sys
+                && self.speaker_separation_enabled_for(
+                    crate::recognition::CaptureSource::SystemAudio,
+                ))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TextState {
     pub preparing: bool,
@@ -179,4 +208,79 @@ pub fn select_text_languages(
         return Ok(selection);
     }
     capabilities.select_with_options(source, target, additional_target, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recognition::{CaptureSource, RecognitionSettings};
+    use xrtranslate_plugin::translation::AudioSourceFilter;
+    use xrtranslate_protocol::SpeakerSeparation;
+
+    fn capabilities_with_speaker(
+        mic: SpeakerSeparation,
+        sys: SpeakerSeparation,
+    ) -> Capabilities {
+        Capabilities {
+            source_language: "auto".into(),
+            target_language: "zh".into(),
+            capture: CaptureSource::Both,
+            profiles: vec![
+                (
+                    CaptureSource::Microphone,
+                    RecognitionSettings {
+                        speaker_separation: mic,
+                        ..RecognitionSettings::default()
+                    },
+                ),
+                (
+                    CaptureSource::SystemAudio,
+                    RecognitionSettings {
+                        speaker_separation: sys,
+                        ..RecognitionSettings::default()
+                    },
+                ),
+            ],
+            microphone_enabled: true,
+            system_audio_enabled: true,
+            language: UiLanguage::English,
+            languages: xrtranslate_engine::language::LanguageCapabilities::default(),
+            preprocessing: AudioPreprocessingModels::default(),
+            default_preprocessing: xrtranslate_protocol::AudioPreprocessing::None,
+            download_proxy: String::new(),
+            ask: false,
+            agent: false,
+            tts: false,
+            tts_reference_audio: false,
+            text: TextState::default(),
+        }
+    }
+
+    #[test]
+    fn speaker_separation_active_tracks_listened_routes() {
+        let both_off = capabilities_with_speaker(SpeakerSeparation::Off, SpeakerSeparation::Off);
+        assert!(!both_off.speaker_separation_active_for(AudioSourceFilter {
+            microphone: true,
+            system_audio: true,
+        }));
+
+        let sys_only =
+            capabilities_with_speaker(SpeakerSeparation::Off, SpeakerSeparation::Balanced);
+        assert!(!sys_only.speaker_separation_active_for(AudioSourceFilter {
+            microphone: true,
+            system_audio: false,
+        }));
+        assert!(sys_only.speaker_separation_active_for(AudioSourceFilter {
+            microphone: false,
+            system_audio: true,
+        }));
+        assert!(sys_only.speaker_separation_active_for(AudioSourceFilter {
+            microphone: true,
+            system_audio: true,
+        }));
+        assert!(sys_only.speaker_separation_active_for(AudioSourceFilter {
+            microphone: false,
+            system_audio: false,
+        }));
+    }
 }

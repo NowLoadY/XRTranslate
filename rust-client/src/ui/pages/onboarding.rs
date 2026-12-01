@@ -8,7 +8,7 @@ use xrtranslate_assets::remote::ConnectionChannel;
 use xrtranslate_assets::{ModelAssetId, ModelCapability, ModelLevel};
 
 mod model_import;
-mod recommendations;
+pub(crate) mod recommendations;
 
 use crate::{
     i18n,
@@ -343,6 +343,11 @@ fn render_onboarding_preferences(app: &mut crate::XRTranslateApp, ui: &mut egui:
     ui.menu_button("…", |ui| {
         render_onboarding_download_controls(app, ui);
     });
+    if crate::app_update::AppUpdateManager::is_supported() && app.app_update_state().is_prominent()
+    {
+        ui.add_space(8.0);
+        crate::ui::pages::settings::render_prominent_update_button(app, ui);
+    }
 }
 
 fn render_onboarding_download_controls(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
@@ -357,8 +362,18 @@ fn render_onboarding_download_controls(app: &mut crate::XRTranslateApp, ui: &mut
     if proxy_response.lost_focus() || proxy_response.changed() {
         app.set_download_proxy_url(proxy);
     }
-    ui.add_space(8.0);
-    crate::ui::pages::settings::render_update_action_button(app, ui);
+    if proxy_response.lost_focus()
+        && matches!(
+            app.app_update_state(),
+            crate::app_update::AppUpdateState::Failed(_)
+        )
+    {
+        app.check_for_updates();
+    }
+    if !app.app_update_state().is_prominent() {
+        ui.add_space(8.0);
+        crate::ui::pages::settings::render_update_action_button(app, ui);
+    }
 }
 
 fn onboarding_icon_button(ui: &mut egui::Ui, icon: egui::Image<'_>, tooltip: &str) -> bool {
@@ -580,7 +595,7 @@ fn onboarding_feature(
                 ui.painter()
                     .circle_filled(rect.center(), 20.0, color.gamma_multiply(0.35));
                 egui::Image::new(icon)
-                    .tint(color)
+                    .tint(theme::text_strong())
                     .paint_at(ui, rect.shrink(9.0));
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
@@ -817,17 +832,14 @@ fn render_onboarding_primary_model(
     let levels = package.map_or_else(Vec::new, |pkg| {
         model_packages_for_provider(pkg.provider, pkg.capability)
     });
-    let other_vram: u64 = if capability == ModelCapability::Translation {
-        app.service_config
-            .selected_model_asset_ids()
-            .into_iter()
-            .map(xrtranslate_assets::manifest_for)
-            .filter(|m| m.capability != capability)
-            .map(|m| m.estimated_vram_bytes)
-            .sum()
-    } else {
-        0
-    };
+    let other_vram: u64 = app
+        .service_config
+        .selected_model_asset_ids()
+        .into_iter()
+        .map(xrtranslate_assets::manifest_for)
+        .filter(|m| m.capability != capability)
+        .map(|m| m.estimated_vram_bytes)
+        .sum();
     let target_lang = recommendations::effective_target_language(app);
     let ranked = recommendations::rank_local_models(
         &levels,
@@ -852,7 +864,7 @@ fn render_onboarding_primary_model(
         &local_availability,
         &app.account_connections,
         stroke_color,
-        capability == ModelCapability::Translation && other_vram > 0,
+        local_availability.available_memory_bytes().is_some(),
     );
     apply_model_card_actions(app, category, capability, result, language, ui);
 }
@@ -2596,6 +2608,7 @@ struct DownloadItem {
     download_bytes: u64,
     installed_bytes: u64,
     installed: bool,
+    selected: bool,
     hardware_available: bool,
     stroke_color: Color32,
 }
@@ -2644,8 +2657,22 @@ fn render_onboarding_download(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui
     let selected_package_count = packages.len();
     if let Ok(catalog) = catalog_model_packages(&project_root) {
         for package in catalog {
-            if !packages.iter().any(|active| active.id == package.id)
-                && model_asset_is_present(&project_root, package.id).unwrap_or(false)
+            if packages.iter().any(|active| active.id == package.id) {
+                continue;
+            }
+            let resource_id: crate::model_install::ResourceId = package.id.into();
+            let active_or_tracked = matches!(
+                app.model_task_manager.state(),
+                NativeModelTaskState::Installing { asset_id, .. } if *asset_id == resource_id
+            ) || app.model_task_manager.is_model_queued(package.id)
+                || app.model_task_manager.is_model_paused(package.id)
+                || app
+                    .model_task_manager
+                    .model_download_progress(package.id)
+                    .is_some();
+            if active_or_tracked
+                || app.model_task_manager.is_model_ready(package.id)
+                || model_asset_is_present(&project_root, package.id).unwrap_or(false)
             {
                 packages.push(package);
             }
@@ -2655,7 +2682,8 @@ fn render_onboarding_download(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui
     let local_availability = app.runtime_installer.local_model_availability();
     let mut download_items = packages
         .iter()
-        .map(|package| {
+        .enumerate()
+        .map(|(index, package)| {
             let installed = app.model_task_manager.is_model_ready(package.id)
                 || model_asset_is_present(&project_root, package.id).unwrap_or(false);
             let (category_title, stroke_color) = match package.capability {
@@ -2687,6 +2715,7 @@ fn render_onboarding_download(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui
                 download_bytes: package.download_bytes,
                 installed_bytes: package.installed_bytes,
                 installed,
+                selected: index < selected_package_count,
                 hardware_available: local_availability.supports(package.hardware),
                 stroke_color,
             }
@@ -2696,9 +2725,15 @@ fn render_onboarding_download(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui
     let mut selected_plugin_items = Vec::new();
     for model in app.plugin_host.model_resources(language) {
         let installed = app.model_task_manager.is_model_ready(&model.id);
+        let is_active = matches!(
+            app.model_task_manager.state(),
+            NativeModelTaskState::Installing { asset_id, .. } if *asset_id == model.id
+        );
         if model.selected
             || installed
+            || is_active
             || app.model_task_manager.is_model_queued(&model.id)
+            || app.model_task_manager.is_model_paused(&model.id)
             || app
                 .model_task_manager
                 .model_download_progress(&model.id)
@@ -2717,6 +2752,7 @@ fn render_onboarding_download(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui
                     .map(|file| file.bytes)
                     .sum(),
                 installed,
+                selected: model.selected,
                 hardware_available: true,
                 stroke_color: Color32::from_rgb(139, 92, 246),
             };
@@ -2735,10 +2771,21 @@ fn render_onboarding_download(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui
     if !download_items.is_empty() {
         let missing = download_items
             .iter()
-            .filter(|item| !item.installed && item.hardware_available)
+            .filter(|item| item.selected && !item.installed && item.hardware_available)
             .collect::<Vec<_>>();
-        let missing_download_bytes = missing.iter().map(|item| item.download_bytes).sum::<u64>();
         let missing_installed_bytes = missing.iter().map(|item| item.installed_bytes).sum::<u64>();
+        let active_downloads = download_items
+            .iter()
+            .filter(|item| {
+                !item.installed
+                    && !app.model_task_manager.is_model_paused(&item.id)
+                    && !app.model_task_manager.is_importing_resource(&item.id)
+                    && (app.model_task_manager.is_model_queued(&item.id)
+                        || matches!(app.model_task_manager.state(),
+                            NativeModelTaskState::Installing { asset_id, .. } if *asset_id == item.id))
+            })
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>();
         download_controls(ui, |ui| {
             ui.label(
                 RichText::new(i18n::tr(language, "Model Packages"))
@@ -2746,14 +2793,19 @@ fn render_onboarding_download(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui
                     .color(theme::text_strong())
                     .strong(),
             );
-            if !missing.is_empty() {
-                let active_downloads = missing.iter().filter(|item| {
-                    !app.model_task_manager.is_model_paused(&item.id)
-                        && !app.model_task_manager.is_importing_resource(&item.id)
-                        && (app.model_task_manager.is_model_queued(&item.id)
-                            || matches!(app.model_task_manager.state(),
-                                NativeModelTaskState::Installing { asset_id, .. } if *asset_id == item.id))
-                }).map(|item| item.id.clone()).collect::<Vec<_>>();
+            if !missing.is_empty() || !active_downloads.is_empty() {
+                let batch_items: Vec<&DownloadItem> = if !active_downloads.is_empty() {
+                    download_items
+                        .iter()
+                        .filter(|item| active_downloads.contains(&item.id))
+                        .collect()
+                } else {
+                    missing.clone()
+                };
+                let batch_download_bytes = batch_items
+                    .iter()
+                    .map(|item| item.download_bytes)
+                    .sum::<u64>();
                 let action = if !active_downloads.is_empty() {
                     "Pause"
                 } else if missing
@@ -2767,10 +2819,10 @@ fn render_onboarding_download(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui
                 let label = format!(
                     "{} ({}) · {}",
                     i18n::tr(language, action),
-                    missing.len(),
-                    components::format_file_size(missing_download_bytes),
+                    batch_items.len(),
+                    components::format_file_size(batch_download_bytes),
                 );
-                let downloaded = missing
+                let downloaded = batch_items
                     .iter()
                     .filter(|item| !app.model_task_manager.is_importing_resource(&item.id))
                     .filter_map(|item| {
@@ -2779,9 +2831,9 @@ fn render_onboarding_download(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui
                             .map(|(bytes, _)| bytes)
                     })
                     .sum::<u64>();
-                let progress = (missing_download_bytes > 0
+                let progress = (batch_download_bytes > 0
                     && (!active_downloads.is_empty() || downloaded > 0))
-                    .then(|| downloaded as f32 / missing_download_bytes as f32);
+                    .then(|| downloaded as f32 / batch_download_bytes as f32);
                 let clicked = ui
                     .scope(|ui| {
                         ui.set_max_width(220.0);
@@ -2790,7 +2842,7 @@ fn render_onboarding_download(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui
                             &label,
                             false,
                             !app.runtime_installer.is_busy()
-                                && !missing.iter().any(|item| {
+                                && !batch_items.iter().any(|item| {
                                     app.model_task_manager.is_importing_resource(&item.id)
                                 }),
                             progress,
@@ -3095,17 +3147,32 @@ fn render_runtime_installation_section(
     let managed_runtime_present = app
         .runtime_installer
         .managed_resources_are_present(project_root);
+    let is_updating_runtime = app.runtime_installer.is_updating_existing_runtime();
 
     onboarding_surface(ui, Color32::from_rgb(16, 185, 129)).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        let ready = app.runtime_installer.plan_is_ready() && !runtime_busy && !paused;
         ui.label(
             RichText::new(i18n::tr(language, "Runtime"))
                 .size(14.5)
                 .color(Color32::from_rgb(4, 120, 87))
                 .strong(),
         );
+        if is_updating_runtime && !ready {
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(i18n::tr(
+                        language,
+                        "An updated runtime is required for the selected models. Old files will be cleaned up automatically.",
+                    ))
+                    .size(12.0)
+                    .color(theme::text_weak()),
+                )
+                .wrap(),
+            );
+        }
         ui.add_space(8.0);
-        let ready = app.runtime_installer.plan_is_ready() && !runtime_busy && !paused;
         let mut use_mirror = app.runtime_installer.use_mirror();
         let previous_source = use_mirror;
         let mut delete_runtime = false;
@@ -3130,9 +3197,15 @@ fn render_runtime_installation_section(
             } else {
                 let button_text = match (&state, download_size) {
                     _ if paused => i18n::tr(language, "Resume").to_owned(),
-                    (RuntimeInstallState::Downloading { .. }, _) => {
-                        i18n::tr(language, "Downloading").to_owned()
-                    }
+                    (RuntimeInstallState::Downloading { .. }, _) => i18n::tr(
+                        language,
+                        if is_updating_runtime {
+                            "Updating"
+                        } else {
+                            "Downloading"
+                        },
+                    )
+                    .to_owned(),
                     (RuntimeInstallState::Extracting, _) => {
                         i18n::tr(language, "Preparing…").to_owned()
                     }
@@ -3140,7 +3213,14 @@ fn render_runtime_installation_section(
                     (_, Some(0)) => i18n::tr(language, "Configure runtime").to_owned(),
                     (_, Some(bytes)) => format!(
                         "{} · {}",
-                        i18n::tr(language, "Download"),
+                        i18n::tr(
+                            language,
+                            if is_updating_runtime {
+                                "Update"
+                            } else {
+                                "Download"
+                            }
+                        ),
                         components::format_file_size(bytes)
                     ),
                 };
@@ -3164,6 +3244,11 @@ fn render_runtime_installation_section(
                 let response =
                     if downloading && let RuntimeInstallState::Downloading { asset, .. } = &state {
                         response.on_hover_text(format!("{}\n{asset}", i18n::tr(language, "Pause")))
+                    } else if app.model_task_manager.is_busy() {
+                        response.on_disabled_hover_text(i18n::tr(
+                            language,
+                            "Wait for or pause the active model download first.",
+                        ))
                     } else {
                         response
                     };

@@ -719,6 +719,79 @@ pub(crate) fn render_update_action_button(app: &mut crate::XRTranslateApp, ui: &
     }
 }
 
+/// Surfaces an available, downloading, or ready update directly in top-level chrome
+/// so updates are never hidden inside overflow menus.
+pub(crate) fn render_prominent_update_button(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
+    use crate::app_update::{AppUpdateManager, AppUpdateState};
+
+    if !AppUpdateManager::is_supported() {
+        return;
+    }
+    let language = app.ui_language;
+    let state = app.app_update_state().clone();
+    if !state.is_prominent() {
+        return;
+    }
+    let busy = state.is_busy();
+    let (label, tooltip) = match &state {
+        AppUpdateState::Available(info) => (
+            format!("{} v{}", crate::i18n::tr(language, "Update"), info.version),
+            crate::i18n::tr(language, "Download Update").to_string(),
+        ),
+        AppUpdateState::Ready(info) => (
+            crate::i18n::tr(
+                language,
+                if cfg!(target_os = "android") {
+                    "Install"
+                } else {
+                    "Install and restart"
+                },
+            )
+            .to_string(),
+            format!("v{}", info.version),
+        ),
+        AppUpdateState::Downloading {
+            downloaded, total, ..
+        } => {
+            let label = if *total > 0 {
+                let percent = (*downloaded as f64 / *total as f64 * 100.0).clamp(0.0, 100.0);
+                format!(
+                    "{} {:.0}%",
+                    crate::i18n::tr(language, "Downloading..."),
+                    percent
+                )
+            } else {
+                crate::i18n::tr(language, "Downloading...").to_string()
+            };
+            let tooltip = format!(
+                "{}\n{} / {}",
+                crate::i18n::tr(language, "Downloading..."),
+                components::format_file_size(*downloaded),
+                components::format_file_size(*total)
+            );
+            (label, tooltip)
+        }
+        AppUpdateState::Installing => (
+            crate::i18n::tr(language, "Installing...").to_string(),
+            crate::i18n::tr(language, "Installing...").to_string(),
+        ),
+        _ => return,
+    };
+    let response = if !busy {
+        components::primary_button_enabled(ui, &label, true)
+    } else {
+        components::animated_button_enabled(ui, &label, false)
+    }
+    .on_hover_text(tooltip);
+    if response.clicked() {
+        match &state {
+            AppUpdateState::Available(_) => app.download_update(),
+            AppUpdateState::Ready(_) => app.install_update_and_restart(),
+            _ => {}
+        }
+    }
+}
+
 fn render_update_controls(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
     if !crate::app_update::AppUpdateManager::is_supported() {
         match xrtranslate_config::Distribution::read(&app.project_root()) {

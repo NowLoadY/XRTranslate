@@ -164,9 +164,9 @@ impl TrackerConfig {
 impl Default for TrackerConfig {
     fn default() -> Self {
         Self {
-            similarity_threshold: 0.60,
+            similarity_threshold: 0.50,
             same_speaker_hysteresis: 0.08,
-            speaker_switch_margin: 0.03,
+            speaker_switch_margin: 0.10,
             max_speakers: 8,
         }
     }
@@ -220,6 +220,17 @@ impl OnlineSpeakerTracker {
     pub fn reset(&mut self) {
         self.centroids.clear();
         self.previous_speaker = None;
+    }
+
+    pub fn config(&self) -> TrackerConfig {
+        self.config
+    }
+
+    pub fn reconfigure(&mut self, config: TrackerConfig) -> Result<(), SpeakerError> {
+        let validated = config.validate()?;
+        self.config = validated;
+        self.reset();
+        Ok(())
     }
 
     pub fn speaker_count(&self) -> usize {
@@ -374,6 +385,10 @@ impl OnlineSpeakerDiarizer {
         &mut self.tracker
     }
 
+    pub fn reconfigure(&mut self, tracker: TrackerConfig) -> Result<(), SpeakerError> {
+        self.tracker.reconfigure(tracker)
+    }
+
     pub fn model_mut(&mut self) -> &mut SpeakerEmbeddingModel {
         &mut self.model
     }
@@ -497,25 +512,34 @@ impl AdaptiveSpeakerThrottle {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StreamingDiarizerConfig {
     pub tracker: TrackerConfig,
-    /// Analysis window duration in samples (e.g. 800ms = 12800 samples at 16kHz)
+    /// Analysis window duration in samples (e.g. 1400ms = 22400 samples at 16kHz)
     pub window_samples: usize,
-    /// Minimum initial speech samples before evaluating speaker identity (e.g. 500ms = 8000 samples)
+    /// Minimum initial speech samples before evaluating speaker identity (e.g. 800ms = 12800 samples)
     pub min_speech_samples: usize,
-    /// Minimum coherent observations required to trigger a cut. Confirmation
-    /// also requires evidence spanning most of an analysis window.
+    /// Minimum speech-clock span between first and confirming candidate observations.
+    pub min_evidence_span_samples: usize,
+    /// Maximum brief pause that retains the active speaker identity and hysteresis.
+    pub identity_continuity_gap_samples: usize,
+    /// Minimum coherent observations required to trigger a cut.
     pub consecutive_confirmations: usize,
     /// Target duty cycle for the adaptive throttle
     pub target_duty_cycle: f32,
+    /// When false, speaker tracking only resolves identities across pauses and
+    /// never forces a mid-utterance cut.
+    pub allow_mid_utterance_cut: bool,
 }
 
 impl Default for StreamingDiarizerConfig {
     fn default() -> Self {
         Self {
             tracker: TrackerConfig::default(),
-            window_samples: (SAMPLE_RATE_HZ as f32 * 0.8) as usize, // 800ms
-            min_speech_samples: (SAMPLE_RATE_HZ as f32 * 0.5) as usize, // 500ms
+            window_samples: (SAMPLE_RATE_HZ as f32 * 1.4) as usize, // 1400ms
+            min_speech_samples: (SAMPLE_RATE_HZ as f32 * 0.8) as usize, // 800ms
+            min_evidence_span_samples: (SAMPLE_RATE_HZ as f32 * 0.7) as usize, // 700ms
+            identity_continuity_gap_samples: (SAMPLE_RATE_HZ as f32 * 0.5) as usize, // 500ms
             consecutive_confirmations: 2,
             target_duty_cycle: 0.30,
+            allow_mid_utterance_cut: true,
         }
     }
 }
@@ -585,6 +609,17 @@ impl StreamingSpeakerSegmenter {
         &mut self.throttle
     }
 
+    pub fn config(&self) -> StreamingDiarizerConfig {
+        self.config
+    }
+
+    pub fn reconfigure(&mut self, config: StreamingDiarizerConfig) -> Result<(), SpeakerError> {
+        self.diarizer.reconfigure(config.tracker)?;
+        self.config = config;
+        self.reset();
+        Ok(())
+    }
+
     pub fn current_speaker_id(&self) -> Option<&str> {
         self.identity.current.as_deref()
     }
@@ -598,15 +633,12 @@ impl StreamingSpeakerSegmenter {
         &mut self,
         samples: &[i16],
     ) -> Result<Option<StreamingSpeakerEvent>, SpeakerError> {
-        // A zero/very short gap is produced by technical hard splits and can
-        // safely inherit the active identity. A real VAD pause starts a fresh
-        // identity decision, while coherent provisional evidence may survive
-        // a normal conversational gap.
-        const IDENTITY_CONTINUITY_GAP_SAMPLES: usize = SAMPLE_RATE_HZ as usize / 16;
+        // Brief mid-sentence pauses retain active speaker hysteresis so sharp
+        // prosody shifts after a quick breath do not trigger phantom splits.
         const CANDIDATE_CONTINUITY_GAP_SAMPLES: usize = SAMPLE_RATE_HZ as usize * 3 / 2;
         if self.turn_speech_samples == 0 {
             self.identity.begin_turn(
-                self.silence_samples <= IDENTITY_CONTINUITY_GAP_SAMPLES,
+                self.silence_samples <= self.config.identity_continuity_gap_samples,
                 self.silence_samples <= CANDIDATE_CONTINUITY_GAP_SAMPLES,
             );
         }
@@ -651,8 +683,9 @@ impl StreamingSpeakerSegmenter {
             self.diarizer.tracker_mut(),
             &embedding,
             self.speech_clock,
-            self.config.window_samples,
+            self.config.min_evidence_span_samples,
             self.config.consecutive_confirmations,
+            self.config.allow_mid_utterance_cut,
         )?;
         Ok(match decision {
             StableIdentityDecision::Pending => None,
@@ -886,7 +919,8 @@ mod tests {
     fn utterances_reconsider_identity_while_streaming_retains_hysteresis() {
         let mut tracker = OnlineSpeakerTracker::new(TrackerConfig::default()).unwrap();
         let first = tracker.assign(&[1.0, 0.0]).unwrap();
-        let other = [0.57, (1.0_f32 - 0.57 * 0.57).sqrt()];
+        // Cosine 0.46 lies between continuation threshold (0.42) and fresh threshold (0.50).
+        let other = [0.46, (1.0_f32 - 0.46 * 0.46).sqrt()];
         assert_eq!(
             tracker.observe(&other, true).unwrap().matched_index,
             Some(0)
@@ -897,6 +931,76 @@ mod tests {
         assert_eq!(
             tracker.assign(&[1.0, 0.0]).unwrap().speaker_id,
             first.speaker_id
+        );
+    }
+
+    #[test]
+    fn switch_margin_prevents_ping_pong_between_close_centroids() {
+        let mut tracker = OnlineSpeakerTracker::new(TrackerConfig::default()).unwrap();
+        let first = tracker.assign(&[1.0, 0.0]).unwrap();
+        let second = tracker.assign(&[0.0, 1.0]).unwrap();
+        assert_ne!(first.speaker_id, second.speaker_id);
+        // Re-anchor active speaker on speaker-01.
+        assert_eq!(
+            tracker.assign(&[1.0, 0.0]).unwrap().speaker_id,
+            first.speaker_id
+        );
+        // Embedding slightly closer to speaker-02 (cos ~0.74 vs ~0.67, diff ~0.07 < 0.10 margin)
+        // stays with speaker-01 during active speech.
+        let near_tie = [0.67, (1.0_f32 - 0.67 * 0.67).sqrt()];
+        assert_eq!(
+            tracker.observe(&near_tie, true).unwrap().matched_index,
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn gentle_mode_disables_mid_utterance_cuts_while_preserving_turn_switches() {
+        let mut tracker = OnlineSpeakerTracker::new(TrackerConfig::default()).unwrap();
+        let mut identity = stability::StableIdentityTracker::default();
+        let min_span = (SAMPLE_RATE_HZ as f32 * 0.7) as usize;
+
+        assert_eq!(
+            identity
+                .observe(&mut tracker, &[1.0, 0.0], 0, min_span, 2, false)
+                .unwrap(),
+            stability::StableIdentityDecision::Continues("speaker-01".into())
+        );
+        // Even strongly different embeddings mid-utterance never cut when disabled.
+        assert_eq!(
+            identity
+                .observe(&mut tracker, &[0.0, 1.0], min_span, min_span, 2, false)
+                .unwrap(),
+            stability::StableIdentityDecision::Continues("speaker-01".into())
+        );
+        assert_eq!(
+            identity
+                .observe(
+                    &mut tracker,
+                    &[0.0, 1.0],
+                    min_span * 2,
+                    min_span,
+                    2,
+                    false
+                )
+                .unwrap(),
+            stability::StableIdentityDecision::Continues("speaker-01".into())
+        );
+
+        // After a real pause, a new turn can still establish speaker-02.
+        identity.finish_turn();
+        identity.begin_turn(false, false);
+        assert_eq!(
+            identity
+                .observe(&mut tracker, &[0.0, 1.0], min_span * 3, min_span, 2, false)
+                .unwrap(),
+            stability::StableIdentityDecision::Pending
+        );
+        assert_eq!(
+            identity
+                .observe(&mut tracker, &[0.0, 1.0], min_span * 4, min_span, 2, false)
+                .unwrap(),
+            stability::StableIdentityDecision::Continues("speaker-02".into())
         );
     }
 }
