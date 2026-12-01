@@ -1,16 +1,21 @@
 //! Shared, catalog-driven model comparison widgets for onboarding.
 
-use eframe::egui::{self, Align2, Color32, FontId, RichText, Stroke, StrokeKind, Vec2};
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontId, Layout, RichText, Stroke, StrokeKind, Vec2,
+};
 use xrtranslate_assets::{
     ModelAssetId, ModelAssetManifest, ModelBenchmark, ModelCapability, manifest_for,
     manifests_for_capability,
 };
 
-use crate::{i18n, runtime_install::LocalModelAvailability};
+use crate::{
+    i18n,
+    runtime_install::LocalModelAvailability,
+    ui::{components, theme},
+};
 
 const GIB: f64 = (1024 * 1024 * 1024) as f64;
 const BLUE: Color32 = Color32::from_rgb(48, 113, 210);
-const INK: Color32 = Color32::from_rgb(55, 65, 81);
 const MODEL_COLORS: [Color32; 6] = [
     BLUE,
     Color32::from_rgb(13, 142, 108),
@@ -19,6 +24,16 @@ const MODEL_COLORS: [Color32; 6] = [
     Color32::from_rgb(178, 72, 108),
     Color32::from_rgb(28, 132, 159),
 ];
+
+fn capability_segment_color(capability: ModelCapability, fallback_index: usize) -> Color32 {
+    match capability {
+        ModelCapability::Asr => Color32::from_rgb(59, 130, 246),
+        ModelCapability::Translation => Color32::from_rgb(16, 185, 129),
+        ModelCapability::Tts => Color32::from_rgb(244, 63, 94),
+        ModelCapability::Ocr => Color32::from_rgb(139, 92, 246),
+        _ => MODEL_COLORS[fallback_index % MODEL_COLORS.len()],
+    }
+}
 
 #[derive(Clone, Copy)]
 struct ChartSpec {
@@ -62,6 +77,8 @@ impl ChartSpec {
     }
 }
 
+/// Persistent compute-resource indicator bar showing device selector, per-model
+/// segmented usage, and remaining memory headroom across onboarding steps.
 pub(super) fn vram_budget(
     ui: &mut egui::Ui,
     language: i18n::UiLanguage,
@@ -79,7 +96,18 @@ pub(super) fn vram_budget(
             available_memory_bytes,
             ..
         } => ("CPU · RAM", *available_memory_bytes),
-        _ => return None,
+        LocalModelAvailability::Detecting => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    RichText::new(i18n::tr(language, "Detecting GPU…"))
+                        .size(11.5)
+                        .color(theme::text_weak()),
+                );
+            });
+            return None;
+        }
+        LocalModelAvailability::Unavailable(_) => return None,
     };
     let mut models = Vec::new();
     for id in selected_assets {
@@ -92,56 +120,92 @@ pub(super) fn vram_budget(
     }
     let estimated: u64 = models.iter().map(|model| model.estimated_vram_bytes).sum();
     let over = estimated > capacity;
+    let remaining = capacity.saturating_sub(estimated);
+    let excess = estimated.saturating_sub(capacity);
+    let dark = ui.visuals().dark_mode;
+    let track_fill = if dark {
+        Color32::from_rgb(42, 52, 65)
+    } else {
+        Color32::from_rgb(221, 228, 238)
+    };
+    let track_stroke = if over {
+        Color32::from_rgb(185, 54, 48)
+    } else if dark {
+        theme::border()
+    } else {
+        Color32::from_rgb(100, 116, 139)
+    };
     let mut selected_gpu_changed = None;
-    ui.horizontal_wrapped(|ui| {
+    let mut summary_drawn_inline = false;
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
         let available_gpus = availability.available_gpus();
         let ram = availability.cpu_memory_bytes();
         if available_gpus.len() + usize::from(ram > 0) > 1 {
-            egui::ComboBox::from_id_salt("vram_budget_gpu_select")
-                .selected_text(RichText::new(gpu).size(11.5).strong())
-                .show_ui(ui, |ui| {
-                    for dev in available_gpus {
-                        let text = format!("{} · {:.1} GiB", dev.name, dev.memory_bytes as f64 / GIB);
-                        let is_selected = dev.name == gpu;
-                        if crate::ui::components::selectable_label(ui, is_selected, text).clicked()
-                            && !is_selected
-                        {
-                            selected_gpu_changed = Some(dev.name.clone());
-                        }
+            components::combobox_ui(ui, "vram_budget_gpu_select", gpu, |ui| {
+                for dev in available_gpus {
+                    let text = format!("{} · {:.1} GiB", dev.name, dev.memory_bytes as f64 / GIB);
+                    let is_selected = dev.name == gpu;
+                    if components::selectable_label(ui, is_selected, text).clicked() && !is_selected
+                    {
+                        selected_gpu_changed = Some(dev.name.clone());
                     }
-                    if ram > 0 {
-                        let cpu_label = format!("CPU · RAM · {:.1} GiB", ram as f64 / GIB);
-                        if crate::ui::components::selectable_label(ui, availability.is_cpu(), cpu_label).clicked()
-                            && !availability.is_cpu()
-                        {
-                            selected_gpu_changed = Some(crate::runtime_install::CPU_DEVICE.to_owned());
-                        }
+                }
+                if ram > 0 {
+                    let cpu_label = format!("CPU · RAM · {:.1} GiB", ram as f64 / GIB);
+                    if components::selectable_label(ui, availability.is_cpu(), cpu_label).clicked()
+                        && !availability.is_cpu()
+                    {
+                        selected_gpu_changed = Some(crate::runtime_install::CPU_DEVICE.to_owned());
                     }
-                });
+                }
+            });
         } else {
-            ui.label(RichText::new(gpu).size(11.5));
+            ui.label(
+                RichText::new(gpu)
+                    .size(12.0)
+                    .strong()
+                    .color(theme::text_strong()),
+            );
         }
-        let bar_width = (ui.max_rect().width() * 0.65)
-            .clamp(200.0, 480.0)
-            .min(ui.max_rect().width());
-        let (bar, _) = ui.allocate_exact_size(Vec2::new(bar_width, 18.0), egui::Sense::hover());
+
+        let after_device = ui.available_width();
+        summary_drawn_inline = after_device >= 420.0;
+        let bar_width = if summary_drawn_inline {
+            (after_device - 250.0).clamp(160.0, 380.0)
+        } else {
+            after_device.clamp(120.0, 380.0)
+        };
+
+        let (bar, bar_resp) =
+            ui.allocate_exact_size(Vec2::new(bar_width, 16.0), egui::Sense::hover());
         let painter = ui.painter_at(bar);
-        let radius = egui::CornerRadius::same(5);
-        painter.rect_filled(bar, radius, Color32::from_rgb(221, 228, 238));
-        // Selected packages occupy the track from left to right; the gray tail
-        // remains visible up to the reported memory capacity.
+        let radius = CornerRadius::same(5);
+        painter.rect_filled(bar, radius, track_fill);
+
         let mut left = bar.left();
         for (index, model) in models.iter().enumerate() {
-            if capacity == 0 || left >= bar.right() {
-                break;
+            if capacity == 0 || model.estimated_vram_bytes == 0 || left >= bar.right() {
+                continue;
             }
             let width = bar.width() * model.estimated_vram_bytes as f32 / capacity as f32;
             let segment = egui::Rect::from_min_max(
                 egui::pos2(left, bar.top()),
                 egui::pos2((left + width).min(bar.right()), bar.bottom()),
             );
-            painter.rect_filled(segment, 0.0, MODEL_COLORS[index % MODEL_COLORS.len()]);
-            if segment.width() >= 18.0 {
+            let seg_color = capability_segment_color(model.capability, index);
+            painter.rect_filled(segment, 0.0, seg_color);
+            if index > 0 && segment.left() > bar.left() {
+                painter.line_segment(
+                    [
+                        egui::pos2(segment.left(), bar.top()),
+                        egui::pos2(segment.left(), bar.bottom()),
+                    ],
+                    Stroke::new(1.0, track_fill),
+                );
+            }
+            if segment.width() >= 20.0 {
                 painter.text(
                     segment.center(),
                     Align2::CENTER_CENTER,
@@ -156,42 +220,80 @@ pub(super) fn vram_budget(
                 egui::Sense::hover(),
             )
             .on_hover_text(format!(
-                    "{} · {:.2} GiB\n{}",
-                    model.label,
-                    model.estimated_vram_bytes as f64 / GIB,
-                    i18n::tr(language, "Estimated model memory includes weights and runtime overhead; actual use varies with context and concurrent workloads."),
-                ));
+                "{} · {:.2} GiB\n{}",
+                model.label,
+                model.estimated_vram_bytes as f64 / GIB,
+                i18n::tr(
+                    language,
+                    "Estimated model memory includes weights and runtime overhead; actual use varies with context and concurrent workloads."
+                ),
+            ));
             left = segment.right();
         }
-        painter.rect_stroke(
-            bar,
-            radius,
-            Stroke::new(
-                1.0,
-                if over {
-                    Color32::from_rgb(185, 54, 48)
-                } else {
-                    Color32::from_rgb(100, 116, 139)
-                },
-            ),
-            StrokeKind::Inside,
-        );
+        painter.rect_stroke(bar, radius, Stroke::new(1.0, track_stroke), StrokeKind::Inside);
+        bar_resp.on_hover_text(i18n::tr(
+            language,
+            "Estimated model memory includes weights and runtime overhead; actual use varies with context and concurrent workloads.",
+        ));
+
+        if summary_drawn_inline {
+            render_vram_summary_labels(ui, language, over, remaining, excess, estimated, capacity);
+        }
     });
+
+    if !summary_drawn_inline {
+        ui.add_space(2.0);
+        ui.with_layout(Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 2.0);
+            render_vram_summary_labels(ui, language, over, remaining, excess, estimated, capacity);
+        });
+    }
+
+    selected_gpu_changed
+}
+
+fn render_vram_summary_labels(
+    ui: &mut egui::Ui,
+    language: i18n::UiLanguage,
+    over: bool,
+    remaining: u64,
+    excess: u64,
+    estimated: u64,
+    capacity: u64,
+) {
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    if over {
+        ui.label(
+            RichText::new(format!(
+                "{} {:.1} GiB",
+                i18n::tr(language, "Over budget by ≈"),
+                excess as f64 / GIB
+            ))
+            .size(11.5)
+            .strong()
+            .color(Color32::from_rgb(185, 54, 48)),
+        );
+    } else {
+        ui.label(
+            RichText::new(format!(
+                "{} {:.1} GiB",
+                i18n::tr(language, "Remaining ≈"),
+                remaining as f64 / GIB
+            ))
+            .size(11.5)
+            .strong()
+            .color(Color32::from_rgb(16, 150, 110)),
+        );
+    }
     ui.label(
         RichText::new(format!(
-            "{} {:.2} / {:.1} GiB",
-            i18n::tr(language, "Selected models ≈"),
+            "· {:.1} / {:.1} GiB",
             estimated as f64 / GIB,
             capacity as f64 / GIB
         ))
         .size(11.5)
-        .color(if over {
-            Color32::from_rgb(185, 54, 48)
-        } else {
-            INK
-        }),
+        .color(theme::text_weak()),
     );
-    selected_gpu_changed
 }
 
 fn compact_gib(bytes: u64) -> String {
@@ -220,7 +322,7 @@ pub(super) fn model_chart(
         ))
         .size(12.0)
         .strong()
-        .color(INK),
+        .color(theme::text_strong()),
     );
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(spec.benchmark).size(10.5).weak());

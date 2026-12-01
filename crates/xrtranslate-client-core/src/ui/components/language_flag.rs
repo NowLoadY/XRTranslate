@@ -1,5 +1,10 @@
 use eframe::egui;
 
+/// Returns the representative flag icon for a language tag.
+pub fn language_flag_image(code: &str) -> egui::ImageSource<'static> {
+    flag_for_language(code).1
+}
+
 /// One badge per country, with every represented language available on hover.
 pub fn language_flags(ui: &mut egui::Ui, language: crate::i18n::UiLanguage, codes: &[&str]) {
     let mut groups: Vec<(&str, egui::ImageSource<'static>, Vec<&str>)> = Vec::new();

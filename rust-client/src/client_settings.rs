@@ -74,6 +74,10 @@ pub struct ClientSettings {
     pub first_run: bool,
     #[serde(default)]
     pub model_defaults_initialized: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub onboarding_languages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onboarding_target_lang: Option<String>,
     #[serde(default = "default_server_url")]
     pub server_url: String,
     #[serde(default)]
@@ -158,6 +162,8 @@ impl Default for ClientSettings {
             avatar_appearance: crate::ui::components::avatar::Appearance::default(),
             first_run: true,
             model_defaults_initialized: false,
+            onboarding_languages: Vec::new(),
+            onboarding_target_lang: None,
             server_url: default_server_url(),
             download_proxy_url: String::new(),
             update_channel: UpdateChannel::Stable,

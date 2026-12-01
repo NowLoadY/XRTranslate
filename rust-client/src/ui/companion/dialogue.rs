@@ -1,7 +1,12 @@
 //! All companion dialogue decisions live here; pages contain no dialogue logic.
 use super::{OnboardingLayout, attention::Attention};
 use crate::{
-    model_install::NativeModelTaskState, plugins::PluginId, runtime_install::RuntimeInstallState,
+    model_install::NativeModelTaskState,
+    onboarding::{
+        STEP_ASR, STEP_DOWNLOAD, STEP_LANGUAGES, STEP_OPTIONAL, STEP_TRANSLATION, STEP_WELCOME,
+    },
+    plugins::PluginId,
+    runtime_install::RuntimeInstallState,
     ui::Page,
 };
 
@@ -184,7 +189,7 @@ impl Context {
         }
         let blocked = layout.and_then(|layout| layout.requirement);
         let voice = app.service_config.tts_is_configured();
-        let activity = if app.onboarding_page >= 3 {
+        let activity = if app.onboarding_page >= STEP_DOWNLOAD {
             Cue::preparation(
                 app.model_task_manager.state(),
                 app.runtime_installer.state(),
@@ -193,9 +198,11 @@ impl Context {
             None
         };
         let cue = match app.onboarding_page {
-            0 => Cue::Hello,
-            1 => blocked.map_or(Cue::Models, Cue::for_requirement),
-            2 => blocked.map_or(Cue::optional(), Cue::for_requirement),
+            STEP_WELCOME => Cue::Hello,
+            STEP_LANGUAGES => Cue::NextModels,
+            STEP_ASR => blocked.map_or(Cue::Models, Cue::for_requirement),
+            STEP_TRANSLATION => blocked.map_or(Cue::TranslationChoice, Cue::for_requirement),
+            STEP_OPTIONAL => blocked.map_or(Cue::optional(), Cue::for_requirement),
             _ => activity
                 .or_else(|| blocked.map(Cue::for_requirement))
                 .unwrap_or(if voice && !app.usage_guidelines_accepted {
@@ -239,9 +246,11 @@ impl Context {
             }
             Attention::Next => self.blocked.map_or_else(
                 || match self.route {
-                    Route::Onboarding(0) => Cue::NextModels.text(),
-                    Route::Onboarding(1) => Cue::optional().text(),
-                    Route::Onboarding(2) => Cue::NextResources.text(),
+                    Route::Onboarding(STEP_WELCOME) => Cue::NextModels.text(),
+                    Route::Onboarding(STEP_LANGUAGES) => Cue::Models.text(),
+                    Route::Onboarding(STEP_ASR) => Cue::TranslationChoice.text(),
+                    Route::Onboarding(STEP_TRANSLATION) => Cue::optional().text(),
+                    Route::Onboarding(STEP_OPTIONAL) => Cue::NextResources.text(),
                     _ => self.cue.text(),
                 },
                 |requirement| Cue::for_requirement(requirement).text(),

@@ -8,6 +8,7 @@ use xrtranslate_assets::remote::ConnectionChannel;
 use xrtranslate_assets::{ModelAssetId, ModelCapability, ModelLevel};
 
 mod model_import;
+mod recommendations;
 
 use crate::{
     i18n,
@@ -16,12 +17,15 @@ use crate::{
         configured_model_packages, default_model_for_vram, model_asset_is_present,
         model_packages_for_provider, set_model_asset,
     },
+    onboarding::{STEP_ASR, STEP_LANGUAGES, STEP_OPTIONAL, STEP_TRANSLATION, STEP_WELCOME},
     ui::{animation::AnimationSystem, components, model_comparison, theme},
 };
 
-pub(crate) const STEPS: [&str; 4] = [
+pub(crate) const STEPS: [&str; 6] = [
     "Welcome",
-    "Configure models",
+    "Languages",
+    "Speech recognition",
+    "Translation model",
     "Optional features",
     "Download",
 ];
@@ -192,10 +196,19 @@ pub fn render_onboarding_fullscreen(
                 }
                 ui.add_space(if compact_height { 4.0 } else { 8.0 });
                 let header_top = ui.cursor().top();
-                let steps =
-                    render_onboarding_steps(ui, app.ui_language, &STEPS, app.onboarding_page);
+                let mut clicked_step = None;
+                let steps = render_onboarding_steps(
+                    ui,
+                    app.ui_language,
+                    &STEPS,
+                    app.onboarding_page,
+                    &mut clicked_step,
+                );
+                if let Some(target_step) = clicked_step {
+                    app.onboarding_page = target_step;
+                }
                 let inline_guide = ui.max_rect().right() - steps.right() >= 280.0;
-                ui.add_space(if inline_guide { 24.0 } else { 64.0 });
+                ui.add_space(if inline_guide { 20.0 } else { 56.0 });
                 companion.header = egui::Rect::from_min_max(
                     if inline_guide {
                         egui::pos2(steps.right() + 18.0, header_top - 8.0)
@@ -204,6 +217,14 @@ pub fn render_onboarding_fullscreen(
                     },
                     egui::pos2(ui.max_rect().right(), ui.cursor().top() - 4.0),
                 );
+
+                // Keep compute-resource headroom and language/import context docked across
+                // model-selection and download pages when vertical space permits.
+                let show_persistent_bar = app.onboarding_page >= STEP_ASR;
+                if show_persistent_bar && !compact_height {
+                    render_persistent_onboarding_bar(app, ui);
+                    ui.add_space(10.0);
+                }
 
                 let scroll_height = if welcome {
                     (footer.response.rect.top() - footer_gap - ui.cursor().top()).max(0.0)
@@ -218,13 +239,8 @@ pub fn render_onboarding_fullscreen(
                     .id_salt(("onboarding_content_scroll", app.onboarding_page))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        if !welcome {
-                            model_import::controls(app, ui);
-                            render_model_task_state(
-                                ui,
-                                app.ui_language,
-                                app.model_task_manager.state(),
-                            );
+                        if show_persistent_bar && compact_height {
+                            render_persistent_onboarding_bar(app, ui);
                             ui.add_space(8.0);
                         }
                         let cur = app.onboarding_page;
@@ -232,13 +248,29 @@ pub fn render_onboarding_fullscreen(
                             ui,
                             cur,
                             |ui| match cur {
-                                0 => {
+                                STEP_WELCOME => {
                                     companion.features =
                                         Some(render_onboarding_welcome(app.ui_language, ui));
                                     companion.welcome_bottom = Some(ui.min_rect().bottom());
                                 }
-                                1 => render_onboarding_models(app, ui),
-                                2 => render_onboarding_optional(app, ui),
+                                STEP_LANGUAGES => recommendations::render_onboarding_languages(app, ui),
+                                STEP_ASR => render_onboarding_primary_model(
+                                    app,
+                                    ui,
+                                    "asr",
+                                    ModelCapability::Asr,
+                                    "Speech Recognition Model",
+                                    Color32::from_rgb(59, 130, 246),
+                                ),
+                                STEP_TRANSLATION => render_onboarding_primary_model(
+                                    app,
+                                    ui,
+                                    "translation",
+                                    ModelCapability::Translation,
+                                    "Translation Model",
+                                    Color32::from_rgb(16, 185, 129),
+                                ),
+                                STEP_OPTIONAL => render_onboarding_optional(app, ui),
                                 _ => render_onboarding_download(app, ui),
                             },
                         );
@@ -430,11 +462,43 @@ fn render_qq_group_dialog(ctx: &egui::Context, language: i18n::UiLanguage) {
     }
 }
 
+fn render_persistent_onboarding_bar(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
+    ensure_initial_model_defaults(app);
+    let local_availability = app.runtime_installer.local_model_availability();
+    if let Some(new_gpu) = model_comparison::vram_budget(
+        ui,
+        app.ui_language,
+        &local_availability,
+        &app.service_config.selected_model_asset_ids(),
+    ) {
+        app.set_preferred_gpu(&new_gpu);
+    }
+
+    ui.add_space(4.0);
+    if ui.available_width() >= 680.0 {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                model_import::controls(app, ui);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    recommendations::render_persistent_language_summary(app, ui);
+                });
+            });
+        });
+    } else {
+        recommendations::render_persistent_language_summary(app, ui);
+        ui.add_space(4.0);
+        model_import::controls(app, ui);
+    }
+
+    render_model_task_state(ui, app.ui_language, app.model_task_manager.state());
+}
+
 fn render_onboarding_steps(
     ui: &mut egui::Ui,
     language: i18n::UiLanguage,
     steps: &[&'static str],
     current: usize,
+    clicked_step: &mut Option<usize>,
 ) -> egui::Rect {
     let compact = ui.available_width() < 680.0 || ui.available_height() < 480.0;
     let mut bounds = egui::Rect::NOTHING;
@@ -479,9 +543,14 @@ fn render_onboarding_steps(
                     .stroke(Stroke::NONE)
                     .corner_radius(12)
                     .wrap_mode(egui::TextWrapMode::Extend)
-                    .sense(egui::Sense::hover()),
+                    .sense(egui::Sense::click()),
             );
-            let step = step.on_hover_text(label);
+            let step = step
+                .on_hover_text(label)
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if step.clicked() && !active {
+                *clicked_step = Some(i);
+            }
             bounds = bounds.union(step.rect);
 
             if i + 1 < steps.len() {
@@ -619,96 +688,567 @@ fn render_onboarding_welcome(
 }
 
 // ---------------------------------------------------------------------------
-// Step 2: Configure Models (Pure configuration without download buttons)
+// Steps 2 & 3: Dedicated ASR and Translation Model Selection Pages
 // ---------------------------------------------------------------------------
 
-fn render_onboarding_models(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
+fn ensure_initial_model_defaults(app: &mut crate::XRTranslateApp) {
+    let project_root = app.project_root();
+    let local_availability = app.runtime_installer.local_model_availability();
+    if app.model_defaults_initialized {
+        return;
+    }
+    let Some(memory_bytes) = local_availability.available_memory_bytes() else {
+        return;
+    };
+    let mut changed = false;
+    let mut failed = false;
+    if let Ok(current) = configured_model_packages(&project_root) {
+        let primary_assets: Vec<_> = ["asr", "translation"]
+            .into_iter()
+            .filter_map(|category| app.service_config.onboarding_provider_state(category))
+            .filter_map(|state| {
+                state
+                    .choices
+                    .into_iter()
+                    .find(|choice| choice.name == state.selected)?
+                    .model_asset
+            })
+            .collect();
+
+        let target_lang = recommendations::effective_target_language(app);
+        let mut used_vram = 0_u64;
+        for capability in [ModelCapability::Asr, ModelCapability::Translation] {
+            let Some(package) = current.iter().find(|pkg| {
+                pkg.capability == capability
+                    && primary_assets.iter().any(|id| id == pkg.id.as_str())
+            }) else {
+                continue;
+            };
+            let already_installed =
+                model_asset_is_present(&project_root, package.id).unwrap_or(false);
+            let candidates = model_packages_for_provider(package.provider, capability);
+            let ranked = recommendations::rank_local_models(
+                &candidates,
+                capability,
+                &app.onboarding_languages,
+                &target_lang,
+                &local_availability,
+                used_vram,
+            );
+            let current_entry = ranked.iter().find(|item| item.package.id == package.id);
+            let needs_hardware_downgrade = package.level == ModelLevel::Normal
+                && memory_bytes < xrtranslate_assets::MANAGED_LOCAL_MODEL_MINIMUM_VRAM_BYTES;
+            let lacks_selected_language = !already_installed
+                && !app.onboarding_languages.is_empty()
+                && current_entry.is_some_and(|entry| !entry.full_coverage());
+            let next_asset = if needs_hardware_downgrade || lacks_selected_language {
+                ranked
+                    .first()
+                    .filter(|top| top.hardware_supported)
+                    .map(|top| top.package.id)
+                    .or_else(|| default_model_for_vram(package.provider, capability, memory_bytes))
+            } else {
+                None
+            };
+            if let Some(asset_id) = next_asset
+                && asset_id != package.id
+            {
+                match set_model_asset(&project_root, capability, asset_id) {
+                    Ok(()) => {
+                        used_vram = used_vram.saturating_add(
+                            xrtranslate_assets::manifest_for(asset_id).estimated_vram_bytes,
+                        );
+                        changed = true;
+                    }
+                    Err(error) => {
+                        app.last_error = Some(error);
+                        failed = true;
+                    }
+                }
+            } else {
+                used_vram = used_vram.saturating_add(
+                    xrtranslate_assets::manifest_for(package.id).estimated_vram_bytes,
+                );
+            }
+        }
+    }
+    if changed {
+        if let Err(error) = app.service_config.reload() {
+            app.last_error = Some(error);
+            failed = true;
+        }
+        app.model_task_manager.invalidate_discovery();
+        let requirements = app.runtime_requirements();
+        if let Err(error) = app
+            .runtime_installer
+            .prepare_for(project_root, requirements)
+        {
+            app.last_error = Some(error);
+            failed = true;
+        }
+    }
+    if !failed {
+        app.model_defaults_initialized = true;
+        app.save_settings();
+    }
+}
+
+fn render_onboarding_primary_model(
+    app: &mut crate::XRTranslateApp,
+    ui: &mut egui::Ui,
+    category: &'static str,
+    capability: ModelCapability,
+    title: &'static str,
+    stroke_color: Color32,
+) {
+    ensure_initial_model_defaults(app);
     let language = app.ui_language;
     let project_root = app.project_root();
     let local_availability = app.runtime_installer.local_model_availability();
-    if !app.model_defaults_initialized
-        && let Some(memory_bytes) = local_availability.available_memory_bytes()
-    {
-        // Existing explicit choices take precedence over the first-run hardware suggestion.
-        let mut changed = false;
-        let mut failed = false;
-        if let Ok(current) = configured_model_packages(&project_root)
-            && memory_bytes < xrtranslate_assets::MANAGED_LOCAL_MODEL_MINIMUM_VRAM_BYTES
-        {
-            // An independent Agent package must not replace the translator's default.
-            let primary_assets: Vec<_> = ["asr", "translation"]
-                .into_iter()
-                .filter_map(|category| app.service_config.onboarding_provider_state(category))
-                .filter_map(|state| {
-                    state
+    let packages = match configured_model_packages(&project_root) {
+        Ok(packages) => packages,
+        Err(error) => {
+            app.last_error = Some(error);
+            Vec::new()
+        }
+    };
+    let provider = app.service_config.onboarding_provider_state(category);
+    let package = packages.iter().find(|pkg| pkg.capability == capability);
+    let levels = package.map_or_else(Vec::new, |pkg| {
+        model_packages_for_provider(pkg.provider, pkg.capability)
+    });
+    let other_vram: u64 = if capability == ModelCapability::Translation {
+        app.service_config
+            .selected_model_asset_ids()
+            .into_iter()
+            .map(xrtranslate_assets::manifest_for)
+            .filter(|m| m.capability != capability)
+            .map(|m| m.estimated_vram_bytes)
+            .sum()
+    } else {
+        0
+    };
+    let target_lang = recommendations::effective_target_language(app);
+    let ranked = recommendations::rank_local_models(
+        &levels,
+        capability,
+        &app.onboarding_languages,
+        &target_lang,
+        &local_availability,
+        other_vram,
+    );
+
+    let result = onboarding_primary_capability_card(
+        ui,
+        language,
+        category,
+        capability,
+        title,
+        &project_root,
+        provider,
+        package.map(|pkg| pkg.id),
+        &ranked,
+        &app.model_task_manager,
+        &local_availability,
+        &app.account_connections,
+        stroke_color,
+        capability == ModelCapability::Translation && other_vram > 0,
+    );
+    apply_model_card_actions(app, category, capability, result, language, ui);
+}
+
+fn onboarding_primary_capability_card(
+    ui: &mut egui::Ui,
+    language: i18n::UiLanguage,
+    category: &'static str,
+    capability: ModelCapability,
+    title: &'static str,
+    project_root: &std::path::Path,
+    mut provider: Option<crate::service_config::OnboardingProviderState>,
+    selected_asset: Option<ModelAssetId>,
+    ranked: &[recommendations::RankedModel],
+    model_tasks: &crate::model_install::NativeModelTaskManager,
+    local_availability: &crate::runtime_install::LocalModelAvailability,
+    accounts: &crate::account_connections::AccountConnections,
+    stroke_color: Color32,
+    show_remaining_fit: bool,
+) -> ModelConfigCardResult {
+    let mut result = ModelConfigCardResult::default();
+    let border_id = ui.make_persistent_id(("onboarding_primary_model_border", category));
+    crate::ui::organic_border::show(
+        ui,
+        border_id,
+        Frame::new()
+            .fill(theme::surface_control())
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(Margin::same(18)),
+        16.0,
+        stroke_color,
+        |ui| {
+            ui.set_width(ui.available_width());
+            let guide_url = provider.as_ref().and_then(|p| {
+                if p.channel == ConnectionChannel::Api {
+                    p.choices
+                        .iter()
+                        .find(|c| c.name == p.selected)
+                        .and_then(|c| c.guide_url.as_deref())
+                } else {
+                    None
+                }
+            });
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(i18n::tr(language, title))
+                        .size(17.0)
+                        .color(theme::text_strong())
+                        .strong(),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "· {}",
+                        i18n::tr(
+                            language,
+                            if capability == ModelCapability::Asr {
+                                "Speech → text"
+                            } else {
+                                "Text → translation"
+                            },
+                        )
+                    ))
+                    .size(12.5)
+                    .color(theme::text_weak()),
+                );
+                if let Some(guide_url) = guide_url {
+                    let guide_btn = ui.hyperlink_to(
+                        RichText::new(format!("{} ↗", i18n::tr(language, "API Key Guide")))
+                            .size(12.5)
+                            .color(theme::primary()),
+                        guide_url,
+                    );
+                    guide_btn.on_hover_text(format!(
+                        "{}\n{}",
+                        i18n::tr(language, "Open official documentation to get an API key"),
+                        guide_url
+                    ));
+                }
+            });
+            ui.add_space(12.0);
+
+            let Some(provider) = provider.as_mut() else {
+                ui.label(i18n::tr(language, "No providers configured"));
+                return;
+            };
+
+            let mut channel = provider.channel;
+            let local_choice = provider.choices.iter().find(|choice| {
+                choice.channel == ConnectionChannel::Local
+                    && xrtranslate_assets::manifests_for_capability(capability).any(|manifest| {
+                        manifest.provider == choice.name
+                            && local_availability.supports(manifest.hardware)
+                    })
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(i18n::tr(language, "Mode"))
+                        .size(12.5)
+                        .color(theme::text_weak()),
+                );
+                ui.add_space(4.0);
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                for (value, label) in [
+                    (ConnectionChannel::Local, "Local model"),
+                    (ConnectionChannel::Account, "Account login"),
+                    (ConnectionChannel::Api, "Online API"),
+                ] {
+                    let available = if value == ConnectionChannel::Local {
+                        local_choice.is_some()
+                    } else {
+                        provider
+                            .choices
+                            .iter()
+                            .any(|choice| choice.channel == value)
+                    };
+                    ui.add_enabled_ui(available, |ui| {
+                        components::selectable_value(
+                            ui,
+                            &mut channel,
+                            value,
+                            i18n::tr(language, label),
+                        );
+                    });
+                }
+                if local_choice.is_none()
+                    && provider
                         .choices
-                        .into_iter()
-                        .find(|choice| choice.name == state.selected)?
-                        .model_asset
-                })
-                .collect();
-            for package in current.iter().filter(|package| {
-                package.level == ModelLevel::Normal
-                    && matches!(
-                        package.capability,
-                        ModelCapability::Asr | ModelCapability::Translation
-                    )
-                    && primary_assets.iter().any(|id| id == package.id.as_str())
-            }) {
-                if let Some(asset_id) =
-                    default_model_for_vram(package.provider, package.capability, memory_bytes)
+                        .iter()
+                        .any(|choice| choice.channel == ConnectionChannel::Local)
                 {
-                    match set_model_asset(&project_root, package.capability, asset_id) {
-                        Ok(()) => changed = true,
-                        Err(error) => {
-                            app.last_error = Some(error);
-                            failed = true;
+                    local_model_warning_icon(ui, language, local_availability);
+                }
+            });
+            if channel != provider.channel {
+                let choice = if channel == ConnectionChannel::Local {
+                    local_choice
+                } else {
+                    provider
+                        .choices
+                        .iter()
+                        .find(|choice| choice.channel == channel)
+                };
+                result.selected_provider = choice.map(|choice| choice.name.clone());
+            }
+            ui.add_space(12.0);
+
+            if !provider.remote {
+                let Some(current_asset) = selected_asset else {
+                    return;
+                };
+                let wide = ui.available_width() >= 760.0;
+                if wide {
+                    let total_w = ui.available_width();
+                    let gap = 20.0;
+                    let usable = (total_w - gap - 1.0).max(560.0);
+                    let left_w = (usable * 0.58).floor().max(320.0);
+                    let right_w = (usable - left_w).floor().max(220.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(left_w, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(left_w);
+                                let outcome = recommendations::render_ranked_local_models(
+                                    ui,
+                                    language,
+                                    project_root,
+                                    current_asset,
+                                    ranked,
+                                    !model_tasks.is_busy(),
+                                    local_availability,
+                                    show_remaining_fit,
+                                );
+                                result.selected_asset = outcome.selected_asset;
+                                result.delete_asset = outcome.delete_asset;
+                            },
+                        );
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(right_w, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(right_w);
+                                render_selected_local_model_sidebar(
+                                    ui,
+                                    language,
+                                    capability,
+                                    result.selected_asset.unwrap_or(current_asset),
+                                );
+                            },
+                        );
+                    });
+                } else {
+                    let outcome = recommendations::render_ranked_local_models(
+                        ui,
+                        language,
+                        project_root,
+                        current_asset,
+                        ranked,
+                        !model_tasks.is_busy(),
+                        local_availability,
+                        show_remaining_fit,
+                    );
+                    result.selected_asset = outcome.selected_asset;
+                    result.delete_asset = outcome.delete_asset;
+                    ui.add_space(14.0);
+                    render_selected_local_model_sidebar(
+                        ui,
+                        language,
+                        capability,
+                        result.selected_asset.unwrap_or(current_asset),
+                    );
+                }
+            } else {
+                ui.label(i18n::tr(language, "Provider:"));
+                let selected_label =
+                    crate::service_config::provider_display_label(&provider.selected, language);
+                components::combobox_ui(ui, (category, "online_provider"), selected_label, |ui| {
+                    for choice in &provider.choices {
+                        if choice.channel == provider.channel {
+                            let label = crate::service_config::provider_display_label(
+                                &choice.name,
+                                language,
+                            );
+                            if components::selectable_label(
+                                ui,
+                                provider.selected == choice.name,
+                                label,
+                            )
+                            .clicked()
+                            {
+                                result.selected_provider = Some(choice.name.clone());
+                            }
                         }
                     }
+                });
+                if let Some(account) = provider.account {
+                    result.account_action =
+                        components::account_capsule(ui, account, accounts, language);
+                    result.remote_fields = account_model_fields(
+                        ui,
+                        category,
+                        provider,
+                        accounts,
+                        language,
+                        &mut result.account_action,
+                    );
+                    if let Some(choice) = provider
+                        .choices
+                        .iter()
+                        .find(|choice| choice.name == provider.selected)
+                    {
+                        ui.add_space(8.0);
+                        components::language_flags(
+                            ui,
+                            language,
+                            &choice
+                                .supported_languages
+                                .iter()
+                                .map(String::as_str)
+                                .collect::<Vec<_>>(),
+                        );
+                    }
+                } else {
+                    result.remote_fields = remote_provider_fields(ui, category, provider, language);
                 }
             }
+        },
+    );
+    result
+}
+
+fn render_selected_local_model_sidebar(
+    ui: &mut egui::Ui,
+    language: i18n::UiLanguage,
+    capability: ModelCapability,
+    selected: ModelAssetId,
+) {
+    model_comparison::model_chart(ui, language, capability, Some(selected));
+    ui.add_space(12.0);
+    let manifest = xrtranslate_assets::manifest_for(selected);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(format!(
+                "{} ({})",
+                i18n::tr(language, "Supported languages"),
+                manifest.languages.len()
+            ))
+            .size(12.0)
+            .strong()
+            .color(theme::text_strong()),
+        );
+        if let Some(license) = manifest
+            .required_files
+            .iter()
+            .find(|file| file.role == xrtranslate_assets::ModelFileRole::License)
+        {
+            ui.hyperlink_to(
+                RichText::new(i18n::tr(language, "Model license")).size(11.5),
+                manifest.source.file_url(license.relative_path),
+            );
         }
-        if changed {
-            if let Err(error) = app.service_config.reload() {
-                app.last_error = Some(error);
-                failed = true;
-            }
-            app.model_task_manager.invalidate_discovery();
-            let requirements = app.runtime_requirements();
-            if let Err(error) = app
-                .runtime_installer
-                .prepare_for(project_root.clone(), requirements)
-            {
-                app.last_error = Some(error);
-                failed = true;
-            }
+    });
+    ui.add_space(6.0);
+    components::language_flags(ui, language, manifest.languages);
+}
+
+fn apply_model_card_actions(
+    app: &mut crate::XRTranslateApp,
+    category: &'static str,
+    capability: ModelCapability,
+    result: ModelConfigCardResult,
+    language: i18n::UiLanguage,
+    ui: &mut egui::Ui,
+) {
+    let project_root = app.project_root();
+    if let Some(action) = result.account_action {
+        if action.changes_account(&app.account_connections) {
+            app.backend_manager.invalidate_runtime();
         }
-        if !failed {
-            app.model_defaults_initialized = true;
+        if let Err(error) = app.account_connections.perform(action, &project_root) {
+            app.notifications.error("", error);
+        }
+    }
+    if let Some(asset_id) = result.delete_asset {
+        app.request_model_resource_deletion(asset_id);
+    }
+    if let Some(follow) = result.follow_translation {
+        app.service_config.set_agent_follows_translation(follow);
+        let save_res = app.service_config.save_onboarding_configuration();
+        handle_onboarding_save(app, save_res);
+    }
+    if let Some(provider) = result.selected_provider {
+        app.service_config
+            .select_onboarding_provider(category, &provider);
+        let save_res = app.service_config.save_onboarding_configuration();
+        let saved = matches!(
+            &save_res,
+            Ok(crate::service_config::OnboardingSaveOutcome::Saved { .. })
+        );
+        handle_onboarding_save(app, save_res);
+        let mapped_capability = match category {
+            "asr" => Some(ModelCapability::Asr),
+            "translation" => Some(ModelCapability::Translation),
+            _ => None,
+        };
+        if saved
+            && mapped_capability.is_some_and(|cap| !model_packages_for_provider(&provider, cap).is_empty())
+        {
+            app.model_defaults_initialized = false;
             app.save_settings();
         }
     }
-    if let Some(new_gpu) = model_comparison::vram_budget(
-        ui,
-        language,
-        &local_availability,
-        &app.service_config.selected_model_asset_ids(),
-    ) {
-        app.set_preferred_gpu(&new_gpu);
+    if let Some(fields) = result.remote_fields {
+        app.service_config.set_onboarding_remote_fields(
+            category,
+            fields.model,
+            fields.api_key,
+            fields.workspace_id,
+        );
+        let save_res = app.service_config.save_onboarding_configuration();
+        handle_onboarding_save(app, save_res);
     }
-    ui.add_space(12.0);
-    render_onboarding_model_cards(
-        app,
-        ui,
-        &[
-            ("asr", ModelCapability::Asr, "Speech Recognition Model"),
-            (
-                "translation",
-                ModelCapability::Translation,
-                "Translation Model",
-            ),
-        ],
-    );
+    if let Some(message) = app.service_config.onboarding_message() {
+        ui.add_space(10.0);
+        components::error_notice(ui, language, message);
+    }
+    if let Some(asset_id) = result.selected_asset {
+        if category == "agent" {
+            app.service_config
+                .select_agent_model(asset_id.as_str().to_owned());
+            let save_res = app.service_config.save_onboarding_configuration();
+            handle_onboarding_save(app, save_res);
+        } else {
+            match set_model_asset(&project_root, capability, asset_id) {
+                Ok(()) => {
+                    if let Err(error) = app.service_config.reload() {
+                        app.last_error = Some(error);
+                    }
+                    app.model_task_manager.invalidate_discovery();
+                    app.backend_manager.invalidate_runtime();
+                    let requirements = app.runtime_requirements();
+                    if let Err(error) = app
+                        .runtime_installer
+                        .prepare_for(project_root, requirements)
+                    {
+                        app.last_error = Some(error);
+                    }
+                    app.model_defaults_initialized = true;
+                    app.save_settings();
+                }
+                Err(error) => app.last_error = Some(error),
+            }
+        }
+    }
 }
 
 fn render_onboarding_model_cards(

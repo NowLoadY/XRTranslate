@@ -12,7 +12,7 @@ pub use library_start::{LibraryHint, library_navigation, library_start};
 mod status_icon;
 pub use status_icon::{StatusIcon, status_icon};
 mod language_flag;
-pub use language_flag::language_flags;
+pub use language_flag::{language_flag_image, language_flags};
 pub mod annotated_text;
 pub use action_button::{
     add_button, back_button, copy_button, delete_button, edit_button, icon_button, icon_menu,

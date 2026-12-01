@@ -124,7 +124,13 @@ mod tests {
         guide.language = UiLanguage::Chinese;
         let (chinese, _) = selection(&guide).unwrap();
         assert_ne!(english.text, chinese.text);
-        for (page, cue) in [(1, Cue::Models), (2, Cue::Optional), (3, Cue::Resources)] {
+        for (page, cue) in [
+            (crate::onboarding::STEP_LANGUAGES, Cue::NextModels),
+            (crate::onboarding::STEP_ASR, Cue::Models),
+            (crate::onboarding::STEP_TRANSLATION, Cue::TranslationChoice),
+            (crate::onboarding::STEP_OPTIONAL, Cue::Optional),
+            (crate::onboarding::STEP_DOWNLOAD, Cue::Resources),
+        ] {
             let scene = Context {
                 route: Route::Onboarding(page),
                 cue,

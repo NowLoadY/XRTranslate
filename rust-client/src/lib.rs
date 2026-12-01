@@ -727,6 +727,8 @@ struct XRTranslateApp {
     pub first_run: bool,
     checked_runtime_update_on_startup: bool,
     pub model_defaults_initialized: bool,
+    pub onboarding_languages: Vec<String>,
+    pub onboarding_target_lang: Option<String>,
     pub usage_guidelines_accepted: bool,
     pub onboarding_page: usize,
     companion_narration: ui::companion::Narration,
@@ -1891,6 +1893,8 @@ impl Default for XRTranslateApp {
             first_run: settings.first_run,
             checked_runtime_update_on_startup: settings.first_run,
             model_defaults_initialized: settings.model_defaults_initialized || !settings.first_run,
+            onboarding_languages: settings.onboarding_languages,
+            onboarding_target_lang: settings.onboarding_target_lang,
             usage_guidelines_accepted: settings.usage_guidelines_accepted,
             onboarding_page: 0,
             companion_narration: ui::companion::Narration::default(),
@@ -3125,6 +3129,8 @@ impl XRTranslateApp {
             avatar_appearance: self.avatar_appearance.clone(),
             first_run: self.first_run,
             model_defaults_initialized: self.model_defaults_initialized,
+            onboarding_languages: self.onboarding_languages.clone(),
+            onboarding_target_lang: self.onboarding_target_lang.clone(),
             server_url: self.server_url.clone(),
             download_proxy_url: self.download_proxy_url.clone(),
             update_channel: self.update_channel,
@@ -3176,12 +3182,12 @@ impl XRTranslateApp {
                     }
                 }
                 Ok(OnboardingSaveOutcome::IncompleteRemoteProvider) => {
-                    self.onboarding_page = 1;
+                    self.onboarding_page = onboarding::STEP_ASR;
                     return;
                 }
                 Err(error) => {
                     self.last_error = Some(error);
-                    self.onboarding_page = 1;
+                    self.onboarding_page = onboarding::STEP_ASR;
                     return;
                 }
             }
@@ -4547,6 +4553,57 @@ impl XRTranslateApp {
         self.save_settings();
     }
 
+    pub(crate) fn sync_onboarding_language_preferences(&mut self) {
+        use xrtranslate_engine::language::SupportedLanguage;
+
+        let default_target = match self.ui_language {
+            UiLanguage::Chinese => "zh",
+            UiLanguage::English => "en",
+            UiLanguage::Japanese => "ja",
+            UiLanguage::Korean => "ko",
+            UiLanguage::Russian => "ru",
+        };
+        let target = self
+            .onboarding_target_lang
+            .as_deref()
+            .filter(|code| SupportedLanguage::parse(code).is_some())
+            .unwrap_or(default_target)
+            .to_owned();
+        let target_base = SupportedLanguage::parse(&target)
+            .map(SupportedLanguage::base_code)
+            .unwrap_or(target.as_str());
+
+        let foreign: Vec<&str> = self
+            .onboarding_languages
+            .iter()
+            .map(String::as_str)
+            .filter(|code| {
+                SupportedLanguage::parse(code)
+                    .map(SupportedLanguage::base_code)
+                    .is_some_and(|base| base != target_base)
+            })
+            .collect();
+
+        if foreign.len() == 1 {
+            self.source_lang = "auto".into();
+            self.target_lang = format!("{target},{}", foreign[0]);
+            self.asr_only = false;
+        } else if !self.onboarding_languages.is_empty() {
+            self.source_lang = "auto".into();
+            self.target_lang = target;
+            self.asr_only = false;
+        } else if self.onboarding_target_lang.is_some() {
+            self.source_lang = "auto".into();
+            self.target_lang = target;
+        }
+
+        if self.select_host_languages().is_some() {
+            self.apply_language_route();
+        } else {
+            self.save_settings();
+        }
+    }
+
     fn adapt_model_languages(&mut self) {
         if !self.service_config.take_language_change() {
             return;
@@ -5504,7 +5561,7 @@ impl eframe::App for XRTranslateApp {
                     .managed_resources_are_present(&self.project_root())
             {
                 self.first_run = true;
-                self.onboarding_page = 3;
+                self.onboarding_page = onboarding::STEP_DOWNLOAD;
             }
         }
         self.poll_app_update();
@@ -5790,7 +5847,7 @@ impl eframe::App for XRTranslateApp {
                                 Some(Action::Configure) => {
                                     self.stop();
                                     self.first_run = true;
-                                    self.onboarding_page = 2;
+                                    self.onboarding_page = onboarding::STEP_OPTIONAL;
                                 }
                                 Some(Action::Preview(id)) => {
                                     if self.tts_center.previewing.as_deref() == Some(&id) {

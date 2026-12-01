@@ -85,26 +85,6 @@ impl std::ops::DerefMut for AudioStudioCanvasState {
     }
 }
 
-#[derive(Clone, Copy)]
-struct NodePalette {
-    accent: Color32,
-}
-
-fn node_palette(kind: &AudioNodeKind) -> NodePalette {
-    let accent = match kind {
-        AudioNodeKind::Microphone { .. } => Color32::from_rgb(76, 132, 108),
-        AudioNodeKind::SystemAudio { .. } => Color32::from_rgb(68, 126, 148),
-        AudioNodeKind::TextToSpeech => Color32::from_rgb(126, 96, 156),
-        AudioNodeKind::Media { .. } => Color32::from_rgb(148, 118, 76),
-        AudioNodeKind::Mixer => Color32::from_rgb(92, 112, 138),
-        AudioNodeKind::Processing { .. } => Color32::from_rgb(84, 116, 172),
-        AudioNodeKind::AsrTap => Color32::from_rgb(68, 142, 96),
-        AudioNodeKind::MonitorOutput { .. } => Color32::from_rgb(96, 112, 124),
-        AudioNodeKind::GameMicrophoneOutput { .. } => Color32::from_rgb(76, 118, 152),
-    };
-    NodePalette { accent }
-}
-
 fn is_gain_node(node: &AudioNode) -> bool {
     matches!(
         node.kind,
@@ -1760,7 +1740,6 @@ fn render_node(
             RouteRiskSeverity::Warning => 1,
             RouteRiskSeverity::Info => 2,
         });
-    let palette = node_palette(&node.kind);
     let radius_u8 = (10.0 * scale).clamp(4.0, 12.0) as u8;
     let rounding = CornerRadius::same(radius_u8);
     if !node.bypassed || dragging {
@@ -1789,7 +1768,7 @@ fn render_node(
         Color32::WHITE
     };
     ui.painter().rect_filled(rect, rounding, card_fill);
-    // Subtle header divider & tiny category accent tick
+    // Subtle header divider
     ui.painter().line_segment(
         [
             Pos2::new(rect.left() + 1.0, header.bottom()),
@@ -1797,18 +1776,6 @@ fn render_node(
         ],
         Stroke::new(1.0, Color32::from_gray(238)),
     );
-    if !node.bypassed {
-        ui.painter().line_segment(
-            [
-                Pos2::new(rect.left() + 11.0 * scale, header.bottom()),
-                Pos2::new(rect.left() + 31.0 * scale, header.bottom()),
-            ],
-            Stroke::new(
-                1.6 * scale,
-                palette.accent.gamma_multiply(if selected { 0.95 } else { 0.65 }),
-            ),
-        );
-    }
     let border_stroke = Stroke::new(
         if selected {
             1.8
@@ -3085,14 +3052,6 @@ fn render_port(
             Stroke::new(1.0, stroke),
             egui::epaint::StrokeKind::Inside,
         );
-        if link.enabled {
-            let accent_bar = Rect::from_min_max(
-                Pos2::new(pill_rect.left() + 3.5 * scale, pill_rect.top() + 4.5 * scale),
-                Pos2::new(pill_rect.left() + 5.8 * scale, pill_rect.bottom() - 4.5 * scale),
-            );
-            ui.painter()
-                .rect_filled(accent_bar, 1.2 * scale, LINK_SELECTED);
-        }
         let raw_source = mixer_channel_label(graph, &link.from.node_id);
         let label = tr_dynamic(language, raw_source);
         let right_reserve = if link.enabled { 8.0 } else { 28.0 } * scale;
@@ -3100,7 +3059,7 @@ fn render_port(
             ui,
             Rect::from_min_max(
                 Pos2::new(
-                    pill_rect.left() + if link.enabled { 10.5 } else { 8.0 } * scale,
+                    pill_rect.left() + 8.0 * scale,
                     pill_rect.top() + 3.5 * scale,
                 ),
                 Pos2::new(pill_rect.right() - right_reserve, pill_rect.bottom()),

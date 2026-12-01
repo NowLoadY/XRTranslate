@@ -12,6 +12,13 @@ use crate::{
     service_config::ServiceConfigEditor,
 };
 
+pub const STEP_WELCOME: usize = 0;
+pub const STEP_LANGUAGES: usize = 1;
+pub const STEP_ASR: usize = 2;
+pub const STEP_TRANSLATION: usize = 3;
+pub const STEP_OPTIONAL: usize = 4;
+pub const STEP_DOWNLOAD: usize = 5;
+
 /// Evaluates whether any required resource (API keys, ASR/MT models, TTS models,
 /// or runtime acceleration packages) is missing from the system.
 ///
@@ -66,7 +73,7 @@ pub fn evaluate_step_requirement(
     match step {
         // Configuration spans multiple pages. Validate the complete selection
         // at the final step so a later page's fields cannot block reaching it.
-        3 => {
+        STEP_DOWNLOAD => {
             if model_task_manager.is_busy() {
                 return Some("Wait for the current model task to finish.");
             }
