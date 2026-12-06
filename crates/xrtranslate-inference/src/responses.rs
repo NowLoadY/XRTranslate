@@ -159,8 +159,31 @@ fn responses_payload(chat: Value) -> Result<Value, InferenceError> {
                 Some("assistant") => "assistant",
                 _ => return Err(invalid()),
             };
-            let text = message["content"].as_str().ok_or_else(invalid)?;
-            let mut item = json!({"role": role, "content": text});
+            let content = if let Some(text) = message["content"].as_str() {
+                json!(text)
+            } else if let Some(parts) = message["content"].as_array() {
+                let mapped = parts
+                    .iter()
+                    .map(|part| match part["type"].as_str() {
+                        Some("text") => {
+                            let text = part["text"].as_str().ok_or_else(invalid)?;
+                            Ok(json!({"type": "input_text", "text": text}))
+                        }
+                        Some("image_url") => {
+                            let url = part["image_url"]["url"].as_str().ok_or_else(invalid)?;
+                            Ok(json!({"type": "input_image", "image_url": url}))
+                        }
+                        _ => Err(invalid()),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                if mapped.is_empty() {
+                    return Err(invalid());
+                }
+                Value::Array(mapped)
+            } else {
+                return Err(invalid());
+            };
+            let mut item = json!({"role": role, "content": content});
             // This adapter exposes final answers only, never provider commentary.
             // Preserve that phase when callers replay the returned answer.
             if role == "assistant" {
@@ -228,6 +251,30 @@ mod tests {
                 "https://example.org/v1/responses"
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn converts_multimodal_image_parts_for_responses() {
+        let result = responses_payload(json!({
+            "model": "gpt-4.1-mini",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "Translate this sign"},
+                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,/9j/"}}
+                    ]
+                }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            result["input"][0]["content"],
+            json!([
+                {"type": "input_text", "text": "Translate this sign"},
+                {"type": "input_image", "image_url": "data:image/jpeg;base64,/9j/"}
+            ])
         );
     }
 }

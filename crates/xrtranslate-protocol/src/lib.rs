@@ -6,8 +6,19 @@
 
 #![forbid(unsafe_code)]
 
+pub mod discovery;
 pub mod image;
 pub mod tts;
+pub mod vision;
+
+pub use discovery::{
+    ConnectedDeviceSummary, DISCOVERY_SERVICE_TYPE, HealthCapabilities, HealthResponse,
+    ServerIdentityUpdate, WS_CLOSE_DISCONNECTED_BY_HOST, WS_CLOSE_REASON_DISCONNECTED_BY_HOST,
+};
+pub use vision::{
+    NormalizedRect, VisionSourceBlock, VisionTranslateRequest, VisionTranslateResponse,
+    VisionTranslatedBlock,
+};
 
 /// Configured text-model role for an inference request.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

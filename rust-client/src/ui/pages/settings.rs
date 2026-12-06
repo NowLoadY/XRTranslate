@@ -2,6 +2,7 @@ use crate::ui::components::{self, SubNavItem, section, sub_sidebar};
 use eframe::egui;
 mod avatar;
 mod developer;
+mod local_service;
 mod models;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Default)]
@@ -902,73 +903,7 @@ fn render_update_controls(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
 }
 
 fn render_server_section(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
-    let compact = ui.available_width() < 480.0;
-    section(ui, crate::i18n::tr(app.ui_language, "Backend"), |ui| {
-        ui.label(format!(
-            "{}:",
-            crate::i18n::tr(app.ui_language, "Runtime Directory")
-        ));
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(
-                    app.backend_manager
-                        .runtime_layout()
-                        .runtime_root()
-                        .display()
-                        .to_string(),
-                )
-                .color(crate::ui::theme::text_weak()),
-            )
-            .wrap(),
-        );
-    });
-
-    ui.add_space(14.0);
-
-    section(ui, crate::i18n::tr(app.ui_language, "Server"), |ui| {
-        if compact {
-            ui.vertical(|ui| {
-                ui.label("URL:");
-                ui.add_space(4.0);
-                let response = crate::ui::components::text_edit_ui(
-                    ui,
-                    "settings_server_url",
-                    egui::TextEdit::singleline(&mut app.server_url)
-                        .desired_width(ui.available_width()),
-                );
-                if ui_director::egui::text_response(
-                    ui,
-                    "Backend WebSocket URL",
-                    &mut app.server_url,
-                    response,
-                )
-                .changed()
-                {
-                    app.save_settings();
-                }
-            });
-        } else {
-            crate::ui::layout::flow_row(ui, |ui| {
-                ui.label("URL:");
-                let response = crate::ui::components::text_edit_ui(
-                    ui,
-                    "settings_server_url",
-                    egui::TextEdit::singleline(&mut app.server_url)
-                        .desired_width((ui.available_width() - 100.0).clamp(240.0, 360.0)),
-                );
-                if ui_director::egui::text_response(
-                    ui,
-                    "Backend WebSocket URL",
-                    &mut app.server_url,
-                    response,
-                )
-                .changed()
-                {
-                    app.save_settings();
-                }
-            });
-        }
-    });
+    local_service::render(app, ui);
 }
 
 fn render_plugins_section(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {

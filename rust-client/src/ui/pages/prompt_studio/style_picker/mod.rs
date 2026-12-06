@@ -90,7 +90,12 @@ pub(crate) fn apply(
         return Err("The current prompt does not support style selection.".into());
     }
     let mut profile = if active.read_only {
-        PromptTemplateLibrary::editable_copy_of(active, format!("custom-{}", uuid::Uuid::new_v4()))
+        let (reused_or_new, _) = PromptTemplateLibrary::find_or_create_editable_copy(
+            &library.profiles,
+            active,
+            format!("custom-{}", uuid::Uuid::new_v4()),
+        );
+        reused_or_new
     } else {
         active.clone()
     };

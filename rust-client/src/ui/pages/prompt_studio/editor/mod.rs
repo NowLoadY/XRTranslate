@@ -209,6 +209,10 @@ impl PromptStudioController {
         self.dirty
     }
 
+    pub fn selected_id(&self) -> &str {
+        &self.selected_id
+    }
+
     pub fn set_runtime_trace(
         &mut self,
         trace: Option<(
@@ -692,7 +696,7 @@ pub fn render(
     ui.scope(|ui| {
         style::apply(ui);
         let mut actions = Vec::new();
-        if style_panel::render_expanded(controller, ui, language, &mut actions) {
+        if style_panel::render_expanded(snapshot, controller, ui, language, &mut actions) {
             return actions;
         }
         render_heading(snapshot, controller, ui, language, &mut actions);
@@ -742,30 +746,100 @@ fn render_profile_picker(
         .as_ref()
         .map_or(&snapshot.draft.name, |draft| &draft.name)
         .clone();
-    crate::ui::components::combobox_ui_with_width(
+    let selected_text = crate::i18n::tr_dynamic(language, &name).into_owned();
+    let trigger_left = ui.cursor().min.x;
+    let trigger_width = crate::ui::layout::control_width(ui, &selected_text, None, 96.0, 240.0);
+    let can_delete_any = snapshot.profiles.len() > 1;
+
+    crate::ui::components::combobox_ui_with_close_behavior(
         ui,
         "prompt_design_select",
-        crate::i18n::tr_dynamic(language, &name),
-        Some(180.0),
+        selected_text,
+        None,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
-            for profile in &snapshot.profiles {
-                let name = crate::i18n::tr_dynamic(language, &profile.name);
-                let label = if profile.id == snapshot.active_id {
-                    format!("{name}  ✓")
-                } else {
-                    name.into_owned()
-                };
-                if crate::ui::components::selectable_label(
-                    ui,
-                    profile.id == snapshot.selected_id,
-                    label,
-                )
-                .clicked()
-                {
-                    save_before_switch(snapshot, controller, actions);
-                    controller.select_profile_from_snapshot(profile.id.clone(), &snapshot.profiles);
-                    actions.push(PromptStudioAction::SelectProfile(profile.id.clone()));
-                }
+            // Pure data-driven intrinsic measurement + viewport clamp:
+            // adapts naturally to item text lengths and window size without reading
+            // egui::Area's cached previous-frame available_width().
+            let font_id = egui::TextStyle::Button.resolve(ui.style());
+            let button_pad = ui.spacing().button_padding.x * 2.0 + 12.0;
+            let delete_slot = 32.0 + ui.spacing().item_spacing.x;
+            let rows = snapshot
+                .profiles
+                .iter()
+                .map(|profile| {
+                    let item_name = crate::i18n::tr_dynamic(language, &profile.name);
+                    let label = if profile.id == snapshot.active_id {
+                        format!("{item_name}  ✓")
+                    } else {
+                        item_name.into_owned()
+                    };
+                    let deletable = can_delete_any && !profile.read_only;
+                    let text_width = ui
+                        .painter()
+                        .layout_no_wrap(label.clone(), font_id.clone(), Color32::WHITE)
+                        .size()
+                        .x;
+                    let row_natural =
+                        text_width + button_pad + if deletable { delete_slot } else { 0.0 };
+                    (profile, label, deletable, row_natural)
+                })
+                .collect::<Vec<_>>();
+
+            let natural_width = rows
+                .iter()
+                .map(|(_, _, _, w)| *w)
+                .fold(trigger_width, f32::max)
+                .ceil();
+            let viewport_right = ui.ctx().content_rect().max.x;
+            let viewport_max = (viewport_right - trigger_left - 24.0).clamp(140.0, 420.0);
+            let menu_width = natural_width.clamp(trigger_width.min(viewport_max), viewport_max);
+
+            ui.set_width(menu_width);
+            for (profile, label, deletable, _) in rows {
+                ui.push_id(&profile.id, |ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(menu_width, 32.0),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            if deletable
+                                && crate::ui::components::delete_icon_button(
+                                    ui,
+                                    ("prompt_profile_delete", &profile.id),
+                                    crate::i18n::tr(language, "Delete"),
+                                )
+                                .clicked()
+                            {
+                                actions.push(PromptStudioAction::DeleteProfile(profile.id.clone()));
+                            }
+                            let label_width = ui.available_width().max(60.0);
+                            let response = ui
+                                .allocate_ui_with_layout(
+                                    Vec2::new(label_width, 28.0),
+                                    Layout::left_to_right(Align::Center).with_main_justify(true),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Button::selectable(
+                                                profile.id == snapshot.selected_id,
+                                                label,
+                                            )
+                                            .truncate(),
+                                        )
+                                    },
+                                )
+                                .inner;
+                            if response.clicked() {
+                                save_before_switch(snapshot, controller, actions);
+                                controller.select_profile_from_snapshot(
+                                    profile.id.clone(),
+                                    &snapshot.profiles,
+                                );
+                                actions.push(PromptStudioAction::SelectProfile(profile.id.clone()));
+                                ui.close();
+                            }
+                        },
+                    );
+                });
             }
         },
     );

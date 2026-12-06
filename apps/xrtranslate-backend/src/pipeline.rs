@@ -1097,6 +1097,32 @@ impl NativeInference {
             })
     }
 
+    pub(crate) async fn ask_vision(
+        &self,
+        prompt: &str,
+        image_data_url: &str,
+        response_schema: Option<&serde_json::Value>,
+    ) -> Result<String, InferenceError> {
+        let started = Instant::now();
+        self.translation
+            .ask_vision(
+                prompt,
+                image_data_url,
+                self.translation_context_window_tokens,
+                self.translation_max_output_tokens,
+                response_schema,
+            )
+            .await
+            .map(|completion| {
+                tracing::info!(
+                    elapsed_ms = started.elapsed().as_millis(),
+                    usage = ?completion.usage,
+                    "Vision inference completed"
+                );
+                completion.text
+            })
+    }
+
     pub(crate) fn for_diagnostics(model_plan: &NativeProviderPlan) -> Result<Self, String> {
         Self::new(model_plan, None)
     }

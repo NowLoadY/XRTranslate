@@ -293,13 +293,26 @@ pub(super) fn render_graph_editor(
         });
         if draft.read_only {
             if crate::ui::components::edit_button(ui, tr(language, "Edit copy")).clicked() {
-                draft = PromptTemplateLibrary::editable_copy_of(
-                    &draft,
-                    format!("custom-{}", uuid::Uuid::new_v4()),
-                );
-                compact_graph(&mut draft.graph);
-                actions.push(PromptStudioAction::CloneProfile(draft.clone()));
-                controller.set_draft(draft.clone());
+                let copy_name = format!("{} (copy)", draft.name);
+                if let Some(existing) = snapshot
+                    .profiles
+                    .iter()
+                    .rev()
+                    .find(|candidate| !candidate.read_only && candidate.name == copy_name)
+                {
+                    draft = existing.clone();
+                    controller
+                        .select_profile_from_snapshot(existing.id.clone(), &snapshot.profiles);
+                    actions.push(PromptStudioAction::SelectProfile(existing.id.clone()));
+                } else {
+                    draft = PromptTemplateLibrary::editable_copy_of(
+                        &draft,
+                        format!("custom-{}", uuid::Uuid::new_v4()),
+                    );
+                    compact_graph(&mut draft.graph);
+                    actions.push(PromptStudioAction::CloneProfile(draft.clone()));
+                    controller.set_draft(draft.clone());
+                }
             }
         } else if controller.is_dirty()
             && graph_style::command_button(ui, tr(language, "Save"), true).clicked()

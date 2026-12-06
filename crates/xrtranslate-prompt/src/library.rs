@@ -342,6 +342,30 @@ impl PromptTemplateLibrary {
         copy.read_only = false;
         copy
     }
+
+    /// Finds an existing editable copy of `source` (matching `"<source.name> (copy)"`),
+    /// or creates a new editable copy with `new_id` if none exists yet.
+    /// Prevents repeated edits or style switches on a read-only built-in template from
+    /// accumulating duplicate `"Built-in Default (copy)"` entries.
+    pub fn find_or_create_editable_copy(
+        profiles: &[PromptTemplateProfile],
+        source: &PromptTemplateProfile,
+        new_id: impl Into<String>,
+    ) -> (PromptTemplateProfile, bool) {
+        let copy_name = format!("{} (copy)", source.name);
+        if let Some(existing) = profiles
+            .iter()
+            .rev()
+            .find(|candidate| !candidate.read_only && candidate.name == copy_name)
+        {
+            let mut updated = source.clone();
+            updated.id = existing.id.clone();
+            updated.name = existing.name.clone();
+            updated.read_only = false;
+            return (updated, true);
+        }
+        (Self::editable_copy_of(source, new_id), false)
+    }
 }
 
 fn builtin_default_profile() -> PromptTemplateProfile {
@@ -635,5 +659,33 @@ fn ensure_asr_pages(graph: &mut PromptNodeGraph) {
                     input: link.input,
                 })
             }));
+    }
+}
+
+#[cfg(test)]
+mod copy_reuse_tests {
+    use super::*;
+
+    #[test]
+    fn find_or_create_editable_copy_reuses_existing_copy_without_duplicates() {
+        let mut library = PromptTemplateLibrary::default();
+        let builtin = library.profiles[0].clone();
+        assert!(builtin.read_only);
+
+        let (first, reused_first) =
+            PromptTemplateLibrary::find_or_create_editable_copy(&library.profiles, &builtin, "custom-1");
+        assert!(!reused_first);
+        assert_eq!(first.id, "custom-1");
+        assert_eq!(first.name, "Built-in Default (copy)");
+        assert!(!first.read_only);
+
+        library.profiles.push(first);
+
+        let (second, reused_second) =
+            PromptTemplateLibrary::find_or_create_editable_copy(&library.profiles, &builtin, "custom-2");
+        assert!(reused_second);
+        assert_eq!(second.id, "custom-1");
+        assert_eq!(second.name, "Built-in Default (copy)");
+        assert!(!second.read_only);
     }
 }

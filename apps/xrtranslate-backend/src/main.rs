@@ -25,7 +25,7 @@ use axum::{
 };
 use clap::Parser;
 use futures_util::{FutureExt, SinkExt, StreamExt};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tokio::time::{Instant, sleep};
 use tokio::{
     net::TcpListener,
@@ -66,6 +66,7 @@ mod asr_bias;
 mod capabilities;
 mod conversation_context;
 mod diagnostics;
+mod lan_advertiser;
 mod language;
 mod model_runtime;
 mod model_service;
@@ -78,6 +79,7 @@ mod session;
 mod terminology;
 mod translation_outputs;
 mod tts_session;
+mod vision_translate;
 use model_runtime::{
     NativeProviderPlan, OnnxRuntimeDiagnostic, TtsAdapter, initialize_managed_onnx_runtime,
     runtime_diagnostic,
@@ -451,6 +453,11 @@ struct Arguments {
     corpus_url: String,
 }
 
+struct ActiveDeviceEntry {
+    summary: xrtranslate_protocol::ConnectedDeviceSummary,
+    disconnect_tx: watch::Sender<bool>,
+}
+
 #[derive(Clone)]
 struct BackendState {
     config: AppConfig,
@@ -458,6 +465,10 @@ struct BackendState {
     corpus_client: CorpusClient,
     contexts: ContextRegistry,
     project_root: PathBuf,
+    runtime_root: PathBuf,
+    identity: Arc<tokio::sync::RwLock<xrtranslate_config::ServerIdentity>>,
+    lan_advertiser: Option<Arc<lan_advertiser::LanAdvertiser>>,
+    connected_devices: Arc<tokio::sync::RwLock<HashMap<u64, ActiveDeviceEntry>>>,
     onnx_runtime: Arc<tokio::sync::OnceCell<()>>,
     audio_runtime: Arc<tokio::sync::OnceCell<Option<model_service::ModelService>>>,
     text_inference: Arc<tokio::sync::OnceCell<NativeInference>>,
@@ -467,13 +478,6 @@ struct BackendState {
     model_start_timeout: u64,
     next_session_id: Arc<AtomicU64>,
     inference_scheduler: InferenceScheduler,
-}
-
-#[derive(Serialize)]
-struct HealthResponse {
-    status: &'static str,
-    runtime: &'static str,
-    protocol_version: u16,
 }
 
 #[tokio::main]
@@ -547,12 +551,29 @@ async fn run_backend() -> Result<(), Box<dyn std::error::Error>> {
     );
     let contexts =
         ContextRegistry::new(model_plan.translation_runtime().context_window_tokens as usize);
+    let runtime_root = config.runtime_layout(&project_root).runtime_root().to_path_buf();
+    let server_identity = xrtranslate_config::ServerIdentity::load_or_create(&runtime_root)?;
+    let lan_advertiser = if xrtranslate_config::is_lan_host(&config.server.host) {
+        match lan_advertiser::LanAdvertiser::start(&server_identity, config.server.port) {
+            Ok(advertiser) => Some(Arc::new(advertiser)),
+            Err(error) => {
+                warn!(%error, "Continuing without LAN mDNS advertisement");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let state = BackendState {
         config,
         model_plan,
         corpus_client,
         contexts,
         project_root,
+        runtime_root,
+        identity: Arc::new(tokio::sync::RwLock::new(server_identity)),
+        lan_advertiser,
+        connected_devices: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
         onnx_runtime: Arc::new(tokio::sync::OnceCell::new()),
         audio_runtime: Arc::new(tokio::sync::OnceCell::new()),
         text_inference: Arc::new(tokio::sync::OnceCell::new()),
@@ -565,6 +586,12 @@ async fn run_backend() -> Result<(), Box<dyn std::error::Error>> {
     };
     let app = Router::new()
         .route("/healthz", get(health))
+        .route("/devices", get(list_connected_devices))
+        .route(
+            "/devices/{session_id}",
+            axum::routing::delete(disconnect_device),
+        )
+        .route("/server/identity", axum::routing::put(update_server_identity))
         .route(
             "/inference/parallel",
             axum::routing::put(set_inference_parallelism),
@@ -581,6 +608,11 @@ async fn run_backend() -> Result<(), Box<dyn std::error::Error>> {
             "/agent/image",
             axum::routing::post(agent_image)
                 .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
+        .route(
+            "/vision/translate",
+            axum::routing::post(vision_translate::handle)
+                .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
         .route(
             "/tts/synthesize",
@@ -613,12 +645,101 @@ async fn run_backend() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn health() -> Json<HealthResponse> {
-    Json(HealthResponse {
-        status: "ok",
-        runtime: "native-gguf",
+async fn health(State(state): State<BackendState>) -> Json<xrtranslate_protocol::HealthResponse> {
+    let identity = state.identity.read().await;
+    let asr = state
+        .model_plan
+        .check_capability_assets(xrtranslate_assets::ModelCapability::Asr)
+        .is_ok();
+    let translation = state
+        .model_plan
+        .check_capability_assets(xrtranslate_assets::ModelCapability::Translation)
+        .is_ok();
+    let tts_provider = state.config.tts.provider.trim();
+    let tts = !tts_provider.is_empty() && tts_provider != "none";
+    let vision_vlm = state.config.for_agent().ok().flatten().is_some()
+        || state.model_plan.translation_supports_ask().unwrap_or(false);
+    Json(xrtranslate_protocol::HealthResponse {
+        status: "ok".to_owned(),
+        runtime: "native-gguf".to_owned(),
         protocol_version: xrtranslate_protocol::PROTOCOL_VERSION,
+        instance_id: identity.instance_id.clone(),
+        display_name: identity.display_name.clone(),
+        platform: std::env::consts::OS.to_owned(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        capabilities: xrtranslate_protocol::HealthCapabilities {
+            asr,
+            translation,
+            tts,
+            vision_vlm,
+        },
     })
+}
+
+async fn list_connected_devices(
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    State(state): State<BackendState>,
+) -> impl IntoResponse {
+    if !peer.ip().is_loopback() {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    let devices = state.connected_devices.read().await;
+    let mut summaries: Vec<_> = devices.values().map(|entry| entry.summary.clone()).collect();
+    summaries.sort_by_key(|entry| entry.session_id);
+    Json(summaries).into_response()
+}
+
+async fn disconnect_device(
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    State(state): State<BackendState>,
+    axum::extract::Path(target_session_id): axum::extract::Path<u64>,
+) -> axum::http::StatusCode {
+    if !peer.ip().is_loopback() {
+        return axum::http::StatusCode::FORBIDDEN;
+    }
+    let devices = state.connected_devices.read().await;
+    if let Some(entry) = devices.get(&target_session_id) {
+        entry.disconnect_tx.send_replace(true);
+        axum::http::StatusCode::NO_CONTENT
+    } else {
+        axum::http::StatusCode::NOT_FOUND
+    }
+}
+
+async fn update_server_identity(
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    State(state): State<BackendState>,
+    Json(update): Json<xrtranslate_protocol::ServerIdentityUpdate>,
+) -> impl IntoResponse {
+    if !peer.ip().is_loopback() {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    let trimmed = update.display_name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 64 {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "Display name must be 1..=64 characters"})),
+        )
+            .into_response();
+    }
+    let updated = {
+        let mut identity = state.identity.write().await;
+        identity.display_name = trimmed.to_owned();
+        if let Err(error) = identity.save(&state.runtime_root) {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": error.to_string()})),
+            )
+                .into_response();
+        }
+        identity.clone()
+    };
+    if let Some(advertiser) = &state.lan_advertiser
+        && let Err(error) = advertiser.update_identity(&updated)
+    {
+        warn!(%error, "Failed to update LAN mDNS advertisement name");
+    }
+    axum::http::StatusCode::NO_CONTENT.into_response()
 }
 
 fn configure_inference_parallelism(
@@ -765,17 +886,52 @@ struct SessionOptions {
     tts: bool,
     #[serde(default)]
     input_source: String,
+    #[serde(default)]
+    client_id: String,
+    #[serde(default)]
+    client_name: String,
+    #[serde(default)]
+    client_platform: String,
 }
 
 async fn websocket(
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
     State(state): State<BackendState>,
     upgrade: WebSocketUpgrade,
     Query(options): Query<SessionOptions>,
 ) -> impl IntoResponse {
-    upgrade.on_upgrade(move |socket| serve_session(socket, state, options))
+    upgrade.on_upgrade(move |socket| serve_session(socket, state, options, peer))
 }
 
-async fn serve_session(socket: WebSocket, state: BackendState, options: SessionOptions) {
+struct ConnectedDeviceGuard {
+    devices: Arc<tokio::sync::RwLock<HashMap<u64, ActiveDeviceEntry>>>,
+    session_id: u64,
+    registered: bool,
+}
+
+impl Drop for ConnectedDeviceGuard {
+    fn drop(&mut self) {
+        if !self.registered {
+            return;
+        }
+        if let Ok(mut devices) = self.devices.try_write() {
+            devices.remove(&self.session_id);
+        } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let devices = Arc::clone(&self.devices);
+            let session_id = self.session_id;
+            handle.spawn(async move {
+                devices.write().await.remove(&session_id);
+            });
+        }
+    }
+}
+
+async fn serve_session(
+    socket: WebSocket,
+    state: BackendState,
+    options: SessionOptions,
+    peer: SocketAddr,
+) {
     let text_only = options.text_only;
     let speech_requested = !text_only || options.tts;
     let input_source = if options.input_source.is_empty() {
@@ -785,6 +941,13 @@ async fn serve_session(socket: WebSocket, state: BackendState, options: SessionO
     };
     let (task_context_sender, task_context_receiver) = watch::channel(ContextBinding::default());
     let session_id = state.next_session_id.fetch_add(1, Ordering::Relaxed);
+    let (disconnect_tx, mut host_disconnect_rx) = watch::channel(false);
+    let track_device = !options.client_platform.trim().is_empty() || !peer.ip().is_loopback();
+    let _device_guard = ConnectedDeviceGuard {
+        devices: Arc::clone(&state.connected_devices),
+        session_id,
+        registered: track_device,
+    };
     let mut session = match SessionAdapter::new(
         &state.config.translation.source_lang,
         &state.config.translation.target_lang,
@@ -935,11 +1098,60 @@ async fn serve_session(socket: WebSocket, state: BackendState, options: SessionO
         return;
     }
 
+    if track_device {
+        let connected_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
+        let client_name = if options.client_name.trim().is_empty() {
+            peer.ip().to_string()
+        } else {
+            options.client_name.trim().to_owned()
+        };
+        let client_platform = if options.client_platform.trim().is_empty() {
+            "remote".to_owned()
+        } else {
+            options.client_platform.trim().to_owned()
+        };
+        state.connected_devices.write().await.insert(
+            session_id,
+            ActiveDeviceEntry {
+                summary: xrtranslate_protocol::ConnectedDeviceSummary {
+                    session_id,
+                    client_id: options.client_id.trim().to_owned(),
+                    client_name,
+                    client_platform,
+                    peer_ip: peer.ip().to_string(),
+                    source_lang: session.source_lang().to_owned(),
+                    target_lang: session.target_lang().to_owned(),
+                    active_capture: !text_only,
+                    connected_ms,
+                },
+                disconnect_tx,
+            },
+        );
+    }
+
     'session: loop {
         if input_state == SessionInputState::Draining && queued_inference_jobs.is_empty() {
             job_sender.take();
         }
         tokio::select! {
+            changed = host_disconnect_rx.changed() => {
+                if changed.is_ok() && *host_disconnect_rx.borrow_and_update() {
+                    info!(%session_id, "session disconnected by host");
+                    let _ = outbound_sender
+                        .send(OutboundMessage::independent(Message::Close(Some(
+                            axum::extract::ws::CloseFrame {
+                                code: xrtranslate_protocol::WS_CLOSE_DISCONNECTED_BY_HOST,
+                                reason: xrtranslate_protocol::WS_CLOSE_REASON_DISCONNECTED_BY_HOST
+                                    .into(),
+                            },
+                        ))))
+                        .await;
+                    graceful_shutdown = false;
+                    break 'session;
+                }
+            }
             Some(registration) = clone_results.recv(), if clone_registering => {
                 clone_registering = false;
                 clone_capture.ready = voices.is_some_and(|voices| voices.status().personal_available);
@@ -1223,6 +1435,12 @@ async fn serve_session(socket: WebSocket, state: BackendState, options: SessionO
                             generation.audio_epoch.advance();
                             queued_inference_jobs.clear();
                             generation_sender.send_replace(generation);
+                            if track_device
+                                && let Some(entry) = state.connected_devices.write().await.get_mut(&session_id)
+                            {
+                                entry.summary.source_lang = session.source_lang().to_owned();
+                                entry.summary.target_lang = session.target_lang().to_owned();
+                            }
                             info!(%session_id, source_lang = session.source_lang(), target_lang = session.target_lang(), "session route configured");
                         }
                         Ok(ClientControl::Action(ActionControl::SetPromptGraphs {
@@ -1336,6 +1554,13 @@ async fn serve_session(socket: WebSocket, state: BackendState, options: SessionO
                             generation.audio_epoch.advance();
                             queued_inference_jobs.clear();
                             generation_sender.send_replace(generation);
+                            if track_device
+                                && let Some(entry) = state.connected_devices.write().await.get_mut(&session_id)
+                            {
+                                entry.summary.source_lang = session.source_lang().to_owned();
+                                entry.summary.target_lang = session.target_lang().to_owned();
+                                entry.summary.active_capture = true;
+                            }
                             info!(
                                 %session_id,
                                 source_lang = session.source_lang(),
@@ -1390,11 +1615,21 @@ async fn serve_session(socket: WebSocket, state: BackendState, options: SessionO
                                     break;
                                 }
                                 input_state = SessionInputState::Paused;
+                                if track_device
+                                    && let Some(entry) = state.connected_devices.write().await.get_mut(&session_id)
+                                {
+                                    entry.summary.active_capture = false;
+                                }
                             }
                         }
                         Ok(ClientControl::Event(EventControl::Resume)) => {
                             if input_state == SessionInputState::Paused {
                                 input_state = SessionInputState::Running;
+                                if track_device
+                                    && let Some(entry) = state.connected_devices.write().await.get_mut(&session_id)
+                                {
+                                    entry.summary.active_capture = true;
+                                }
                             }
                         }
                         Ok(ClientControl::Event(control @ (EventControl::Finish | EventControl::InputEnded | EventControl::Stop))) => {
@@ -4370,15 +4605,24 @@ async fn run_websocket_writer(
     mut messages: mpsc::Receiver<OutboundMessage>,
     mut generation: watch::Receiver<PipelineGeneration>,
 ) {
+    let mut sent_close = false;
     while let Some(outbound) = messages.recv().await {
         if !outbound_is_current(outbound.generation, *generation.borrow_and_update()) {
             continue;
         }
+        let is_close = matches!(outbound.message, Message::Close(_));
         if writer.send(outbound.message).await.is_err() {
             break;
         }
+        if is_close {
+            sent_close = true;
+            let _ = writer.flush().await;
+            break;
+        }
     }
-    let _ = writer.close().await;
+    if !sent_close {
+        let _ = writer.close().await;
+    }
 }
 
 fn outbound_is_current(

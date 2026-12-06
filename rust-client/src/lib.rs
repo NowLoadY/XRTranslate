@@ -2215,14 +2215,17 @@ impl XRTranslateApp {
                             .iter()
                             .any(|profile| profile.id == id && profile.read_only)
                     {
+                        let deleted_selected = self.prompt_studio.selected_id() == id;
                         self.prompt_library
                             .profiles
                             .retain(|profile| profile.id != id);
                         self.prompt_library.normalize();
-                        self.prompt_studio.select_profile(
-                            self.prompt_library.active_id.clone(),
-                            &self.prompt_library,
-                        );
+                        if deleted_selected {
+                            self.prompt_studio.accept_style_selection(
+                                self.prompt_library.active_id.clone(),
+                                &self.prompt_library,
+                            );
+                        }
                         self.save_settings();
                     }
                 }

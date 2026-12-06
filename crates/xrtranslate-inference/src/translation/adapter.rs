@@ -276,6 +276,67 @@ impl<C: AsyncHttpClient> TranslationAdapter<C> {
         result
     }
 
+    /// One stateless multimodal vision request carrying a text prompt and image data URL.
+    pub async fn ask_vision(
+        &self,
+        prompt: &str,
+        image_data_url: &str,
+        context_window_tokens: u32,
+        max_tokens: u32,
+        response_schema: Option<&serde_json::Value>,
+    ) -> Result<crate::ChatCompletion, InferenceError> {
+        if prompt.trim().is_empty() || image_data_url.trim().is_empty() {
+            return Err(InferenceError::InvalidConfiguration {
+                field: "vision.input",
+                message: "requires non-empty prompt and image_data_url".into(),
+            });
+        }
+        let profile = registered(self.profile);
+        let mut payload = non_streaming_chat_payload(
+            &self.model,
+            serde_json::json!([
+                {
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": prompt },
+                        { "type": "image_url", "image_url": { "url": image_data_url } }
+                    ]
+                }
+            ]),
+            profile.temperature(),
+            max_tokens,
+        );
+        let mut options = TranslationOptions::new("", "");
+        options.context_window_tokens = context_window_tokens;
+        options.max_tokens = max_tokens;
+        profile.apply_sampling(&mut payload, &options);
+        self.apply_request_options(&mut payload);
+        if let Some(schema) = response_schema.filter(|_| self.supports_json_output) {
+            payload["response_format"] = serde_json::json!({"type":"json_schema","json_schema":{"name":"response","strict":false,"schema":schema}});
+        }
+        let started = std::time::Instant::now();
+        let mut record =
+            crate::diagnostics::RequestRecord::start("VisionTranslate", &payload, Vec::new());
+        let result = async {
+            let mut completion = self.chat.complete(payload).await.map_err(|error| {
+                tracing::warn!(operation = "ask_vision", model = %self.model, elapsed_ms = started.elapsed().as_millis(), error = %error, "Vision inference failed");
+                error
+            })?;
+            tracing::info!(operation = "ask_vision", model = %self.model, elapsed_ms = started.elapsed().as_millis(), usage = ?completion.usage, "Vision inference completed");
+            record.capture_output(&completion.text);
+            completion.text = crate::openai::remove_completion_markers(&completion.text);
+            if completion.text.is_empty() {
+                return Err(InferenceError::EmptyOutput {
+                    operation: "ask_vision",
+                });
+            }
+            Ok(completion)
+        }
+        .await;
+        record.finish(result.as_ref().map(|completion| completion.text.as_str()));
+        result
+    }
+
     pub async fn translate(
         &self,
         source_text: &str,

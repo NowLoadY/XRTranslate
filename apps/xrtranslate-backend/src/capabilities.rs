@@ -190,6 +190,15 @@ mod tests {
             corpus_client: crate::CorpusClient::new("http://127.0.0.1:1").unwrap(),
             contexts: crate::ContextRegistry::new(8192),
             project_root: temp.path().to_owned(),
+            runtime_root: temp.path().to_owned(),
+            identity: Arc::new(tokio::sync::RwLock::new(
+                xrtranslate_config::ServerIdentity {
+                    instance_id: "test-instance".to_owned(),
+                    display_name: "test-pc".to_owned(),
+                },
+            )),
+            lan_advertiser: None,
+            connected_devices: Default::default(),
             onnx_runtime: Default::default(),
             audio_runtime: Default::default(),
             text_inference: Default::default(),

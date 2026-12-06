@@ -12,6 +12,7 @@ pub(super) struct StylePanel {
 }
 
 pub(super) fn render_expanded(
+    snapshot: &PromptStudioSnapshot,
     controller: &mut PromptStudioController,
     ui: &egui::Ui,
     language: UiLanguage,
@@ -38,7 +39,7 @@ pub(super) fn render_expanded(
     );
     draft.graph.set_style_text(&text);
     if draft != before {
-        record_edit(controller, &mut draft, before, actions);
+        record_edit(snapshot, controller, &mut draft, before, actions);
     }
     controller.draft = Some(draft);
     if closed {
@@ -222,7 +223,7 @@ pub(super) fn render(
         }
     }
     if draft != &before {
-        record_edit(controller, draft, before, actions);
+        record_edit(snapshot, controller, draft, before, actions);
     }
     if (apply || save) && draft.graph.validate_for_activation().is_ok() {
         // Save/activate also creates new profiles. Avoid a redundant clone action resetting history.
@@ -238,16 +239,19 @@ pub(super) fn render(
 }
 
 fn record_edit(
+    snapshot: &PromptStudioSnapshot,
     controller: &mut PromptStudioController,
     draft: &mut PromptTemplateProfile,
     mut before: PromptTemplateProfile,
     actions: &mut Vec<PromptStudioAction>,
 ) {
     if draft.read_only {
-        *draft = PromptTemplateLibrary::editable_copy_of(
+        let (reused_or_new, _) = PromptTemplateLibrary::find_or_create_editable_copy(
+            &snapshot.profiles,
             draft,
             format!("custom-{}", uuid::Uuid::new_v4()),
         );
+        *draft = reused_or_new;
         // Preserve the visible layout when the read-only overview becomes an editable graph.
         for node in &mut draft.graph.nodes {
             if let Some(position) = controller.overview_positions.get(&node.id) {
