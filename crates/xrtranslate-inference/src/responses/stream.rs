@@ -157,32 +157,42 @@ impl ResponseStream {
                     .pointer("/response/error/code")
                     .or_else(|| value.get("code"))
                     .and_then(Value::as_str);
+                let detail = value["response"]["error"]["message"]
+                    .as_str()
+                    .or(value["error"]["message"].as_str())
+                    .or(value["message"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 if self.capture_items {
-                    let detail = value["response"]["error"]["message"]
-                        .as_str()
-                        .or(value["error"]["message"].as_str())
-                        .or(value["message"].as_str())
-                        .unwrap_or("Responses request failed");
                     let code = code
                         .or(value["error"]["code"].as_str())
                         .unwrap_or("responses");
-                    return Err(TransportError::new(code, detail));
+                    return Err(TransportError::new(
+                        code,
+                        detail.unwrap_or("Responses request failed"),
+                    ));
                 }
-                Err(error(match code {
+                let msg = match code {
                     Some(
                         "subscription_sharing_usage_limit_exceeded"
                         | "subscription_sharing_usage_unavailable",
                     ) => {
-                        "ChatGPT plan usage is unavailable or its limit has been reached. Check usage in ChatGPT Settings."
+                        "ChatGPT plan usage is unavailable or its limit has been reached. Check usage in ChatGPT Settings.".to_owned()
                     }
                     Some(
                         "subscription_sharing_user_not_eligible"
                         | "chatpass_v2_scope_not_authorized",
                     ) => {
-                        "This ChatGPT account has not authorized eligible plan usage for XRTranslate."
+                        "This ChatGPT account has not authorized eligible plan usage for XRTranslate.".to_owned()
                     }
-                    _ => "ChatGPT failed to complete the request. Please try again later.",
-                }))
+                    _ => match (code, detail) {
+                        (Some(c), Some(d)) => format!("ChatGPT error ({c}): {d}"),
+                        (None, Some(d)) => format!("ChatGPT error: {d}"),
+                        (Some(c), None) => format!("ChatGPT failed ({c}). Please try again later."),
+                        (None, None) => "ChatGPT failed to complete the request. Please try again later.".to_owned(),
+                    },
+                };
+                Err(error(&msg))
             }
             Some("response.incomplete") if self.capture_items => {
                 let reason = value["response"]["incomplete_details"]["reason"]

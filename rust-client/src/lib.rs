@@ -1924,11 +1924,42 @@ impl Default for XRTranslateApp {
         let _ = app.sync_translation_input_to_audio_studio();
         app.app_update_manager.cleanup_completed(app.project_root());
         app.check_for_updates();
+        app.warm_lan_backend_if_enabled();
         app
     }
 }
 
 impl XRTranslateApp {
+    /// Automatically starts the local native backend (`0.0.0.0:7654` + `_xrtranslate._tcp.local.`)
+    /// when LAN sharing is enabled, so Quest / PICO headsets on the same LAN can discover and
+    /// connect as soon as the desktop app is opened without requiring a manual PC translation click.
+    fn warm_lan_backend_if_enabled(&mut self) {
+        if self.first_run || self.backend_start_deadline.is_some() {
+            return;
+        }
+        let project_root = self.project_root();
+        let lan_enabled = xrtranslate_config::is_server_lan_sharing_enabled(
+            &project_root.join("config.json"),
+            &project_root,
+        )
+        .map(|(enabled, _, _)| enabled)
+        .unwrap_or(true);
+        if !lan_enabled {
+            return;
+        }
+        match self.backend_manager.prepare(&self.server_url) {
+            Ok(backend::BackendStart::Ready) => {}
+            Ok(backend::BackendStart::Starting(stage)) => {
+                self.backend_start_deadline =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(180));
+                self.set_connection_status(stage.message());
+            }
+            Err(error) => {
+                log::warn!("Skipping automatic LAN backend warm-up on startup: {error}");
+            }
+        }
+    }
+
     pub fn project_root(&self) -> std::path::PathBuf {
         self.backend_manager.project_root()
     }

@@ -73,6 +73,24 @@ pub struct ServerIdentityUpdate {
     pub display_name: String,
 }
 
+/// One PC-side audio capture device (microphone or system output loopback) selectable by XR clients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAudioDeviceWire {
+    pub id: String,
+    pub name: String,
+    /// `"pc_microphone"` or `"pc_loopback"`.
+    pub kind: String,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+/// Response payload for `GET /audio/devices`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAudioDevicesResponse {
+    #[serde(default)]
+    pub devices: Vec<RemoteAudioDeviceWire>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

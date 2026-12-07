@@ -62,7 +62,19 @@ use crate::model_runtime::{NativeAsrAdapter, NativeAsrOptions, NativeProviderPla
 
 use asr_prompt::{AsrPromptDelivery, AsrPromptPolicy};
 
-const STREAM_END_FRAMES: usize = 62;
+/// Logical topic-turn idle timeout used exclusively by `FixedWindow` (opt-in pseudo-streaming).
+const FIXED_WINDOW_TURN_END_FRAMES: usize = 62;
+
+/// Post-pause grace beyond `vad_silence_ms` (`silence_frames_to_finalize`) before
+/// flushing a short unpunctuated ASR tail (`7` frames = `224 ms` at `32 ms`/frame).
+///
+/// Deriving endpoint tail flush from `silence_frames_to_finalize` unifies its semantics
+/// with the PC Translation Page's Pause Tolerance (`Silence`) slider without conflict.
+const UNPUNCTUATED_TAIL_GRACE_FRAMES: usize = 7;
+
+fn endpoint_tail_flush_frames(silence_frames_to_finalize: usize) -> usize {
+    silence_frames_to_finalize.saturating_add(UNPUNCTUATED_TAIL_GRACE_FRAMES)
+}
 
 const SILERO_VAD_MODEL: &str = "models/silero-vad/src/silero_vad/data/silero_vad.onnx";
 
@@ -286,7 +298,7 @@ impl FixedWindow {
                 self.opening_frames = 0;
                 if self.stream_open {
                     self.idle_frames += 1;
-                    if self.idle_frames >= STREAM_END_FRAMES {
+                    if self.idle_frames >= FIXED_WINDOW_TURN_END_FRAMES {
                         self.stream_open = false;
                         self.idle_frames = 0;
                         return vec![FixedWindowEvent::StreamEnded];
@@ -791,14 +803,18 @@ impl NativePipeline {
             };
 
             // Complete final ASR sentences translate independently of silence.
-            // Idle still releases an unpunctuated final tail, ignoring unconfirmed
+            // Idle still releases a short unpunctuated final tail after a brief
+            // post-VAD grace (`vad_silence_ms + 224 ms`), ignoring unconfirmed
             // 1-2 frame VAD blips that EndpointDetector keeps in Listening.
+            let tail_flush_frames =
+                endpoint_tail_flush_frames(self.endpoint.config().silence_frames_to_finalize);
             if advance_endpoint_idle_frames(
                 &mut self.sentence_idle_frames,
                 self.endpoint.state(),
                 finalized_trailing_silence,
                 self.live_capture.is_some(),
                 active,
+                tail_flush_frames,
             ) {
                 utterances.push(PipelineEvent::StreamEnded);
             }
@@ -1905,11 +1921,12 @@ fn advance_endpoint_idle_frames(
     finalized_trailing_silence: Option<(usize, bool)>,
     live_active: bool,
     frame_active: bool,
+    tail_flush_frames: usize,
 ) -> bool {
     if let Some((trailing_silence_frames, accepted)) = finalized_trailing_silence {
         if accepted || sentence_idle_frames.is_some() {
             *sentence_idle_frames = Some(trailing_silence_frames);
-            if trailing_silence_frames >= STREAM_END_FRAMES
+            if trailing_silence_frames >= tail_flush_frames
                 && matches!(endpoint_state, xrtranslate_vad::EndpointState::Listening)
             {
                 *sentence_idle_frames = None;
@@ -1933,7 +1950,7 @@ fn advance_endpoint_idle_frames(
                 && let Some(frames) = sentence_idle_frames
             {
                 *frames += 1;
-                if *frames >= STREAM_END_FRAMES {
+                if *frames >= tail_flush_frames {
                     *sentence_idle_frames = None;
                     return true;
                 }
@@ -2152,12 +2169,15 @@ mod endpoint_idle_tests {
             EndpointEvent::Finalized(utterance) => Some((utterance.trailing_silence_frames, true)),
             _ => None,
         };
+        let tail_flush_frames =
+            endpoint_tail_flush_frames(endpoint.config().silence_frames_to_finalize);
         let stream_ended = advance_endpoint_idle_frames(
             idle_frames,
             endpoint.state(),
             finalized,
             false,
             active,
+            tail_flush_frames,
         );
         (event, stream_ended)
     }
@@ -2165,6 +2185,8 @@ mod endpoint_idle_tests {
     #[test]
     fn endpoint_idle_ignores_unconfirmed_noise_blips_and_emits_stream_ended() {
         let mut endpoint = test_endpoint();
+        let expected_flush =
+            endpoint_tail_flush_frames(endpoint.config().silence_frames_to_finalize);
         let mut idle_frames = None;
 
         // Transient 1-frame and 2-frame noise spikes (< min_speech_frames_to_start = 3
@@ -2175,7 +2197,7 @@ mod endpoint_idle_tests {
             assert!(!ended);
             assert_eq!(idle_frames, None);
         }
-        for _ in 0..(STREAM_END_FRAMES + 10) {
+        for _ in 0..(expected_flush + 10) {
             let (_, ended) = step_frame(&mut endpoint, &mut idle_frames, 0.0);
             assert!(!ended);
         }
@@ -2192,41 +2214,41 @@ mod endpoint_idle_tests {
         assert_eq!(finalized_count, 1);
         assert_eq!(idle_frames, Some(0));
 
-        // Feed STREAM_END_FRAMES silent frames interspersed with 1-frame and 2-frame
+        // Feed expected_flush silent frames interspersed with 1-frame and 2-frame
         // noise blips (< min_speech_frames_to_start = 3). StreamEnded must still fire.
         // Note: hard_split_overlap (4 frames) is cleared by the first silent frame.
         let mut silent_fed = 0;
         let mut stream_ended_at = None;
-        while silent_fed < STREAM_END_FRAMES {
+        while silent_fed < expected_flush {
             let (_, ended) = step_frame(&mut endpoint, &mut idle_frames, 0.1);
             silent_fed += 1;
             if ended {
                 stream_ended_at = Some(silent_fed);
                 break;
             }
-            if silent_fed == 15 {
+            if silent_fed == 5 {
                 // Single-frame noise blip (32 ms)
                 let (event, ended) = step_frame(&mut endpoint, &mut idle_frames, 0.95);
                 assert!(matches!(event, EndpointEvent::Listening));
                 assert!(!ended);
-                assert_eq!(idle_frames, Some(15));
-            } else if silent_fed == 40 {
+                assert_eq!(idle_frames, Some(5));
+            } else if silent_fed == 11 {
                 // Double-frame noise blip (64 ms)
                 for _ in 0..2 {
                     let (event, ended) = step_frame(&mut endpoint, &mut idle_frames, 0.95);
                     assert!(matches!(event, EndpointEvent::Listening));
                     assert!(!ended);
                 }
-                assert_eq!(idle_frames, Some(40));
+                assert_eq!(idle_frames, Some(11));
             }
         }
-        assert_eq!(stream_ended_at, Some(STREAM_END_FRAMES));
+        assert_eq!(stream_ended_at, Some(expected_flush));
         assert_eq!(idle_frames, None);
     }
 
     #[test]
-    fn endpoint_idle_resets_when_confirmed_speech_resumes() {
-        let mut endpoint = test_endpoint();
+    fn endpoint_idle_resets_when_confirmed_speech_resumes_and_scales_with_vad_silence() {
+        let mut endpoint = test_endpoint(); // silence_frames_to_finalize = 10 -> flush = 17
         let mut idle_frames = None;
 
         // Long speech (30 frames -> ramp midpoint -> adaptive threshold = 7 silent frames).
@@ -2242,12 +2264,12 @@ mod endpoint_idle_tests {
         assert!(finalized);
         assert_eq!(idle_frames, Some(7));
 
-        // 30 silent frames bring idle_frames to 37 (< STREAM_END_FRAMES).
-        for _ in 0..30 {
+        // 8 additional silent frames bring idle_frames to 15 (< expected flush 17).
+        for _ in 0..8 {
             let (_, ended) = step_frame(&mut endpoint, &mut idle_frames, 0.0);
             assert!(!ended);
         }
-        assert_eq!(idle_frames, Some(37));
+        assert_eq!(idle_frames, Some(15));
 
         // Confirmed 3-frame speech onset resets idle tracking instead of firing StreamEnded.
         for i in 0..3 {
@@ -2258,5 +2280,9 @@ mod endpoint_idle_tests {
             }
         }
         assert_eq!(idle_frames, Some(0));
+
+        // Higher user Pause Tolerance (`silence_frames_to_finalize = 30`) scales flush proportionally (37).
+        assert_eq!(endpoint_tail_flush_frames(8), 15);
+        assert_eq!(endpoint_tail_flush_frames(30), 37);
     }
 }

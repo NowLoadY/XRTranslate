@@ -13,7 +13,8 @@ pub mod vision;
 
 pub use discovery::{
     ConnectedDeviceSummary, DISCOVERY_SERVICE_TYPE, HealthCapabilities, HealthResponse,
-    ServerIdentityUpdate, WS_CLOSE_DISCONNECTED_BY_HOST, WS_CLOSE_REASON_DISCONNECTED_BY_HOST,
+    RemoteAudioDeviceWire, RemoteAudioDevicesResponse, ServerIdentityUpdate,
+    WS_CLOSE_DISCONNECTED_BY_HOST, WS_CLOSE_REASON_DISCONNECTED_BY_HOST,
 };
 pub use vision::{
     NormalizedRect, VisionSourceBlock, VisionTranslateRequest, VisionTranslateResponse,
@@ -411,6 +412,12 @@ pub enum ActionControl {
     },
     /// Arms one bounded voice-cloning capture for this audio session.
     BeginVoiceClone,
+    /// Routes this WebSocket session's audio capture to a PC-side microphone or loopback
+    /// (`Some("pc_mic:...")` / `Some("pc_loopback:...")`), or `None` / `Some("")` to resume client binary PCM.
+    SelectHostAudio {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_id: Option<String>,
+    },
 }
 
 /// Event-discriminated client controls.

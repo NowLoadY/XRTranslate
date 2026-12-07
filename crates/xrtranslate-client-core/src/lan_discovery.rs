@@ -168,11 +168,15 @@ mod desktop {
     fn is_routable_candidate(ip: IpAddr) -> bool {
         match ip {
             IpAddr::V4(v4) => {
-                if v4.is_link_local() || v4.is_unspecified() || v4.is_multicast() {
+                if v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() || v4.is_multicast() {
                     return false;
                 }
                 let octets = v4.octets();
-                !(octets[0] == 198 && (octets[1] == 18 || octets[1] == 19))
+                let is_rfc1918 = (octets[0] == 192 && octets[1] == 168)
+                    || octets[0] == 10
+                    || (octets[0] == 172 && (16..=31).contains(&octets[1]));
+                let is_tailscale = octets[0] == 100 && (64..=127).contains(&octets[1]);
+                is_rfc1918 || is_tailscale
             }
             IpAddr::V6(v6) => !v6.is_unicast_link_local() && !v6.is_unspecified(),
         }

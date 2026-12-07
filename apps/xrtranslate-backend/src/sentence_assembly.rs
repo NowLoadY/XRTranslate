@@ -15,9 +15,16 @@ use crate::{PipelineGeneration, UtteranceJob, pipeline::RecognizedOutput};
 /// rather than consume unbounded memory or silently translate arbitrary cuts.
 pub(super) const MAX_PENDING_CHARACTERS: usize = 4096;
 
-/// Soft clause-split threshold when a text-only punctuation restorer produces
-/// commas across long continuous speech without an internal period.
-const TEXT_PUNC_COMMA_FALLBACK_CHARS: usize = 140;
+/// Soft clause-split threshold when an ASR model produces commas across long
+/// continuous speech without an internal period.
+const CLAUSE_COMMA_FALLBACK_CHARS: usize = 96;
+
+/// Minimum length of an unpunctuated utterance that ended on a full configured
+/// `UtteranceEndReason::Silence` pause (`vad_silence_ms`) to release immediately
+/// rather than holding for cross-chunk stitching when an acoustic ASR omits `.`.
+const SILENCE_UNPUNCTUATED_RELEASE_CHARS: usize = 40;
+const SILENCE_UNPUNCTUATED_RELEASE_WORDS: usize = 7;
+const SILENCE_CLAUSE_PUNCT_RELEASE_CHARS: usize = 20;
 
 #[derive(Clone)]
 pub(super) struct PreparedRecognition {
@@ -151,10 +158,12 @@ impl SentenceAssembler {
 
         let text = &current.recognized.source_text;
         // These are final, non-revisable results, not pseudo-streaming windows.
-        // Trust reliable sentence punctuation immediately, retaining only the
-        // incomplete suffix instead of waiting for the next audio/ASR window.
-        let mut complete_end = if punctuation == AsrPunctuation::TextPostProcessor
-            && current.job.utterance.end_reason == UtteranceEndReason::Silence
+        // Trust reliable sentence punctuation immediately, and when the speaker
+        // paused for at least the configured `vad_silence_ms` (`UtteranceEndReason::Silence`),
+        // release complete clauses even if an acoustic ASR omitted a terminal period.
+        let mut complete_end = if current.job.utterance.end_reason == UtteranceEndReason::Silence
+            && (punctuation == AsrPunctuation::TextPostProcessor
+                || should_release_unpunctuated_on_silence(text))
         {
             text.len()
         } else {
@@ -163,10 +172,7 @@ impl SentenceAssembler {
                 current.job.utterance.end_reason,
             )
         };
-        if complete_end == 0
-            && punctuation == AsrPunctuation::TextPostProcessor
-            && text.chars().count() >= TEXT_PUNC_COMMA_FALLBACK_CHARS
-        {
+        if complete_end == 0 && text.chars().count() >= CLAUSE_COMMA_FALLBACK_CHARS {
             complete_end = last_clause_comma_offset(text);
         }
 
@@ -268,6 +274,27 @@ fn capitalize_leading_ascii_alpha(text: &str) -> String {
     } else {
         text.to_owned()
     }
+}
+
+/// Releases substantial clauses immediately when a speaker pauses for at least
+/// the configured `vad_silence_ms` (`UtteranceEndReason::Silence`) and an acoustic
+/// recognizer (e.g. Bark / SenseVoice / Qwen3-ASR) conservatively omits `.`.
+/// Short 1-6 word fragments still defer to the brief `+224 ms` post-VAD flush grace
+/// so mid-phrase hesitations (`"We need"` + `"more time."`) join smoothly.
+fn should_release_unpunctuated_on_silence(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let char_count = trimmed.chars().count();
+    if char_count >= SILENCE_UNPUNCTUATED_RELEASE_CHARS {
+        return true;
+    }
+    if trimmed.split_whitespace().count() >= SILENCE_UNPUNCTUATED_RELEASE_WORDS {
+        return true;
+    }
+    char_count >= SILENCE_CLAUSE_PUNCT_RELEASE_CHARS
+        && trimmed.ends_with([',', '，', ';', '；', ':', '：', '—'])
 }
 
 /// Finds the byte offset immediately after the last internal clause comma/semicolon
@@ -545,5 +572,45 @@ mod tests {
             assert_eq!(ready[0].recognized.source_text, "We need more time.");
             assert!(assembler.pending().is_none());
         }
+    }
+
+    #[test]
+    fn acoustic_asr_releases_substantial_clause_on_configured_vad_silence_and_splits_long_commas() {
+        let mut assembler = SentenceAssembler::default();
+
+        // Substantial unpunctuated utterance ending on configured VAD `Silence` releases immediately
+        let mut paused_clause = recognized_chunk(
+            "And this allows us to create completely new proteins in the lab",
+            0,
+            InferenceWorkload::Realtime,
+            false,
+        );
+        paused_clause.job.utterance.end_reason = UtteranceEndReason::Silence;
+        let ready = assembler
+            .push(paused_clause, AsrPunctuation::Acoustic)
+            .unwrap_or_else(|_| panic!("unexpected overflow"));
+        assert_eq!(ready.len(), 1);
+        assert!(assembler.pending().is_none());
+
+        // Forced `MaxActiveFrames` cut on long comma-separated run-on speech splits at the last comma
+        let mut run_on = recognized_chunk(
+            "When we look at natural evolution over billions of years, nature has only sampled a tiny fraction of sequence space, and computational design",
+            1,
+            InferenceWorkload::Realtime,
+            false,
+        );
+        run_on.job.utterance.end_reason = UtteranceEndReason::MaxActiveFrames;
+        let split = assembler
+            .push(run_on, AsrPunctuation::Acoustic)
+            .unwrap_or_else(|_| panic!("unexpected overflow"));
+        assert_eq!(split.len(), 1);
+        assert_eq!(
+            split[0].recognized.source_text,
+            "When we look at natural evolution over billions of years, nature has only sampled a tiny fraction of sequence space,"
+        );
+        assert_eq!(
+            assembler.pending().unwrap().recognized.source_text,
+            "and computational design"
+        );
     }
 }

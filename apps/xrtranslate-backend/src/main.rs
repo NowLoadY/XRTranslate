@@ -66,6 +66,7 @@ mod asr_bias;
 mod capabilities;
 mod conversation_context;
 mod diagnostics;
+mod host_audio;
 mod lan_advertiser;
 mod language;
 mod model_runtime;
@@ -586,6 +587,7 @@ async fn run_backend() -> Result<(), Box<dyn std::error::Error>> {
     };
     let app = Router::new()
         .route("/healthz", get(health))
+        .route("/audio/devices", get(list_audio_devices))
         .route("/devices", get(list_connected_devices))
         .route(
             "/devices/{session_id}",
@@ -643,6 +645,13 @@ async fn run_backend() -> Result<(), Box<dyn std::error::Error>> {
     .with_graceful_shutdown(shutdown_signal())
     .await?;
     Ok(())
+}
+
+async fn list_audio_devices() -> Json<xrtranslate_protocol::RemoteAudioDevicesResponse> {
+    let payload = tokio::task::spawn_blocking(host_audio::list_host_audio_devices)
+        .await
+        .unwrap_or_default();
+    Json(payload)
 }
 
 async fn health(State(state): State<BackendState>) -> Json<xrtranslate_protocol::HealthResponse> {
@@ -1131,11 +1140,58 @@ async fn serve_session(
         );
     }
 
+    let (host_pcm_tx, mut host_pcm_rx) = mpsc::channel::<Vec<u8>>(64);
+    let mut active_host_audio: Option<host_audio::HostAudioStreamHandle> = None;
+
     'session: loop {
         if input_state == SessionInputState::Draining && queued_inference_jobs.is_empty() {
             job_sender.take();
         }
         tokio::select! {
+            Some(host_pcm) = host_pcm_rx.recv(), if active_host_audio.is_some() => {
+                let Some(pipeline) = &mut pipeline else { continue; };
+                if !audio_route_valid || !input_state.accepts_audio() {
+                    continue;
+                }
+                if let Ok(frame) = PcmFrame::new(host_pcm, PcmFormat::mono_s16le(16_000)) {
+                    match audio_processing_work(pipeline.is_vocal(), || pipeline.push_pcm(frame.as_bytes())) {
+                        Ok(utterances) => {
+                            let mut vad_send_failed = false;
+                            for active in pipeline.take_vad_transitions() {
+                                if send_event(
+                                    &outbound_sender,
+                                    Some(generation),
+                                    ServerEvent::VadActivity(VadActivity { active }),
+                                )
+                                .await
+                                .is_err()
+                                {
+                                    vad_send_failed = true;
+                                    break;
+                                }
+                            }
+                            if vad_send_failed {
+                                break;
+                            }
+                            if let Err(error) = enqueue_utterances(
+                                &mut queued_inference_jobs,
+                                &session,
+                                generation,
+                                workload,
+                                utterances,
+                                &mut next_utterance_sequence,
+                            ) && send_error(&outbound_sender, error).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            if send_error(&outbound_sender, error).await.is_err() || pipeline.is_vocal() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             changed = host_disconnect_rx.changed() => {
                 if changed.is_ok() && *host_disconnect_rx.borrow_and_update() {
                     info!(%session_id, "session disconnected by host");
@@ -1728,6 +1784,36 @@ async fn serve_session(
                             }
                             info!(%session_id, ?feature, enabled, "session feature configured");
                         }
+                        Ok(ClientControl::Action(ActionControl::SelectHostAudio { device_id })) => {
+                            active_host_audio = None;
+                            while host_pcm_rx.try_recv().is_ok() {}
+                            if let Some(id) = device_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                let tx = host_pcm_tx.clone();
+                                let id_owned = id.to_owned();
+                                match tokio::task::spawn_blocking(move || {
+                                    host_audio::HostAudioStreamHandle::start(&id_owned, tx)
+                                })
+                                .await
+                                {
+                                    Ok(Ok(handle)) => {
+                                        info!(%session_id, device_id = %handle.device_id(), "switched session to PC host audio");
+                                        active_host_audio = Some(handle);
+                                    }
+                                    Ok(Err(error)) => {
+                                        if send_error(&outbound_sender, error).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Err(error) => {
+                                        if send_error(&outbound_sender, format!("PC audio join error: {error}")).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                            } else {
+                                info!(%session_id, "switched session back to XR client binary PCM");
+                            }
+                        }
                         Ok(ClientControl::Action(ActionControl::BeginVoiceClone)) => {
                             if !tts.as_ref().is_some_and(TtsAdapter::supports_cloning) {
                                 if send_error(&outbound_sender, "The selected TTS connector supports preset voices only.".into()).await.is_err() { break; }
@@ -1817,6 +1903,9 @@ async fn serve_session(
                         }
                     },
                     Message::Binary(audio) => {
+                        if active_host_audio.is_some() {
+                            continue;
+                        }
                         let Some(pipeline) = &mut pipeline else { continue; };
                         if !audio_route_valid || !input_state.accepts_audio() {
                             continue;

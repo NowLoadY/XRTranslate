@@ -17,6 +17,7 @@ managed-ort = [
 ]
 
 [dependencies]
+cpal = "0.18.1"
 hound = "3.5"
 base64 = "0.22"
 if-addrs = "0.15.0"

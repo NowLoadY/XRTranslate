@@ -18,13 +18,13 @@ pub fn is_usable_lan_ipv4(ip: Ipv4Addr) -> bool {
         return false;
     }
     let octets = ip.octets();
-    // Exclude benchmarking / common proxy Fake-IP TUN range (198.18.0.0/15).
-    if octets[0] == 198 && (octets[1] == 18 || octets[1] == 19) {
-        return false;
-    }
-    // Exclude CGNAT / Tailscale-like only? No, keep Tailscale 100.64/10 if someone uses it,
-    // just rank standard RFC1918 LAN addresses first.
-    true
+    // Only advertise genuine RFC1918 private LAN subnets or Tailscale/CGNAT (100.64.0.0/10);
+    // never advertise Mihomo/Clash TUN virtual interfaces (e.g. 28.0.0.1 or 198.18.0.0/15).
+    let is_rfc1918 = (octets[0] == 192 && octets[1] == 168)
+        || octets[0] == 10
+        || (octets[0] == 172 && (16..=31).contains(&octets[1]));
+    let is_tailscale = octets[0] == 100 && (64..=127).contains(&octets[1]);
+    is_rfc1918 || is_tailscale
 }
 
 fn lan_ip_priority(ip: Ipv4Addr) -> u8 {
@@ -173,7 +173,9 @@ mod tests {
         assert!(!is_usable_lan_ipv4(Ipv4Addr::new(169, 254, 10, 2)));
         assert!(!is_usable_lan_ipv4(Ipv4Addr::new(198, 18, 0, 1)));
         assert!(!is_usable_lan_ipv4(Ipv4Addr::new(198, 19, 255, 254)));
+        assert!(!is_usable_lan_ipv4(Ipv4Addr::new(28, 0, 0, 1)));
         assert!(is_usable_lan_ipv4(Ipv4Addr::new(192, 168, 1, 25)));
         assert!(is_usable_lan_ipv4(Ipv4Addr::new(10, 0, 0, 8)));
+        assert!(is_usable_lan_ipv4(Ipv4Addr::new(100, 90, 1, 4)));
     }
 }
