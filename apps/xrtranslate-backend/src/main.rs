@@ -1934,11 +1934,19 @@ async fn serve_session(
                         Ok(ClientControl::Action(ActionControl::SelectHostAudio { device_id })) => {
                             active_host_audio = None;
                             while host_pcm_rx.try_recv().is_ok() {}
+                            if let Some(pipeline) = &mut pipeline {
+                                pipeline.reset();
+                            }
                             if let Some(id) = device_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                                 let tx = host_pcm_tx.clone();
                                 let id_owned = id.to_owned();
+                                let runtime_root = state.runtime_root.clone();
                                 match tokio::task::spawn_blocking(move || {
-                                    host_audio::HostAudioStreamHandle::start(&id_owned, tx)
+                                    host_audio::HostAudioStreamHandle::start(
+                                        &id_owned,
+                                        &runtime_root,
+                                        tx,
+                                    )
                                 })
                                 .await
                                 {

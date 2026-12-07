@@ -134,6 +134,7 @@ impl SpeechGate {
         let mut last = 0;
         let mut speech = 0;
         let mut confident = 0;
+        let mut max_probability = 0.0_f32;
         let mut elapsed = 0;
         for &(probability, samples) in self
             .probabilities
@@ -141,6 +142,9 @@ impl SpeechGate {
             .skip(self.probabilities.len() - frames + leading)
         {
             elapsed += samples;
+            if probability > max_probability {
+                max_probability = probability;
+            }
             if probability >= threshold {
                 first.get_or_insert(elapsed - samples);
                 last = elapsed;
@@ -156,10 +160,13 @@ impl SpeechGate {
         let span = last - first;
         let start = self.frames_seen.saturating_sub(frames as u64);
         let continuation = overlap > 0 && self.accepted_until == Some(start + overlap as u64);
+        // Reject prolonged borderline ambient noise (e.g. 0.30-0.48 probability bursts
+        // when Filter is low) unless at least one frame reaches clear speech confidence.
+        let peak_confirmed = continuation || max_probability >= threshold.max(0.50);
         // Normally require 160 ms of speech. Clear short words may use 96 ms;
         // an accepted overlapping turn can finish with a shorter new tail.
         let enough_speech =
             continuation || speech >= 5 * FRAME_SAMPLES || confident >= 3 * FRAME_SAMPLES;
-        enough_speech && speech * 2 >= span
+        peak_confirmed && enough_speech && speech * 2 >= span
     }
 }
