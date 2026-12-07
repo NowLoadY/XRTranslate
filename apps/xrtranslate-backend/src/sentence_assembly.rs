@@ -15,16 +15,20 @@ use crate::{PipelineGeneration, UtteranceJob, pipeline::RecognizedOutput};
 /// rather than consume unbounded memory or silently translate arbitrary cuts.
 pub(super) const MAX_PENDING_CHARACTERS: usize = 4096;
 
-/// Soft clause-split threshold when an ASR model produces commas across long
+/// Soft clause-split threshold when an ASR model produces commas across
 /// continuous speech without an internal period.
-const CLAUSE_COMMA_FALLBACK_CHARS: usize = 96;
+const CLAUSE_COMMA_FALLBACK_CHARS: usize = 32;
 
-/// Minimum length of an unpunctuated utterance that ended on a full configured
-/// `UtteranceEndReason::Silence` pause (`vad_silence_ms`) to release immediately
-/// rather than holding for cross-chunk stitching when an acoustic ASR omits `.`.
-const SILENCE_UNPUNCTUATED_RELEASE_CHARS: usize = 40;
-const SILENCE_UNPUNCTUATED_RELEASE_WORDS: usize = 7;
-const SILENCE_CLAUSE_PUNCT_RELEASE_CHARS: usize = 20;
+/// Minimum length of an unpunctuated utterance ending on a post-clause micro-pause
+/// (`UtteranceEndReason::AdaptiveSilence`) in realtime translation to release
+/// immediately rather than holding for cross-chunk stitching.
+/// Short 1-2 word fragments (`"We need"`) still stitch onto the next breath.
+const ADAPTIVE_SILENCE_RELEASE_CHARS: usize = 14;
+const ADAPTIVE_SILENCE_RELEASE_WORDS: usize = 3;
+
+/// Maximum unpunctuated, comma-free characters retained across a forced
+/// `MaxActiveFrames` cut for acoustic ASR models before releasing at a word boundary.
+const FORCED_CUT_ACOUSTIC_RELEASE_CHARS: usize = 68;
 
 #[derive(Clone)]
 pub(super) struct PreparedRecognition {
@@ -157,15 +161,24 @@ impl SentenceAssembler {
         }
 
         let text = &current.recognized.source_text;
+        let is_realtime = current.job.workload == xrtranslate_protocol::InferenceWorkload::Realtime;
         // These are final, non-revisable results, not pseudo-streaming windows.
-        // Trust reliable sentence punctuation immediately, and when the speaker
-        // paused for at least the configured `vad_silence_ms` (`UtteranceEndReason::Silence`),
-        // release complete clauses even if an acoustic ASR omitted a terminal period.
+        // 1. On a full user-configured `Silence` pause (`vad_silence_ms`), release
+        //    100% immediately so there is zero double-waiting beyond the user's Silence slider.
+        // 2. On a realtime `AdaptiveSilence` micro-pause, release any >=3-word / >=14-char
+        //    clause immediately (splitting off any tiny 1-2 word post-comma conjunction tail).
+        // 3. On a forced `MaxActiveFrames` cut, split promptly at internal periods/commas,
+        //    and prevent unpunctuated acoustic ASR text from piling up past ~68 chars.
         let mut complete_end = if current.job.utterance.end_reason == UtteranceEndReason::Silence
-            && (punctuation == AsrPunctuation::TextPostProcessor
-                || should_release_unpunctuated_on_silence(text))
+            && (is_realtime || punctuation == AsrPunctuation::TextPostProcessor)
         {
             text.len()
+        } else if is_realtime
+            && current.job.utterance.end_reason == UtteranceEndReason::AdaptiveSilence
+            && (punctuation == AsrPunctuation::TextPostProcessor
+                || should_release_on_adaptive_silence(text))
+        {
+            adaptive_silence_release_offset(text)
         } else {
             crate::sentence_gate::completed_recognition_prefix(
                 text,
@@ -174,6 +187,14 @@ impl SentenceAssembler {
         };
         if complete_end == 0 && text.chars().count() >= CLAUSE_COMMA_FALLBACK_CHARS {
             complete_end = last_clause_comma_offset(text);
+        }
+        if complete_end == 0
+            && is_realtime
+            && punctuation == AsrPunctuation::Acoustic
+            && current.job.utterance.end_reason == UtteranceEndReason::MaxActiveFrames
+            && text.chars().count() >= FORCED_CUT_ACOUSTIC_RELEASE_CHARS
+        {
+            complete_end = forced_cut_word_boundary_offset(text);
         }
 
         let mut tail = text[complete_end..].trim().to_owned();
@@ -276,25 +297,54 @@ fn capitalize_leading_ascii_alpha(text: &str) -> String {
     }
 }
 
-/// Releases substantial clauses immediately when a speaker pauses for at least
-/// the configured `vad_silence_ms` (`UtteranceEndReason::Silence`) and an acoustic
-/// recognizer (e.g. Bark / SenseVoice / Qwen3-ASR) conservatively omits `.`.
-/// Short 1-6 word fragments still defer to the brief `+224 ms` post-VAD flush grace
-/// so mid-phrase hesitations (`"We need"` + `"more time."`) join smoothly.
-fn should_release_unpunctuated_on_silence(text: &str) -> bool {
+fn should_release_on_adaptive_silence(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return false;
     }
-    let char_count = trimmed.chars().count();
-    if char_count >= SILENCE_UNPUNCTUATED_RELEASE_CHARS {
+    if trimmed.chars().count() >= ADAPTIVE_SILENCE_RELEASE_CHARS {
         return true;
     }
-    if trimmed.split_whitespace().count() >= SILENCE_UNPUNCTUATED_RELEASE_WORDS {
+    if trimmed.split_whitespace().count() >= ADAPTIVE_SILENCE_RELEASE_WORDS {
         return true;
     }
-    char_count >= SILENCE_CLAUSE_PUNCT_RELEASE_CHARS
-        && trimmed.ends_with([',', '，', ';', '；', ':', '：', '—'])
+    trimmed.ends_with([',', '，', ';', '；', ':', '：', '—', '.', '!', '?', '。', '！', '？'])
+}
+
+/// On an `AdaptiveSilence` breath pause, releases the entire clause unless there is an
+/// internal period/comma followed by a tiny 1-2 word dangling conjunction (e.g. `", and"`).
+fn adaptive_silence_release_offset(text: &str) -> usize {
+    let split = crate::sentence_gate::completed_recognition_prefix(
+        text,
+        UtteranceEndReason::MaxActiveFrames,
+    )
+    .max(last_clause_comma_offset(text));
+    if split > 0 {
+        let remainder = text[split..].trim();
+        if !remainder.is_empty()
+            && remainder.chars().count() <= 12
+            && remainder.split_whitespace().count() <= 2
+            && !remainder.ends_with(['.', '!', '?', '。', '！', '？'])
+        {
+            return split;
+        }
+    }
+    text.len()
+}
+
+/// Releases rapid comma-free continuous speech cleanly at a word boundary so at most
+/// 1-2 trailing words remain for cross-cut continuity (or releases whole CJK text).
+fn forced_cut_word_boundary_offset(text: &str) -> usize {
+    let trimmed = text.trim_end();
+    let mut space_positions = trimmed.match_indices(char::is_whitespace).map(|(idx, _)| idx);
+    let all_spaces: Vec<usize> = space_positions.by_ref().collect();
+    if all_spaces.len() >= 4 {
+        let release_at = all_spaces[all_spaces.len() - 2];
+        if trimmed[..release_at].chars().count() >= 24 {
+            return release_at;
+        }
+    }
+    trimmed.len()
 }
 
 /// Finds the byte offset immediately after the last internal clause comma/semicolon
@@ -575,27 +625,42 @@ mod tests {
     }
 
     #[test]
-    fn acoustic_asr_releases_substantial_clause_on_configured_vad_silence_and_splits_long_commas() {
+    fn acoustic_asr_releases_immediately_on_silence_and_adaptive_pauses_and_splits_commas() {
         let mut assembler = SentenceAssembler::default();
 
-        // Substantial unpunctuated utterance ending on configured VAD `Silence` releases immediately
-        let mut paused_clause = recognized_chunk(
-            "And this allows us to create completely new proteins in the lab",
+        // Even short 3-4 word unpunctuated speech ending on configured VAD `Silence` releases immediately
+        let mut short_paused = recognized_chunk(
+            "Can you hear me",
             0,
             InferenceWorkload::Realtime,
             false,
         );
-        paused_clause.job.utterance.end_reason = UtteranceEndReason::Silence;
+        short_paused.job.utterance.end_reason = UtteranceEndReason::Silence;
+        let ready_short = assembler
+            .push(short_paused, AsrPunctuation::Acoustic)
+            .unwrap_or_else(|_| panic!("unexpected overflow"));
+        assert_eq!(ready_short.len(), 1);
+        assert_eq!(ready_short[0].recognized.source_text, "Can you hear me");
+        assert!(assembler.pending().is_none());
+
+        // Multi-word unpunctuated clause ending on `AdaptiveSilence` micro-pause also releases immediately
+        let mut adaptive_clause = recognized_chunk(
+            "And this allows us to create completely new proteins in the lab",
+            1,
+            InferenceWorkload::Realtime,
+            false,
+        );
+        adaptive_clause.job.utterance.end_reason = UtteranceEndReason::AdaptiveSilence;
         let ready = assembler
-            .push(paused_clause, AsrPunctuation::Acoustic)
+            .push(adaptive_clause, AsrPunctuation::Acoustic)
             .unwrap_or_else(|_| panic!("unexpected overflow"));
         assert_eq!(ready.len(), 1);
         assert!(assembler.pending().is_none());
 
-        // Forced `MaxActiveFrames` cut on long comma-separated run-on speech splits at the last comma
+        // Forced `MaxActiveFrames` cut on comma-separated run-on speech splits promptly at the last comma
         let mut run_on = recognized_chunk(
-            "When we look at natural evolution over billions of years, nature has only sampled a tiny fraction of sequence space, and computational design",
-            1,
+            "When we look at natural evolution, computational design",
+            2,
             InferenceWorkload::Realtime,
             false,
         );
@@ -606,11 +671,11 @@ mod tests {
         assert_eq!(split.len(), 1);
         assert_eq!(
             split[0].recognized.source_text,
-            "When we look at natural evolution over billions of years, nature has only sampled a tiny fraction of sequence space,"
+            "When we look at natural evolution,"
         );
         assert_eq!(
             assembler.pending().unwrap().recognized.source_text,
-            "and computational design"
+            "computational design"
         );
     }
 }

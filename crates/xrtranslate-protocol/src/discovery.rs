@@ -73,6 +73,16 @@ pub struct ServerIdentityUpdate {
     pub display_name: String,
 }
 
+/// Host-controlled live VAD threshold and pause timings pushed via `PUT /audio/segmentation-defaults`
+/// so LAN / XR headset sessions inherit PC slider changes in real time even when PC local mic is off.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct HostVadDefaultsUpdate {
+    pub microphone_vad_threshold: f32,
+    pub microphone_vad_silence_ms: u32,
+    pub system_audio_vad_threshold: f32,
+    pub system_audio_vad_silence_ms: u32,
+}
+
 /// One PC-side audio capture device (microphone or system output loopback) selectable by XR clients.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteAudioDeviceWire {

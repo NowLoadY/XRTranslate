@@ -634,6 +634,12 @@ fn render_input_adaptation(
                 recognition.speaker_separation != previous
             })
             .inner;
+        let filter_percent = (recognition.background_noise * 100.0).round() as u32;
+        let filter_tooltip = if matches!(language, crate::i18n::UiLanguage::Chinese) {
+            format!("环境底噪过滤强度 ({filter_percent}%)：越高越不容易被环境杂音误触发，过低可能录入背景噪声")
+        } else {
+            format!("Background noise rejection ({filter_percent}%): higher filters out more ambient noise")
+        };
         let background_response = components::ModernSlider::new(
             crate::i18n::tr(language, "Filter"),
             &mut recognition.background_noise,
@@ -641,16 +647,27 @@ fn render_input_adaptation(
             0.30,
         )
         .record_label(filter_strength)
-        .tooltip(filter_strength)
+        .tooltip(&filter_tooltip)
         .icon(components::filter_strength_icon())
         .step(0.01)
-        .precision(2)
+        .percentage(true)
         .show(ui);
         let background_changed = background_response.drag_stopped()
             || (background_response.changed() && !background_response.dragged());
         let pause_changed = if recognition.continuous_recognition {
             false
         } else {
+            let raw_pause_ms = crate::pause_tolerance_to_ms(recognition.pause_tolerance);
+            let rounded_pause_ms = ((raw_pause_ms + 5) / 10) * 10;
+            let pause_tooltip = if matches!(language, crate::i18n::UiLanguage::Chinese) {
+                format!(
+                    "停顿断句等待 ({rounded_pause_ms} ms)：说话停顿达到该时长即刻送交翻译（向左更积极迅速，向右等待更完整长句）"
+                )
+            } else {
+                format!(
+                    "Pause threshold ({rounded_pause_ms} ms): speech pauses reaching this duration trigger translation immediately"
+                )
+            };
             let response = components::ModernSlider::new(
                 crate::i18n::tr(language, "Silence"),
                 &mut recognition.pause_tolerance,
@@ -658,10 +675,10 @@ fn render_input_adaptation(
                 crate::client_settings::DEFAULT_PAUSE_TOLERANCE,
             )
             .record_label(pause_tolerance)
-            .tooltip(pause_tolerance)
+            .tooltip(&pause_tooltip)
             .icon(components::pause_tolerance_icon())
-            .step(0.01)
-            .precision(2)
+            .step(0.0125)
+            .display_value(format!("{rounded_pause_ms} ms"))
             .show(ui);
             response.drag_stopped() || (response.changed() && !response.dragged())
         };

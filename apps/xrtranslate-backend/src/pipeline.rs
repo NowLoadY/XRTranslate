@@ -65,15 +65,35 @@ use asr_prompt::{AsrPromptDelivery, AsrPromptPolicy};
 /// Logical topic-turn idle timeout used exclusively by `FixedWindow` (opt-in pseudo-streaming).
 const FIXED_WINDOW_TURN_END_FRAMES: usize = 62;
 
-/// Post-pause grace beyond `vad_silence_ms` (`silence_frames_to_finalize`) before
-/// flushing a short unpunctuated ASR tail (`7` frames = `224 ms` at `32 ms`/frame).
-///
-/// Deriving endpoint tail flush from `silence_frames_to_finalize` unifies its semantics
-/// with the PC Translation Page's Pause Tolerance (`Silence`) slider without conflict.
-const UNPUNCTUATED_TAIL_GRACE_FRAMES: usize = 7;
+/// Minimal post-pause grace beyond `vad_silence_ms` (`silence_frames_to_finalize`) before
+/// flushing a short residual tail from a prior `MaxActiveFrames` forced cut (`3` frames = `96 ms`).
+const UNPUNCTUATED_TAIL_GRACE_FRAMES: usize = 3;
 
 fn endpoint_tail_flush_frames(silence_frames_to_finalize: usize) -> usize {
     silence_frames_to_finalize.saturating_add(UNPUNCTUATED_TAIL_GRACE_FRAMES)
+}
+
+fn apply_responsive_endpoint_timings(
+    config: &mut EndpointConfig,
+    silence_ms: u32,
+    workload: InferenceWorkload,
+) {
+    config.silence_frames_to_finalize = frames_for_ms(silence_ms);
+    if workload == InferenceWorkload::Realtime {
+        let adaptive_silence_ms = (silence_ms / 2).clamp(96, 160);
+        config.adaptive_silence_frames_to_finalize =
+            frames_for_ms(adaptive_silence_ms).min(config.silence_frames_to_finalize);
+        let adaptive_after_ms = silence_ms.saturating_mul(9).clamp(1_500, 4_000);
+        config.adaptive_silence_after_frames = frames_for_ms(adaptive_after_ms);
+        let max_active_ms = silence_ms.saturating_mul(18).clamp(3_200, 8_000);
+        config.max_active_frames = frames_for_ms(max_active_ms)
+            .max(config.adaptive_silence_after_frames.saturating_add(16));
+        config.max_active_overlap_frames =
+            config.max_active_overlap_frames.min(config.max_active_frames.saturating_sub(1));
+    } else {
+        config.adaptive_silence_frames_to_finalize =
+            config.adaptive_silence_frames_to_finalize.min(config.silence_frames_to_finalize);
+    }
 }
 
 const SILERO_VAD_MODEL: &str = "models/silero-vad/src/silero_vad/data/silero_vad.onnx";
@@ -544,7 +564,7 @@ impl NativePipeline {
         let vad = SileroVad::from_file(&vad_path)
             .map_err(|error| format!("cannot load Silero VAD {}: {error}", vad_path.display()))?;
         let threshold = config.asr.vad_threshold as f32;
-        let endpoint_config = EndpointConfig {
+        let mut endpoint_config = EndpointConfig {
             speech_threshold: threshold,
             silence_frames_to_finalize: frames_for_ms(config.asr.vad_silence_ms),
             adaptive_silence_after_frames: frames_for_ms(config.asr.vad_adaptive_after_ms),
@@ -556,6 +576,11 @@ impl NativePipeline {
             min_speech_frames_to_start: 3,
             opening_window_frames: 4,
         };
+        apply_responsive_endpoint_timings(
+            &mut endpoint_config,
+            config.asr.vad_silence_ms,
+            InferenceWorkload::Realtime,
+        );
         let endpoint = EndpointDetector::new(endpoint_config).map_err(|error| error.to_string())?;
         let speaker = if config.speaker.enabled {
             let model_path = if config.speaker.model_path.is_absolute() {
@@ -937,13 +962,17 @@ impl NativePipeline {
         vad_silence_ms: Option<u32>,
         continuous_recognition: bool,
         audio_source: AudioSource,
+        workload: InferenceWorkload,
     ) -> Result<(), String> {
         let mut config = self.endpoint.config();
         if let Some(threshold) = vad_threshold {
             config.speech_threshold = threshold;
         }
         if let Some(silence_ms) = vad_silence_ms {
-            config.silence_frames_to_finalize = frames_for_ms(silence_ms);
+            apply_responsive_endpoint_timings(&mut config, silence_ms, workload);
+        } else {
+            config.adaptive_silence_frames_to_finalize =
+                config.adaptive_silence_frames_to_finalize.min(config.silence_frames_to_finalize);
         }
         self.endpoint = EndpointDetector::new(config).map_err(|error| error.to_string())?;
         self.speech_gate = SpeechGate::new(
@@ -959,6 +988,19 @@ impl NativePipeline {
             .then(|| FixedWindow::new(audio_source));
         self.reset();
         Ok(())
+    }
+
+    /// Hot-updates VAD threshold & silence responsiveness in-place without dropping active speech.
+    pub(crate) fn update_live_vad_defaults(
+        &mut self,
+        vad_threshold: f32,
+        vad_silence_ms: u32,
+        workload: InferenceWorkload,
+    ) {
+        let mut config = self.endpoint.config();
+        config.speech_threshold = vad_threshold;
+        apply_responsive_endpoint_timings(&mut config, vad_silence_ms, workload);
+        let _ = self.endpoint.update_config(config);
     }
 
     pub(crate) fn configure_preprocessing(
@@ -2232,14 +2274,14 @@ mod endpoint_idle_tests {
                 assert!(matches!(event, EndpointEvent::Listening));
                 assert!(!ended);
                 assert_eq!(idle_frames, Some(5));
-            } else if silent_fed == 11 {
+            } else if silent_fed == 9 {
                 // Double-frame noise blip (64 ms)
                 for _ in 0..2 {
                     let (event, ended) = step_frame(&mut endpoint, &mut idle_frames, 0.95);
                     assert!(matches!(event, EndpointEvent::Listening));
                     assert!(!ended);
                 }
-                assert_eq!(idle_frames, Some(11));
+                assert_eq!(idle_frames, Some(9));
             }
         }
         assert_eq!(stream_ended_at, Some(expected_flush));
@@ -2248,7 +2290,7 @@ mod endpoint_idle_tests {
 
     #[test]
     fn endpoint_idle_resets_when_confirmed_speech_resumes_and_scales_with_vad_silence() {
-        let mut endpoint = test_endpoint(); // silence_frames_to_finalize = 10 -> flush = 17
+        let mut endpoint = test_endpoint(); // silence_frames_to_finalize = 10 -> flush = 13
         let mut idle_frames = None;
 
         // Long speech (30 frames -> ramp midpoint -> adaptive threshold = 7 silent frames).
@@ -2264,12 +2306,12 @@ mod endpoint_idle_tests {
         assert!(finalized);
         assert_eq!(idle_frames, Some(7));
 
-        // 8 additional silent frames bring idle_frames to 15 (< expected flush 17).
-        for _ in 0..8 {
+        // 4 additional silent frames bring idle_frames to 11 (< expected flush 13).
+        for _ in 0..4 {
             let (_, ended) = step_frame(&mut endpoint, &mut idle_frames, 0.0);
             assert!(!ended);
         }
-        assert_eq!(idle_frames, Some(15));
+        assert_eq!(idle_frames, Some(11));
 
         // Confirmed 3-frame speech onset resets idle tracking instead of firing StreamEnded.
         for i in 0..3 {
@@ -2281,8 +2323,8 @@ mod endpoint_idle_tests {
         }
         assert_eq!(idle_frames, Some(0));
 
-        // Higher user Pause Tolerance (`silence_frames_to_finalize = 30`) scales flush proportionally (37).
-        assert_eq!(endpoint_tail_flush_frames(8), 15);
-        assert_eq!(endpoint_tail_flush_frames(30), 37);
+        // Higher user Pause Tolerance (`silence_frames_to_finalize = 30`) scales flush proportionally (33).
+        assert_eq!(endpoint_tail_flush_frames(8), 11);
+        assert_eq!(endpoint_tail_flush_frames(30), 33);
     }
 }

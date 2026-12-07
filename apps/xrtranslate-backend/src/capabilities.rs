@@ -199,6 +199,15 @@ mod tests {
             )),
             lan_advertiser: None,
             connected_devices: Default::default(),
+            live_vad_defaults: Arc::new(
+                tokio::sync::watch::channel(xrtranslate_protocol::HostVadDefaultsUpdate {
+                    microphone_vad_threshold: 0.3,
+                    microphone_vad_silence_ms: 240,
+                    system_audio_vad_threshold: 0.3,
+                    system_audio_vad_silence_ms: 240,
+                })
+                .0,
+            ),
             onnx_runtime: Default::default(),
             audio_runtime: Default::default(),
             text_inference: Default::default(),

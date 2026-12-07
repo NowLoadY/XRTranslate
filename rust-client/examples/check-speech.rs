@@ -52,9 +52,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_default();
     let recognition = &settings["microphone_recognition"];
     let background_noise = recognition["background_noise"].as_f64().unwrap_or(0.3);
-    let pause_tolerance = recognition["pause_tolerance"].as_f64().unwrap_or(0.06);
+    let pause_tolerance = recognition["pause_tolerance"].as_f64().unwrap_or(0.125);
     let vad_threshold = background_noise.clamp(0.2, 0.8);
-    let vad_silence_ms = (240.0 + pause_tolerance.clamp(0.0, 1.0) * 960.0).round() as u32;
+    let vad_silence_ms = (140.0 + pause_tolerance.clamp(0.0, 1.0) * 800.0).round() as u32;
     let prompt_graphs = PromptGraphSet {
         graph: PromptTemplateLibrary::load_from_dir(Path::new("runtime")).active_graph(),
     };

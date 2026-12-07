@@ -2944,6 +2944,7 @@ pub struct ModernSlider<'a, Num: egui::emath::Numeric> {
     id_salt: Option<String>,
     label_width: Option<f32>,
     value_badge: Option<(egui::ImageSource<'a>, String)>,
+    display_value: Option<String>,
 }
 
 impl<'a, Num: egui::emath::Numeric> ModernSlider<'a, Num> {
@@ -2969,6 +2970,7 @@ impl<'a, Num: egui::emath::Numeric> ModernSlider<'a, Num> {
             id_salt: None,
             label_width: None,
             value_badge: None,
+            display_value: None,
         }
     }
 
@@ -3027,6 +3029,11 @@ impl<'a, Num: egui::emath::Numeric> ModernSlider<'a, Num> {
         self
     }
 
+    pub fn display_value(mut self, text: impl Into<String>) -> Self {
+        self.display_value = Some(text.into());
+        self
+    }
+
     pub fn show(self, ui: &mut Ui) -> egui::Response {
         ui.horizontal(|ui| {
             let available = ui.available_width();
@@ -3061,7 +3068,9 @@ impl<'a, Num: egui::emath::Numeric> ModernSlider<'a, Num> {
                 }
             }
 
-            let badge_text = if let Some((_, text)) = &self.value_badge {
+            let badge_text = if let Some(custom) = &self.display_value {
+                custom.clone()
+            } else if let Some((_, text)) = &self.value_badge {
                 text.clone()
             } else if !self.states.is_empty() {
                 let val_f = self.value.to_f64() as f32;

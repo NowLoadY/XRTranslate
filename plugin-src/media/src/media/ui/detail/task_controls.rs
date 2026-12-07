@@ -285,9 +285,10 @@ pub(super) fn render_task_control_card(
                         .record_label(tr(language, "Filter strength"))
                         .tooltip(tr(language, "Filter strength"))
                         .icon(components::filter_strength_icon())
+                        .percentage(true)
                         .show(ui)
                         .changed();
-                        let pause_ms = crate::pause_tolerance_to_ms(recognition.pause_tolerance);
+                        let pause_ms = ((crate::pause_tolerance_to_ms(recognition.pause_tolerance) + 5) / 10) * 10;
                         changed |= components::ModernSlider::new(
                             tr(language, "Silence"),
                             &mut recognition.pause_tolerance,
@@ -297,7 +298,7 @@ pub(super) fn render_task_control_card(
                         .record_label(tr(language, "Pause tolerance"))
                         .tooltip(tr(language, "Pause tolerance"))
                         .icon(components::pause_tolerance_icon())
-                        .suffix(format!(" ({pause_ms} ms)"))
+                        .display_value(format!("{pause_ms} ms"))
                         .show(ui)
                         .changed();
                         if !local_file {

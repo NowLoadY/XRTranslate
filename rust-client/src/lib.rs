@@ -4838,6 +4838,51 @@ impl XRTranslateApp {
         let recognition = recognition.clone();
         let preprocessing = self.effective_audio_preprocessing(recognition.preprocessing);
         self.save_settings();
+        if backend::is_local_server(&self.server_url) {
+            let port = reqwest::Url::parse(&self.server_url)
+                .ok()
+                .and_then(|u| u.port())
+                .unwrap_or(7654);
+            let payload = xrtranslate_protocol::HostVadDefaultsUpdate {
+                microphone_vad_threshold: vad_threshold_for_background_noise(
+                    self.microphone_recognition.background_noise,
+                ),
+                microphone_vad_silence_ms: pause_tolerance_to_ms(
+                    self.microphone_recognition.pause_tolerance,
+                ),
+                system_audio_vad_threshold: vad_threshold_for_background_noise(
+                    self.loopback_recognition.background_noise,
+                ),
+                system_audio_vad_silence_ms: pause_tolerance_to_ms(
+                    self.loopback_recognition.pause_tolerance,
+                ),
+            };
+            std::thread::Builder::new()
+                .name("xrt-sync-vad-defaults".into())
+                .spawn(move || {
+                    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        rt.block_on(async move {
+                            if let Ok(client) = reqwest::Client::builder()
+                                .no_proxy()
+                                .timeout(std::time::Duration::from_millis(1200))
+                                .build()
+                            {
+                                let _ = client
+                                    .put(format!(
+                                        "http://127.0.0.1:{port}/audio/segmentation-defaults"
+                                    ))
+                                    .json(&payload)
+                                    .send()
+                                    .await;
+                            }
+                        });
+                    }
+                })
+                .ok();
+        }
         for task in self
             .audio_tasks
             .iter_mut()

@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-pub const DEFAULT_PAUSE_TOLERANCE: f32 = 0.06;
+pub const DEFAULT_PAUSE_TOLERANCE: f32 = 0.125;
 pub use xrtranslate_plugin::translation::CaptureSource;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -38,6 +38,8 @@ pub const fn default_pause_tolerance() -> f32 {
     DEFAULT_PAUSE_TOLERANCE
 }
 
+/// Maps normalized `0.0..=1.0` slider state to `140 ms .. 940 ms` (default `0.125` -> `240 ms`),
+/// allowing snappy simultaneous-interpretation response on the left and relaxed full-sentence pauses on the right.
 pub fn pause_tolerance_to_ms(value: f32) -> u32 {
-    (240.0 + value.clamp(0.0, 1.0) * 960.0).round() as u32
+    (140.0 + value.clamp(0.0, 1.0) * 800.0).round() as u32
 }

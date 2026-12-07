@@ -470,6 +470,7 @@ struct BackendState {
     identity: Arc<tokio::sync::RwLock<xrtranslate_config::ServerIdentity>>,
     lan_advertiser: Option<Arc<lan_advertiser::LanAdvertiser>>,
     connected_devices: Arc<tokio::sync::RwLock<HashMap<u64, ActiveDeviceEntry>>>,
+    live_vad_defaults: Arc<watch::Sender<xrtranslate_protocol::HostVadDefaultsUpdate>>,
     onnx_runtime: Arc<tokio::sync::OnceCell<()>>,
     audio_runtime: Arc<tokio::sync::OnceCell<Option<model_service::ModelService>>>,
     text_inference: Arc<tokio::sync::OnceCell<NativeInference>>,
@@ -565,6 +566,8 @@ async fn run_backend() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    let initial_vad_defaults = load_initial_host_vad_defaults(&runtime_root, &config);
+    let (live_vad_tx, _) = watch::channel(initial_vad_defaults);
     let state = BackendState {
         config,
         model_plan,
@@ -575,6 +578,7 @@ async fn run_backend() -> Result<(), Box<dyn std::error::Error>> {
         identity: Arc::new(tokio::sync::RwLock::new(server_identity)),
         lan_advertiser,
         connected_devices: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+        live_vad_defaults: Arc::new(live_vad_tx),
         onnx_runtime: Arc::new(tokio::sync::OnceCell::new()),
         audio_runtime: Arc::new(tokio::sync::OnceCell::new()),
         text_inference: Arc::new(tokio::sync::OnceCell::new()),
@@ -588,6 +592,10 @@ async fn run_backend() -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route("/healthz", get(health))
         .route("/audio/devices", get(list_audio_devices))
+        .route(
+            "/audio/segmentation-defaults",
+            axum::routing::put(update_segmentation_defaults),
+        )
         .route("/devices", get(list_connected_devices))
         .route(
             "/devices/{session_id}",
@@ -748,6 +756,66 @@ async fn update_server_identity(
     {
         warn!(%error, "Failed to update LAN mDNS advertisement name");
     }
+    axum::http::StatusCode::NO_CONTENT.into_response()
+}
+
+fn load_initial_host_vad_defaults(
+    runtime_root: &std::path::Path,
+    config: &AppConfig,
+) -> xrtranslate_protocol::HostVadDefaultsUpdate {
+    let fallback_threshold = (config.asr.vad_threshold as f32).clamp(0.05, 0.95);
+    let fallback_silence = config.asr.vad_silence_ms.clamp(96, 2_000);
+    let mut defaults = xrtranslate_protocol::HostVadDefaultsUpdate {
+        microphone_vad_threshold: fallback_threshold,
+        microphone_vad_silence_ms: fallback_silence,
+        system_audio_vad_threshold: fallback_threshold,
+        system_audio_vad_silence_ms: fallback_silence,
+    };
+    let settings_path = runtime_root.join("rust-client-settings.json");
+    if let Ok(bytes) = std::fs::read(&settings_path)
+        && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+    {
+        let map_profile = |entry: &serde_json::Value| -> Option<(f32, u32)> {
+            let noise = entry.get("background_noise")?.as_f64()? as f32;
+            let pause = entry.get("pause_tolerance")?.as_f64()? as f32;
+            let threshold = noise.clamp(0.2, 0.8);
+            let silence_ms = (140.0 + pause.clamp(0.0, 1.0) * 800.0).round() as u32;
+            Some((threshold, silence_ms))
+        };
+        if let Some((t, s)) = value.get("microphone_recognition").and_then(map_profile) {
+            defaults.microphone_vad_threshold = t;
+            defaults.microphone_vad_silence_ms = s;
+        }
+        if let Some((t, s)) = value.get("loopback_recognition").and_then(map_profile) {
+            defaults.system_audio_vad_threshold = t;
+            defaults.system_audio_vad_silence_ms = s;
+        }
+    }
+    defaults
+}
+
+async fn update_segmentation_defaults(
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    State(state): State<BackendState>,
+    Json(update): Json<xrtranslate_protocol::HostVadDefaultsUpdate>,
+) -> impl IntoResponse {
+    if !peer.ip().is_loopback() {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    let valid_thresh = |v: f32| v.is_finite() && (0.05..=0.95).contains(&v);
+    let valid_ms = |ms: u32| (96..=2_000).contains(&ms);
+    if !valid_thresh(update.microphone_vad_threshold)
+        || !valid_thresh(update.system_audio_vad_threshold)
+        || !valid_ms(update.microphone_vad_silence_ms)
+        || !valid_ms(update.system_audio_vad_silence_ms)
+    {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "Invalid VAD threshold or silence range"})),
+        )
+            .into_response();
+    }
+    state.live_vad_defaults.send_replace(update);
     axum::http::StatusCode::NO_CONTENT.into_response()
 }
 
@@ -987,7 +1055,15 @@ async fn serve_session(
             return;
         }
         match NativePipeline::new(&state.config, &state.project_root, &state.model_plan) {
-            Ok(pipeline) => Some(pipeline),
+            Ok(mut pipeline) => {
+                let defaults = *state.live_vad_defaults.borrow();
+                pipeline.update_live_vad_defaults(
+                    defaults.microphone_vad_threshold,
+                    defaults.microphone_vad_silence_ms,
+                    InferenceWorkload::Realtime,
+                );
+                Some(pipeline)
+            }
             Err(error) => {
                 reject_session(error, outbound_sender, reader, writer_task).await;
                 return;
@@ -1142,12 +1218,40 @@ async fn serve_session(
 
     let (host_pcm_tx, mut host_pcm_rx) = mpsc::channel::<Vec<u8>>(64);
     let mut active_host_audio: Option<host_audio::HostAudioStreamHandle> = None;
+    let mut live_vad_rx = state.live_vad_defaults.subscribe();
+    let mut session_explicit_vad_threshold: Option<f32> = None;
+    let mut session_explicit_vad_silence_ms: Option<u32> = None;
 
     'session: loop {
         if input_state == SessionInputState::Draining && queued_inference_jobs.is_empty() {
             job_sender.take();
         }
         tokio::select! {
+            Ok(()) = live_vad_rx.changed() => {
+                let defaults = *live_vad_rx.borrow_and_update();
+                if let Some(pipeline) = &mut pipeline
+                    && (session_explicit_vad_threshold.is_none()
+                        || session_explicit_vad_silence_ms.is_none())
+                {
+                    let (def_thresh, def_silence) =
+                        if audio_source == xrtranslate_protocol::AudioSource::SystemAudio {
+                            (
+                                defaults.system_audio_vad_threshold,
+                                defaults.system_audio_vad_silence_ms,
+                            )
+                        } else {
+                            (
+                                defaults.microphone_vad_threshold,
+                                defaults.microphone_vad_silence_ms,
+                            )
+                        };
+                    pipeline.update_live_vad_defaults(
+                        session_explicit_vad_threshold.unwrap_or(def_thresh),
+                        session_explicit_vad_silence_ms.unwrap_or(def_silence),
+                        workload,
+                    );
+                }
+            }
             Some(host_pcm) = host_pcm_rx.recv(), if active_host_audio.is_some() => {
                 let Some(pipeline) = &mut pipeline else { continue; };
                 if !audio_route_valid || !input_state.accepts_audio() {
@@ -1544,17 +1648,60 @@ async fn serve_session(
                                 break;
                             }
                             input_format = PcmFormat { channels: channels as u8, ..PcmFormat::mono_s16le(sample_rate) };
+                            session_explicit_vad_threshold = vad_threshold;
+                            session_explicit_vad_silence_ms = vad_silence_ms;
+                            if peer.ip().is_loopback()
+                                && configured_workload == InferenceWorkload::Realtime
+                                && (vad_threshold.is_some() || vad_silence_ms.is_some())
+                            {
+                                state.live_vad_defaults.send_modify(|defaults| {
+                                    if configured_audio_source
+                                        == xrtranslate_protocol::AudioSource::SystemAudio
+                                    {
+                                        if let Some(t) = vad_threshold {
+                                            defaults.system_audio_vad_threshold = t;
+                                        }
+                                        if let Some(ms) = vad_silence_ms {
+                                            defaults.system_audio_vad_silence_ms = ms;
+                                        }
+                                    } else {
+                                        if let Some(t) = vad_threshold {
+                                            defaults.microphone_vad_threshold = t;
+                                        }
+                                        if let Some(ms) = vad_silence_ms {
+                                            defaults.microphone_vad_silence_ms = ms;
+                                        }
+                                    }
+                                });
+                            }
+                            let defaults = *state.live_vad_defaults.borrow();
+                            let (def_thresh, def_silence) = if configured_audio_source
+                                == xrtranslate_protocol::AudioSource::SystemAudio
+                            {
+                                (
+                                    defaults.system_audio_vad_threshold,
+                                    defaults.system_audio_vad_silence_ms,
+                                )
+                            } else {
+                                (
+                                    defaults.microphone_vad_threshold,
+                                    defaults.microphone_vad_silence_ms,
+                                )
+                            };
                             if let Err(error) = pipeline.configure_segmentation(
-                                vad_threshold,
-                                vad_silence_ms,
+                                Some(vad_threshold.unwrap_or(def_thresh)),
+                                Some(vad_silence_ms.unwrap_or(def_silence)),
                                 configured_continuous_recognition,
                                 configured_audio_source,
+                                configured_workload,
                             ) {
                                 if send_error(&outbound_sender, error).await.is_err() {
                                     break;
                                 }
                                 continue;
                             }
+                            audio_source = configured_audio_source;
+                            workload = configured_workload;
                             if let Some(mode) = configured_speaker_separation {
                                 let previous_mode = decode_speaker_separation(
                                     speaker_separation_mode.swap(

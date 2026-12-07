@@ -512,6 +512,12 @@ impl EndpointDetector {
         })
     }
 
+    /// Updates endpoint thresholds and pause timings in-place without dropping active speech.
+    pub fn update_config(&mut self, config: EndpointConfig) -> Result<(), VadError> {
+        self.config = config.validate()?;
+        Ok(())
+    }
+
     /// Returns the detector's current state without exposing its internal audio.
     pub fn state(&self) -> EndpointState {
         match &self.active {

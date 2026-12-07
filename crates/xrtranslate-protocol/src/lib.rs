@@ -13,7 +13,7 @@ pub mod vision;
 
 pub use discovery::{
     ConnectedDeviceSummary, DISCOVERY_SERVICE_TYPE, HealthCapabilities, HealthResponse,
-    RemoteAudioDeviceWire, RemoteAudioDevicesResponse, ServerIdentityUpdate,
+    HostVadDefaultsUpdate, RemoteAudioDeviceWire, RemoteAudioDevicesResponse, ServerIdentityUpdate,
     WS_CLOSE_DISCONNECTED_BY_HOST, WS_CLOSE_REASON_DISCONNECTED_BY_HOST,
 };
 pub use vision::{
