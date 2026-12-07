@@ -77,6 +77,15 @@ impl LocalServiceState {
         self.discovery = Some(LanDiscoveryHandle::start());
     }
 
+    fn is_self_server(&self, server: &DiscoveredServer) -> bool {
+        if server.instance_id == self.instance_id {
+            return true;
+        }
+        server.port == self.lan_port
+            && (crate::backend::is_local_server(&server.ws_url())
+                || self.lan_ips.iter().any(|ip| ip == &server.host))
+    }
+
     fn poll(&mut self, ctx: &egui::Context) {
         if let Some(result) = self.pending_devices.as_ref().and_then(|p| p.lock().take()) {
             self.pending_devices = None;
@@ -432,7 +441,7 @@ pub(super) fn render(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
         let remote_discovered: Vec<_> = state
             .discovered
             .iter()
-            .filter(|s| s.instance_id != state.instance_id)
+            .filter(|s| !state.is_self_server(s))
             .cloned()
             .collect();
         if !remote_discovered.is_empty() {
