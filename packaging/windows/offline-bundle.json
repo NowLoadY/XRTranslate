@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "output_suffix": "-offline",
+  "models": {
+    "asr": {
+      "provider": "qwen3-gguf",
+      "asset_id": "qwen3-asr-0.6b-q8-gguf"
+    },
+    "translation": {
+      "provider": "hunyuan",
+      "asset_id": "hy-mt3-1.8b-gguf"
+    },
+    "extra_asset_ids": []
+  },
+  "runtimes": {
+    "include_latest_cuda": true,
+    "include_vulkan": true
+  }
+}

@@ -535,8 +535,8 @@
       "OpenRouter Account": {},
       "hunyuan": {
         "max_tokens": 256,
-        "model": "Hy-MT2",
-        "model_asset": "hy-mt2",
+        "model": "Hy-MT3",
+        "model_asset": "hy-mt3-1.8b-gguf",
         "parallel_slots": 2,
         "supports_prompt_context": true,
         "transport": "local",

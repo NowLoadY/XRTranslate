@@ -2725,6 +2725,18 @@ fn configured_runtime_plan(
             .then(|| release_assets_from_config(&config.model_manager.llama_cpp))
             .transpose()?
             .unwrap_or_default();
+        let offline_llama_override = if requirements.llama_cpp && blocking_error.is_none() {
+            try_activate_bundled_offline_llama_runtime(
+                &layout,
+                &llama_assets,
+                eligible_nvidia,
+                eligible_amd,
+                local_models.is_cpu(),
+                requirements.min_llama_cpp_build,
+            )
+        } else {
+            None
+        };
         let reusable_llama_cuda = if requirements.llama_cpp && !local_models.is_cpu() && eligible_amd.is_none() {
             installed_reusable_llama_cuda_version(
                 &layout,
@@ -2735,7 +2747,9 @@ fn configured_runtime_plan(
         } else {
             None
         };
-        let llama_cpp = if requirements.llama_cpp && blocking_error.is_none() {
+        let llama_cpp = if let Some(selection) = offline_llama_override {
+            Some(selection)
+        } else if requirements.llama_cpp && blocking_error.is_none() {
             select_llama_assets(
                 &llama_assets,
                 eligible_nvidia,
@@ -3556,6 +3570,251 @@ fn release_assets_from_config(config: &LlamaCppRuntimeConfig) -> Result<Vec<Rele
             })
         })
         .collect()
+}
+
+#[cfg(any(not(target_os = "android"), test))]
+const OFFLINE_RUNTIMES_DIR: &str = "offline-runtimes";
+
+#[cfg(any(not(target_os = "android"), test))]
+fn staged_llama_directory_is_valid(
+    directory: &Path,
+    server_asset: &ReleaseAsset,
+    min_build: Option<u32>,
+) -> bool {
+    if !directory.is_dir() {
+        return false;
+    }
+    if let Some(required) = min_build
+        && installed_llama_cpp_build(directory).is_none_or(|installed| installed < required)
+    {
+        return false;
+    }
+    validate_runtime_files(
+        directory,
+        &server_asset.executable,
+        &server_asset.required_files,
+        &server_asset.required_file_prefixes,
+    )
+    .is_ok()
+}
+
+#[cfg(any(not(target_os = "android"), test))]
+fn activate_staged_llama_directory(source: &Path, destination: &Path) -> Result<(), String> {
+    if destination.exists() {
+        remove_managed_directory(destination)?;
+    }
+    fs::create_dir_all(destination).map_err(|error| {
+        format!(
+            "Cannot create llama.cpp runtime directory {}: {error}",
+            destination.display()
+        )
+    })?;
+    let entries = fs::read_dir(source).map_err(|error| {
+        format!(
+            "Cannot read staged offline runtime directory {}: {error}",
+            source.display()
+        )
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            format!(
+                "Cannot inspect staged offline runtime entry in {}: {error}",
+                source.display()
+            )
+        })?;
+        let path = entry.path();
+        if path.is_file() {
+            let target = destination.join(entry.file_name());
+            fs::copy(&path, &target).map_err(|error| {
+                format!(
+                    "Cannot copy offline runtime file {} to {}: {error}",
+                    path.display(),
+                    target.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Activates a pre-bundled offline llama.cpp runtime (`runtime/offline-runtimes/cuda-<ver>`
+/// or `runtime/offline-runtimes/vulkan`) into `runtime/llama.cpp` when no compatible
+/// runtime is currently active.
+///
+/// - NVIDIA GPUs whose driver supports a bundled CUDA runtime activate CUDA automatically.
+/// - Non-NVIDIA GPUs (AMD/Intel Vulkan) and NVIDIA GPUs whose driver is older than the
+///   bundled CUDA version fall back to the bundled Vulkan runtime with zero downloads.
+#[cfg(any(not(target_os = "android"), test))]
+fn try_activate_bundled_offline_llama_runtime(
+    layout: &RuntimeLayout,
+    assets: &[ReleaseAsset],
+    eligible_nvidia: Option<&NvidiaCuda>,
+    eligible_amd: Option<&VulkanGpu>,
+    is_cpu: bool,
+    min_build: Option<u32>,
+) -> Option<RuntimeSelection> {
+    if is_cpu {
+        return None;
+    }
+    let offline_root = layout.runtime_root().join(OFFLINE_RUNTIMES_DIR);
+    if !offline_root.is_dir() {
+        return None;
+    }
+    let target = current_runtime_target();
+
+    if let Some(nvidia) = eligible_nvidia
+        && eligible_amd.is_none()
+    {
+        if installed_reusable_llama_cuda_version(layout, assets, Some(nvidia), min_build).is_some()
+        {
+            return None;
+        }
+        if let Some(supported) = parse_version(&nvidia.driver_cuda) {
+            let minimum = minimum_cuda_for_compute_capability(nvidia.compute_capability);
+            let mut cuda_dirs: Vec<((u16, u16), String, PathBuf)> = fs::read_dir(&offline_root)
+                .ok()?
+                .flatten()
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    if !path.is_dir() {
+                        return None;
+                    }
+                    let name = entry.file_name();
+                    let ver_str = name.to_str()?.strip_prefix("cuda-")?;
+                    let parsed = parse_version(ver_str)?;
+                    Some((parsed, ver_str.to_owned(), path))
+                })
+                .collect();
+            cuda_dirs.sort_by(|a, b| b.0.cmp(&a.0));
+
+            for (parsed_ver, ver_str, staged_dir) in cuda_dirs {
+                if parsed_ver < minimum
+                    || parsed_ver > supported
+                    || !cuda_supports_compute_capability(parsed_ver, nvidia.compute_capability)
+                {
+                    continue;
+                }
+                let Some(server_asset) = assets.iter().find(|asset| {
+                    asset.target == target
+                        && asset.kind == LlamaCppAssetKind::ServerCuda
+                        && asset.cuda_version.as_deref() == Some(ver_str.as_str())
+                        && asset_meets_min_build(asset, min_build)
+                }) else {
+                    continue;
+                };
+                let Some(cudart_asset) = assets.iter().find(|asset| {
+                    asset.target == target
+                        && asset.kind == LlamaCppAssetKind::CudaRuntime
+                        && asset.cuda_version.as_deref() == Some(ver_str.as_str())
+                }) else {
+                    continue;
+                };
+                let cuda_dir = layout.cuda_runtime_directory(&ver_str);
+                if !cuda_runtime_is_ready(&cuda_dir, cudart_asset)
+                    || !staged_llama_directory_is_valid(&staged_dir, server_asset, min_build)
+                {
+                    continue;
+                }
+                if activate_staged_llama_directory(&staged_dir, &layout.llama_cpp_directory())
+                    .is_ok()
+                {
+                    let _ = persist_llama_runtime_marker(
+                        layout,
+                        RuntimeBackend::Cuda,
+                        None,
+                        Some(cudart_asset),
+                        Some(&cuda_dir),
+                        None,
+                    );
+                    log::info!(
+                        "Activated bundled offline CUDA {ver_str} llama.cpp runtime for {}",
+                        nvidia.gpu
+                    );
+                    return None;
+                }
+            }
+        }
+
+        // NVIDIA driver does not support the bundled CUDA version: fall back to bundled Vulkan
+        // instead of forcing an online download of an older CUDA runtime.
+        let vulkan_asset = assets.iter().find(|asset| {
+            asset.target == target
+                && asset.kind == LlamaCppAssetKind::ServerVulkan
+                && asset_meets_min_build(asset, min_build)
+        })?;
+        let vulkan_staged = offline_root.join("vulkan");
+        if !staged_llama_directory_is_valid(&vulkan_staged, vulkan_asset, min_build) {
+            return None;
+        }
+        let fallback_reason = Some(format!(
+            "Using bundled Vulkan runtime because {} (CUDA {}) does not match the bundled CUDA version.",
+            nvidia.gpu, nvidia.driver_cuda
+        ));
+        let vulkan_selection = RuntimeSelection {
+            assets: vec![vulkan_asset.clone()],
+            backend: RuntimeBackend::Vulkan,
+            executable: vulkan_asset.executable.clone(),
+            vulkan_device: None,
+            fallback_reason: fallback_reason.clone(),
+            min_build,
+        };
+        if !llama_server_is_ready(layout, &vulkan_selection) {
+            activate_staged_llama_directory(&vulkan_staged, &layout.llama_cpp_directory()).ok()?;
+            persist_llama_runtime_marker(
+                layout,
+                RuntimeBackend::Vulkan,
+                None,
+                None,
+                None,
+                fallback_reason.as_deref(),
+            )
+            .ok()?;
+            log::info!(
+                "Activated bundled offline Vulkan fallback runtime for {}",
+                nvidia.gpu
+            );
+        }
+        return Some(vulkan_selection);
+    }
+
+    if let Some(gpu) = eligible_amd {
+        let vulkan_asset = assets.iter().find(|asset| {
+            asset.target == target
+                && asset.kind == LlamaCppAssetKind::ServerVulkan
+                && asset_meets_min_build(asset, min_build)
+        })?;
+        let vulkan_selection = RuntimeSelection {
+            assets: vec![vulkan_asset.clone()],
+            backend: RuntimeBackend::Vulkan,
+            executable: vulkan_asset.executable.clone(),
+            vulkan_device: Some(gpu.index),
+            fallback_reason: None,
+            min_build,
+        };
+        if llama_server_is_ready(layout, &vulkan_selection) {
+            return None;
+        }
+        let vulkan_staged = offline_root.join("vulkan");
+        if !staged_llama_directory_is_valid(&vulkan_staged, vulkan_asset, min_build) {
+            return None;
+        }
+        if activate_staged_llama_directory(&vulkan_staged, &layout.llama_cpp_directory()).is_ok() {
+            let _ = persist_llama_runtime_marker(
+                layout,
+                RuntimeBackend::Vulkan,
+                Some(gpu.index),
+                None,
+                None,
+                None,
+            );
+            log::info!(
+                "Activated bundled offline Vulkan llama.cpp runtime for {}",
+                gpu.gpu
+            );
+        }
+    }
+
+    None
 }
 
 #[cfg(any(not(target_os = "android"), test))]
@@ -4801,5 +5060,139 @@ mod download_lifecycle_tests {
             installer.local_model_availability(),
             LocalModelAvailability::Detecting
         );
+    }
+
+    #[test]
+    fn offline_dual_runtime_auto_activates_cuda_or_vulkan_by_gpu() {
+        let target = current_runtime_target();
+        let cuda_server = ReleaseAsset {
+            name: "llama-b12887-bin-win-cuda-13.5-x64.zip".into(),
+            browser_download_url: "https://example.com/llama-cuda-13.5.zip".into(),
+            size: 1000,
+            archive_format: LlamaCppArchiveFormat::Zip,
+            archive_directory: String::new(),
+            kind: LlamaCppAssetKind::ServerCuda,
+            target: target.clone(),
+            cuda_version: Some("13.5".into()),
+            executable: "llama-server.exe".into(),
+            required_files: vec!["ggml.dll".into(), "ggml-cuda.dll".into()],
+            required_file_prefixes: Vec::new(),
+        };
+        let cudart = ReleaseAsset {
+            name: "cudart-llama-bin-win-cuda-13.5-x64.zip".into(),
+            browser_download_url: "https://example.com/cudart-13.5.zip".into(),
+            size: 2000,
+            archive_format: LlamaCppArchiveFormat::Zip,
+            archive_directory: String::new(),
+            kind: LlamaCppAssetKind::CudaRuntime,
+            target: target.clone(),
+            cuda_version: Some("13.5".into()),
+            executable: String::new(),
+            required_files: Vec::new(),
+            required_file_prefixes: vec!["cudart64_".into()],
+        };
+        let vulkan_server = ReleaseAsset {
+            name: "llama-b12887-bin-win-vulkan-x64.zip".into(),
+            browser_download_url: "https://example.com/llama-vulkan.zip".into(),
+            size: 900,
+            archive_format: LlamaCppArchiveFormat::Zip,
+            archive_directory: String::new(),
+            kind: LlamaCppAssetKind::ServerVulkan,
+            target,
+            cuda_version: None,
+            executable: "llama-server.exe".into(),
+            required_files: vec!["ggml.dll".into(), "ggml-vulkan.dll".into()],
+            required_file_prefixes: Vec::new(),
+        };
+        let assets = vec![cuda_server.clone(), cudart.clone(), vulkan_server.clone()];
+
+        let stage_bundle = |root: &Path| {
+            let layout = RuntimeLayout::for_project_root(root);
+            let offline_cuda = layout.runtime_root().join(OFFLINE_RUNTIMES_DIR).join("cuda-13.5");
+            let offline_vulkan = layout.runtime_root().join(OFFLINE_RUNTIMES_DIR).join("vulkan");
+            let cuda_dir = layout.cuda_runtime_directory("13.5");
+            fs::create_dir_all(&offline_cuda).unwrap();
+            fs::create_dir_all(&offline_vulkan).unwrap();
+            fs::create_dir_all(&cuda_dir).unwrap();
+            fs::write(offline_cuda.join("llama-server.exe"), b"cuda").unwrap();
+            fs::write(offline_cuda.join("ggml.dll"), b"dll").unwrap();
+            fs::write(offline_cuda.join("ggml-cuda.dll"), b"dll").unwrap();
+            record_archive_receipt(&offline_cuda, &[("server", &cuda_server.name, cuda_server.size)]).unwrap();
+            fs::write(cuda_dir.join("cudart64_13.dll"), b"dll").unwrap();
+            fs::write(offline_vulkan.join("llama-server.exe"), b"vulkan").unwrap();
+            fs::write(offline_vulkan.join("ggml.dll"), b"dll").unwrap();
+            fs::write(offline_vulkan.join("ggml-vulkan.dll"), b"dll").unwrap();
+            record_archive_receipt(&offline_vulkan, &[("server", &vulkan_server.name, vulkan_server.size)]).unwrap();
+            layout
+        };
+
+        // 1. NVIDIA RTX 5070 Ti with driver 13.5 activates bundled CUDA 13.5 with 0 downloads.
+        let root_nv = tempfile::tempdir().unwrap();
+        let layout_nv = stage_bundle(root_nv.path());
+        let rtx_5070 = NvidiaCuda {
+            gpu: "NVIDIA GeForce RTX 5070 Ti".into(),
+            driver_cuda: "13.5".into(),
+            compute_capability: (12, 0),
+            memory_bytes: 16 * 1024 * 1024 * 1024,
+        };
+        let override_nv = try_activate_bundled_offline_llama_runtime(
+            &layout_nv,
+            &assets,
+            Some(&rtx_5070),
+            None,
+            false,
+            Some(12000),
+        );
+        assert!(override_nv.is_none());
+        assert_eq!(
+            installed_reusable_llama_cuda_version(&layout_nv, &assets, Some(&rtx_5070), Some(12000))
+                .as_deref(),
+            Some("13.5")
+        );
+        let sel_nv = select_llama_assets(&assets, Some(&rtx_5070), None, false, Some(12000), Some("13.5")).unwrap();
+        assert_eq!(sel_nv.backend, RuntimeBackend::Cuda);
+        assert!(missing_runtime_downloads(root_nv.path(), Some(&sel_nv), None).is_empty());
+
+        // 2. NVIDIA GPU with older driver (12.4) falls back to bundled Vulkan with 0 downloads.
+        let root_old_nv = tempfile::tempdir().unwrap();
+        let layout_old_nv = stage_bundle(root_old_nv.path());
+        let rtx_3060_old = NvidiaCuda {
+            gpu: "NVIDIA GeForce RTX 3060".into(),
+            driver_cuda: "12.4".into(),
+            compute_capability: (8, 6),
+            memory_bytes: 12 * 1024 * 1024 * 1024,
+        };
+        let override_old_nv = try_activate_bundled_offline_llama_runtime(
+            &layout_old_nv,
+            &assets,
+            Some(&rtx_3060_old),
+            None,
+            false,
+            Some(12000),
+        )
+        .expect("older NVIDIA driver should fall back to bundled Vulkan");
+        assert_eq!(override_old_nv.backend, RuntimeBackend::Vulkan);
+        assert!(missing_runtime_downloads(root_old_nv.path(), Some(&override_old_nv), None).is_empty());
+
+        // 3. AMD GPU activates bundled Vulkan with 0 downloads.
+        let root_amd = tempfile::tempdir().unwrap();
+        let layout_amd = stage_bundle(root_amd.path());
+        let rx_7800 = VulkanGpu {
+            index: 0,
+            gpu: "AMD Radeon RX 7800 XT".into(),
+            memory_bytes: 16 * 1024 * 1024 * 1024,
+        };
+        let override_amd = try_activate_bundled_offline_llama_runtime(
+            &layout_amd,
+            &assets,
+            None,
+            Some(&rx_7800),
+            false,
+            Some(12000),
+        );
+        assert!(override_amd.is_none());
+        let sel_amd = select_llama_assets(&assets, None, Some(&rx_7800), false, Some(12000), None).unwrap();
+        assert_eq!(sel_amd.backend, RuntimeBackend::Vulkan);
+        assert!(missing_runtime_downloads(root_amd.path(), Some(&sel_amd), None).is_empty());
     }
 }

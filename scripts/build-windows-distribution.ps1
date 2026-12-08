@@ -6,6 +6,8 @@ param(
     [switch]$CompatibilityZip,
     [switch]$Offline,
     [ValidateSet('Vulkan', 'Cuda')][string]$OfflineRuntime = 'Vulkan',
+    [string]$OfflineBundleConfig,
+    [string]$OfflineModelsRoot,
     [string]$Iscc,
     [string]$MakeAppx,
     # MSIX identity values come from Partner Center, not the repository name.
@@ -49,67 +51,186 @@ if ($Format -eq 'Steam' -and (-not $SteamAppId -or -not $SteamDepotId)) {
 }
 & (Join-Path $PSScriptRoot 'test-windows-user-processes.ps1') -Directory (Join-Path $packageRoot 'bin')
 $offlineFiles = [Collections.Generic.List[object]]::new()
+$offlineUserConfigJson = $null
+$offlineOutputSuffix = $null
+$work = Join-Path ([IO.Path]::GetTempPath()) "xrtranslate-distribution-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path $work | Out-Null
+try {
 if ($Offline) {
     if ($Format -ne 'Setup' -or $CompatibilityZip) {
         throw 'Offline resources require Setup without CompatibilityZip.'
     }
-    foreach ($model in $manifest.models.packages) {
-        foreach ($file in $model.files) {
-            $relative = Join-Path $model.directory $file.path
-            $source = Get-Item -LiteralPath (Join-Path $sourceRoot $relative)
-            if ($source.Length -ne $file.bytes) { throw "Incomplete offline model: $relative" }
-            $offlineFiles.Add(@{ Source = $source.FullName; Destination = $relative })
-        }
-    }
+    $modelsRoot = if ($OfflineModelsRoot) { [IO.Path]::GetFullPath($OfflineModelsRoot) } else { $sourceRoot }
+    $defaultBundlePath = Join-Path $sourceRoot 'packaging\windows\offline-bundle.json'
+    $useBundleManifest = $OfflineBundleConfig -or ((-not $PSBoundParameters.ContainsKey('OfflineRuntime')) -and (Test-Path -LiteralPath $defaultBundlePath -PathType Leaf))
+
     $config = [IO.File]::ReadAllText((Join-Path $packageRoot 'config.json'), $utf8NoBom) | ConvertFrom-Json
     $downloads = @($config.model_manager.llama_cpp.downloads | Where-Object { $_.target -eq 'windows-x86_64' })
-    $server = $downloads | Where-Object { $_.kind -eq "server-$($OfflineRuntime.ToLowerInvariant())" } |
-        Sort-Object { [version]$(if ($_.cuda_version) { $_.cuda_version } else { '0.0' }) } -Descending |
-        Select-Object -First 1
-    if (-not $server) { throw "The package does not declare a Windows $OfflineRuntime runtime." }
-    $runtimes = @(@{ Asset = $server; Destination = 'runtime/llama.cpp' })
-    if ($OfflineRuntime -eq 'Cuda') {
-        $cuda = $downloads | Where-Object { $_.kind -eq 'cuda-runtime' -and $_.cuda_version -eq $server.cuda_version }
-        if (-not $cuda) { throw "Missing CUDA $($server.cuda_version) redistributable declaration." }
-        $runtimes += @{ Asset = $cuda; Destination = "runtime/cuda/$($server.cuda_version)" }
-    }
-    # Keep the complete shared-library closure, including optional CPU kernels
-    # and CUDA libraries used by audio models, without bundling command-line tools.
-    foreach ($runtime in $runtimes) {
-        $archive = Join-Path $sourceRoot "third_party/llama.cpp/$($runtime.Asset.name)"
-        if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw "Missing offline runtime archive: $archive" }
-        $directory = Join-Path $runtimeDirectory ([IO.Path]::GetFileNameWithoutExtension($runtime.Asset.name))
+
+    function Stage-RuntimeArchive {
+        param(
+            [Parameter(Mandatory)][object]$Asset,
+            [Parameter(Mandatory)][string]$Destination,
+            [switch]$WriteServerReceipt
+        )
+        $archive = Join-Path $sourceRoot "third_party/llama.cpp/$($Asset.name)"
+        if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
+            throw "Missing offline runtime archive: $archive"
+        }
+        $directory = Join-Path $runtimeDirectory ([IO.Path]::GetFileNameWithoutExtension($Asset.name))
+        if (Test-Path -LiteralPath $directory) {
+            Remove-Item -LiteralPath $directory -Recurse -Force
+        }
         Expand-Archive -LiteralPath $archive -DestinationPath $directory -Force
-        if ($runtime.Asset.executable) {
+        if ($Asset.executable) {
             Copy-Item -LiteralPath (Join-Path $sourceRoot 'third_party/llama.cpp/LICENSE') -Destination $directory -Force
         }
-        foreach ($name in @($runtime.Asset.executable) + @($runtime.Asset.required_files) | Where-Object { $_ }) {
+        foreach ($name in @($Asset.executable) + @($Asset.required_files) | Where-Object { $_ }) {
             Get-Item -LiteralPath (Join-Path $directory $name) | Out-Null
         }
-        foreach ($prefix in $runtime.Asset.required_file_prefixes) {
+        foreach ($prefix in $Asset.required_file_prefixes) {
             if (-not (Get-ChildItem -LiteralPath $directory -File -Filter "$prefix*.dll")) {
                 throw "Missing CUDA dependency: $directory/$prefix*.dll"
             }
         }
-        if (-not (Get-ChildItem -LiteralPath $directory -File -Filter 'LICENSE*')) {
+        if ($Asset.executable -and -not (Get-ChildItem -LiteralPath $directory -File -Filter 'LICENSE*')) {
             throw "Missing runtime license: $directory"
         }
         foreach ($file in Get-ChildItem -LiteralPath $directory -File |
-            Where-Object { $_.Extension -eq '.dll' -or $_.Name -eq $server.executable -or $_.Name -like 'LICENSE*' }) {
-            $offlineFiles.Add(@{ Source = $file.FullName; Destination = Join-Path $runtime.Destination $file.Name })
+            Where-Object { $_.Extension -eq '.dll' -or ($Asset.executable -and $_.Name -eq $Asset.executable) -or $_.Name -like 'LICENSE*' }) {
+            $offlineFiles.Add(@{ Source = $file.FullName; Destination = Join-Path $Destination $file.Name })
+        }
+        if ($WriteServerReceipt) {
+            $receiptObj = @{
+                slots = @{
+                    server = @{
+                        name  = [string]$Asset.name
+                        bytes = [int64]$Asset.bytes
+                    }
+                }
+            }
+            $receiptSafe = ($Destination -replace '[\\/]+', '_')
+            $receiptPath = Join-Path $work "receipt-$receiptSafe.json"
+            [IO.File]::WriteAllText($receiptPath, ($receiptObj | ConvertTo-Json -Depth 5), $utf8NoBom)
+            $offlineFiles.Add(@{ Source = $receiptPath; Destination = Join-Path $Destination '.xrtranslate-archive.json' })
         }
     }
-    foreach ($directory in $manifest.models.packages.directory) {
-        $relative = Join-Path $directory 'LICENSE'
-        $source = Get-Item -LiteralPath (Join-Path $sourceRoot $relative)
-        $offlineFiles.Add(@{ Source = $source.FullName; Destination = $relative })
+
+    if ($useBundleManifest) {
+        $bundlePath = if ($OfflineBundleConfig) { [IO.Path]::GetFullPath($OfflineBundleConfig) } else { $defaultBundlePath }
+        $bundle = [IO.File]::ReadAllText($bundlePath, $utf8NoBom) | ConvertFrom-Json
+        $catalog = [IO.File]::ReadAllText((Join-Path $sourceRoot 'crates\xrtranslate-assets\model_catalog.json'), $utf8NoBom) | ConvertFrom-Json
+        $offlineOutputSuffix = if ($bundle.output_suffix) { [string]$bundle.output_suffix } else { '-offline' }
+
+        $modelIds = [Collections.Generic.List[string]]::new()
+        if ($bundle.models.asr.asset_id) { $modelIds.Add([string]$bundle.models.asr.asset_id) }
+        if ($bundle.models.translation.asset_id) { $modelIds.Add([string]$bundle.models.translation.asset_id) }
+        foreach ($extra in @($bundle.models.extra_asset_ids)) {
+            if ($extra -and -not $modelIds.Contains([string]$extra)) { $modelIds.Add([string]$extra) }
+        }
+        $seenDestinations = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $manifestPackages = [Collections.Generic.List[object]]::new()
+        foreach ($assetId in $modelIds) {
+            $entry = $catalog | Where-Object { $_.id -eq $assetId } | Select-Object -First 1
+            if (-not $entry) { throw "Unknown model asset ID in offline bundle manifest: $assetId" }
+            $modelDirRel = Join-Path 'models' $entry.relative_directory
+            $modelFilesManifest = [Collections.Generic.List[object]]::new()
+            foreach ($req in $entry.required_files) {
+                $relative = Join-Path $modelDirRel $req.relative_path
+                $source = Get-Item -LiteralPath (Join-Path $modelsRoot $relative)
+                if ($req.bytes -and $source.Length -ne [int64]$req.bytes) {
+                    throw "Incomplete offline model file: $relative (expected $($req.bytes) bytes, got $($source.Length))"
+                }
+                if ($seenDestinations.Add($relative)) {
+                    $offlineFiles.Add(@{ Source = $source.FullName; Destination = $relative })
+                }
+                $modelFilesManifest.Add(@{ path = $req.relative_path; bytes = [int64]$source.Length })
+            }
+            $modelDirFull = Join-Path $modelsRoot $modelDirRel
+            foreach ($lic in Get-ChildItem -LiteralPath $modelDirFull -File -Filter 'LICENSE*' -ErrorAction SilentlyContinue) {
+                $relative = Join-Path $modelDirRel $lic.Name
+                if ($seenDestinations.Add($relative)) {
+                    $offlineFiles.Add(@{ Source = $lic.FullName; Destination = $relative })
+                }
+            }
+            $manifestPackages.Add(@{
+                id        = $entry.id
+                directory = ($modelDirRel -replace '\\', '/')
+                files     = $modelFilesManifest
+            })
+        }
+
+        if ($bundle.runtimes.include_latest_cuda) {
+            $cudaServer = $downloads | Where-Object { $_.kind -eq 'server-cuda' } |
+                Sort-Object { [version]$_.cuda_version } -Descending | Select-Object -First 1
+            if (-not $cudaServer) { throw 'The package does not declare a Windows CUDA llama.cpp runtime.' }
+            $cudaRuntime = $downloads | Where-Object { $_.kind -eq 'cuda-runtime' -and $_.cuda_version -eq $cudaServer.cuda_version } | Select-Object -First 1
+            if (-not $cudaRuntime) { throw "Missing CUDA $($cudaServer.cuda_version) redistributable declaration." }
+            Stage-RuntimeArchive -Asset $cudaServer -Destination "runtime/offline-runtimes/cuda-$($cudaServer.cuda_version)" -WriteServerReceipt
+            Stage-RuntimeArchive -Asset $cudaRuntime -Destination "runtime/cuda/$($cudaServer.cuda_version)"
+        }
+        if ($bundle.runtimes.include_vulkan) {
+            $vulkanServer = $downloads | Where-Object { $_.kind -eq 'server-vulkan' } | Select-Object -First 1
+            if (-not $vulkanServer) { throw 'The package does not declare a Windows Vulkan llama.cpp runtime.' }
+            Stage-RuntimeArchive -Asset $vulkanServer -Destination 'runtime/offline-runtimes/vulkan' -WriteServerReceipt
+        }
+
+        $userConfigObj = @{}
+        if ($bundle.models.asr.provider -and $bundle.models.asr.asset_id) {
+            $userConfigObj['asr'] = @{
+                provider  = [string]$bundle.models.asr.provider
+                providers = @{
+                    ([string]$bundle.models.asr.provider) = @{
+                        model_asset = [string]$bundle.models.asr.asset_id
+                    }
+                }
+            }
+        }
+        if ($bundle.models.translation.provider -and $bundle.models.translation.asset_id) {
+            $userConfigObj['translation'] = @{
+                provider  = [string]$bundle.models.translation.provider
+                providers = @{
+                    ([string]$bundle.models.translation.provider) = @{
+                        model_asset = [string]$bundle.models.translation.asset_id
+                    }
+                }
+            }
+        }
+        if ($userConfigObj.Count -gt 0) {
+            $offlineUserConfigJson = $userConfigObj | ConvertTo-Json -Depth 10
+        }
+        $manifest.models.included = $true
+        $manifest.models.packages = $manifestPackages
+    } else {
+        foreach ($model in $manifest.models.packages) {
+            foreach ($file in $model.files) {
+                $relative = Join-Path $model.directory $file.path
+                $source = Get-Item -LiteralPath (Join-Path $modelsRoot $relative)
+                if ($source.Length -ne $file.bytes) { throw "Incomplete offline model: $relative" }
+                $offlineFiles.Add(@{ Source = $source.FullName; Destination = $relative })
+            }
+        }
+        $server = $downloads | Where-Object { $_.kind -eq "server-$($OfflineRuntime.ToLowerInvariant())" } |
+            Sort-Object { [version]$(if ($_.cuda_version) { $_.cuda_version } else { '0.0' }) } -Descending |
+            Select-Object -First 1
+        if (-not $server) { throw "The package does not declare a Windows $OfflineRuntime runtime." }
+        Stage-RuntimeArchive -Asset $server -Destination 'runtime/llama.cpp' -WriteServerReceipt
+        if ($OfflineRuntime -eq 'Cuda') {
+            $cuda = $downloads | Where-Object { $_.kind -eq 'cuda-runtime' -and $_.cuda_version -eq $server.cuda_version }
+            if (-not $cuda) { throw "Missing CUDA $($server.cuda_version) redistributable declaration." }
+            Stage-RuntimeArchive -Asset $cuda -Destination "runtime/cuda/$($server.cuda_version)"
+        }
+        foreach ($directory in $manifest.models.packages.directory) {
+            foreach ($lic in Get-ChildItem -LiteralPath (Join-Path $modelsRoot $directory) -File -Filter 'LICENSE*' -ErrorAction SilentlyContinue) {
+                $relative = Join-Path $directory $lic.Name
+                $offlineFiles.Add(@{ Source = $lic.FullName; Destination = $relative })
+            }
+        }
+        $manifest.models.included = $true
+        $offlineOutputSuffix = "-offline-$($OfflineRuntime.ToLowerInvariant())"
     }
-    $manifest.models.included = $true
 }
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
-$work = Join-Path ([IO.Path]::GetTempPath()) "xrtranslate-distribution-$([guid]::NewGuid())"
-New-Item -ItemType Directory -Path $work | Out-Null
-try {
     $manifest.entrypoints.client = 'XRTranslate.exe'
     [IO.File]::WriteAllText((Join-Path $work 'release-manifest.json'), ($manifest | ConvertTo-Json -Depth 100), $utf8NoBom)
     $channel = @{ Setup = 'installer'; Msix = 'store'; Steam = 'steam' }[$Format]
@@ -152,6 +273,11 @@ try {
                 $defaults = Join-Path $work 'rust-client-settings.json'
                 [IO.File]::WriteAllText($defaults, '{"model_defaults_initialized":true}', $utf8NoBom)
                 $issLines.Add(('Source: "{0}"; DestDir: "{{code:OfflineDataDirectory}}\runtime"; DestName: "rust-client-settings.json"; Flags: onlyifdoesntexist uninsneveruninstall' -f $defaults))
+                if ($offlineUserConfigJson) {
+                    $userCfg = Join-Path $work 'user-config.json'
+                    [IO.File]::WriteAllText($userCfg, $offlineUserConfigJson, $utf8NoBom)
+                    $issLines.Add(('Source: "{0}"; DestDir: "{{code:OfflineDataDirectory}}\runtime"; DestName: "user-config.json"; Flags: onlyifdoesntexist uninsneveruninstall' -f $userCfg))
+                }
             }
             [IO.File]::WriteAllLines((Join-Path $work 'files.iss'), $issLines, $utf8NoBom)
             # The same package inventory also removes a pre-installer ZIP copy.
@@ -166,7 +292,7 @@ try {
             })
             [IO.File]::WriteAllLines((Join-Path $work 'plugins.iss'), [string[]]$pluginLines, $utf8NoBom)
             $variant = if ($Offline) {
-                "-offline-$($OfflineRuntime.ToLowerInvariant())"
+                if ($offlineOutputSuffix) { $offlineOutputSuffix } else { "-offline-$($OfflineRuntime.ToLowerInvariant())" }
             } else { '' }
             & $Iscc "/I$work" "/DInventoryFile=$(Join-Path $work 'portable-files.txt')" "/DPackageDir=$packageRoot" "/DAppVersion=$version" "/DOutputDir=$outputRoot" "/DOutputName=XRTranslate-v$version-win-x64$variant-setup" (Join-Path $sourceRoot 'packaging\windows\setup.iss')
             if ($LASTEXITCODE -ne 0) { throw 'Windows setup compilation failed.' }
