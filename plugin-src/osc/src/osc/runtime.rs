@@ -104,6 +104,10 @@ pub struct OscSettings {
     /// Keeps configured header/footer content visible after message TTL expiry.
     #[serde(default)]
     pub persistent_banners: bool,
+    #[serde(default)]
+    pub profanity_filter: bool,
+    #[serde(default)]
+    pub profanity_mask_n: bool,
     pub format_mode: OscFormatMode,
     #[serde(default)]
     pub message_separator: OscMessageSeparator,
@@ -114,6 +118,8 @@ pub struct OscSettings {
     pub microphone_suffix_enabled: bool,
     #[serde(default)]
     pub microphone_suffix: String,
+    #[serde(default)]
+    pub microphone_language_suffixes: std::collections::BTreeMap<String, String>,
     #[serde(default = "default_system_audio_prefix")]
     pub system_audio_prefix: String,
     #[serde(default = "default_typing_prefix")]
@@ -170,12 +176,15 @@ impl Default for OscSettings {
             idle_content: IdleContent::None,
             lyric_offset_seconds: default_lyric_offset_seconds(),
             persistent_banners: false,
+            profanity_filter: false,
+            profanity_mask_n: false,
             format_mode: OscFormatMode::BilingualSourceFirst,
             message_separator: OscMessageSeparator::default(),
             show_speaker_number: false,
             microphone_prefix: default_microphone_prefix(),
             microphone_suffix_enabled: false,
             microphone_suffix: String::new(),
+            microphone_language_suffixes: std::collections::BTreeMap::new(),
             system_audio_prefix: default_system_audio_prefix(),
             typing_prefix: default_typing_prefix(),
         }
@@ -222,7 +231,7 @@ impl OscSettings {
 
     pub(crate) fn prepare_voice_text(&self, text: &str) -> Result<String, String> {
         let mut text = sanitize_chatbox_segment(text);
-        self.append_microphone_suffix(&mut text, OscInputSource::Microphone);
+        self.append_microphone_suffix(&mut text, OscInputSource::Microphone, None);
         self.validate_voice_text(&text)?;
         Ok(text)
     }
@@ -354,12 +363,49 @@ impl OscSettings {
         }
     }
 
-    pub(super) fn append_microphone_suffix(&self, text: &mut String, source: OscInputSource) {
+    pub(super) fn microphone_suffix_for(
+        &self,
+        text: &str,
+        explicit_language: Option<&str>,
+    ) -> Option<&str> {
+        if !self.microphone_suffix_enabled || text.is_empty() {
+            return None;
+        }
+        if !self.microphone_language_suffixes.is_empty() {
+            let detected = explicit_language
+                .and_then(|lang| xrtranslate_engine::language::SupportedLanguage::parse(lang))
+                .or_else(|| {
+                    xrtranslate_engine::language::detect_text_language(text)
+                        .and_then(xrtranslate_engine::language::SupportedLanguage::parse)
+                });
+            let language = detected?;
+            let exact = self
+                .microphone_language_suffixes
+                .get(language.code())
+                .map(String::as_str)
+                .filter(|s| !s.is_empty());
+            if exact.is_some() {
+                return exact;
+            }
+            return self
+                .microphone_language_suffixes
+                .get(language.base_code())
+                .map(String::as_str)
+                .filter(|s| !s.is_empty());
+        }
+        (!self.microphone_suffix.is_empty()).then_some(self.microphone_suffix.as_str())
+    }
+
+    pub(super) fn append_microphone_suffix(
+        &self,
+        text: &mut String,
+        source: OscInputSource,
+        explicit_language: Option<&str>,
+    ) {
         if source == OscInputSource::Microphone
-            && self.microphone_suffix_enabled
-            && !text.is_empty()
+            && let Some(suffix) = self.microphone_suffix_for(text, explicit_language)
         {
-            text.push_str(&self.microphone_suffix);
+            text.push_str(suffix);
         }
     }
 
@@ -1429,6 +1475,32 @@ mod tests {
         assert!(settings.prepare_voice_text("Hello.").is_err());
         settings.microphone_suffix_enabled = false;
         assert_eq!(settings.prepare_voice_text("Hello.").unwrap(), "Hello");
+    }
+
+    #[test]
+    fn per_language_suffixes_apply_only_to_configured_languages() {
+        let mut settings = OscSettings {
+            microphone_suffix_enabled: true,
+            ..Default::default()
+        };
+        settings
+            .microphone_language_suffixes
+            .insert("zh".into(), " 喵".into());
+        settings
+            .microphone_language_suffixes
+            .insert("en".into(), " nya".into());
+
+        let mut zh = "你好".to_owned();
+        settings.append_microphone_suffix(&mut zh, OscInputSource::Microphone, None);
+        assert_eq!(zh, "你好 喵");
+
+        let mut en = "Hello".to_owned();
+        settings.append_microphone_suffix(&mut en, OscInputSource::Microphone, None);
+        assert_eq!(en, "Hello nya");
+
+        let mut ja = "こんにちは".to_owned();
+        settings.append_microphone_suffix(&mut ja, OscInputSource::Microphone, None);
+        assert_eq!(ja, "こんにちは");
     }
 
     #[test]

@@ -327,11 +327,22 @@ impl ClientSettings {
         let _ = std::fs::create_dir_all(&directory);
         let path = directory.join("rust-client-settings.json");
         let normalized = self;
-        // Preserve settings owned by independently installed extensions.
+        // Preserve settings owned by independently installed extensions, while
+        // clearing optional host-owned keys omitted by `skip_serializing_if`.
         let mut value: serde_json::Map<String, serde_json::Value> = std::fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        for key in [
+            "additional_target_lang",
+            "microphone_clone_state",
+            "loopback_clone_state",
+            "onboarding_languages",
+            "onboarding_target_lang",
+            "preferred_gpu",
+        ] {
+            value.remove(key);
+        }
         let current = serde_json::to_value(&normalized).map_err(|e| e.to_string())?;
         value.extend(current.as_object().unwrap().clone());
         let contents = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;

@@ -4,7 +4,8 @@ use crate::meeting::{
     i18n::tr,
     store::{MeetingBundle, Segment, Speaker},
 };
-use crate::ui::{components, virtual_list};
+use crate::session_coordinator::TranslationPreview;
+use crate::ui::virtual_list;
 use eframe::egui;
 use std::{
     collections::HashMap,
@@ -12,12 +13,19 @@ use std::{
     sync::Arc,
 };
 
+const ROW_GAP: f32 = 4.0;
+const CARD_PAD_X: i8 = 12;
+const CARD_PAD_Y: i8 = 7;
+const LINE_GAP: f32 = 2.5;
+
 #[derive(Clone, Copy)]
 enum Entry {
     Topic(usize),
     Waiting(usize),
     Segment(usize),
+    Preview(usize),
     Empty,
+    BottomSpacer,
 }
 
 struct Note {
@@ -30,7 +38,6 @@ struct Row {
     entry: Entry,
     original: Arc<egui::Galley>,
     translated: Option<Arc<egui::Galley>>,
-    updating: Option<Arc<egui::Galley>>,
     speaker: String,
     notes: Vec<Note>,
     show_notes: bool,
@@ -43,34 +50,13 @@ pub(super) fn render_timeline(
     action: &mut UiAction,
     ui: &mut egui::Ui,
 ) {
-    // Keep the controls in place when the first committed sentence arrives.
-    components::search_bar(
-        ui,
-        &mut controller.search,
-        tr(language, "Search this meeting"),
-    );
-    ui.horizontal_wrapped(|ui| {
-        components::selectable_value(
-            ui,
-            &mut controller.highlights_only,
-            false,
-            tr(language, "All messages"),
-        );
-        components::selectable_value(
-            ui,
-            &mut controller.highlights_only,
-            true,
-            tr(language, "Highlights"),
-        );
-    });
-    ui.add_space(8.0);
-
     let live = super::active_capture_visible(controller);
     let can_seek = controller.active_meeting_id().is_none();
     let can_merge = controller.can_merge_segments();
     let Some(bundle) = controller.bundle.as_ref() else {
         return;
     };
+    let previews = controller.previews.entries();
     let query = controller.search.trim().to_lowercase();
     let mut by_topic: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut by_segment: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -119,13 +105,29 @@ pub(super) fn render_timeline(
         if topic.title.is_some() || bundle.topics.len() > 1 {
             entries.push(Entry::Topic(index));
         }
-        if segments.is_empty() {
+        let has_inline_previews =
+            query.is_empty() && !controller.highlights_only && !previews.is_empty();
+        if segments.is_empty() && !has_inline_previews {
             entries.push(Entry::Waiting(index));
         }
         entries.extend(segments.into_iter().map(Entry::Segment));
     }
+    if query.is_empty() && !controller.highlights_only {
+        for (index, preview) in previews.iter().enumerate() {
+            if !preview.source.trim().is_empty()
+                || preview
+                    .translated
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty())
+            {
+                entries.push(Entry::Preview(index));
+            }
+        }
+    }
     if entries.is_empty() {
         entries.push(Entry::Empty);
+    } else {
+        entries.push(Entry::BottomSpacer);
     }
     let evidence = controller.evidence_target.as_deref().and_then(|target| {
         entries.iter().position(
@@ -141,12 +143,21 @@ pub(super) fn render_timeline(
     for draft in &note_drafts {
         draft.hash(&mut drafts_hash);
     }
+    let mut previews_hash = std::collections::hash_map::DefaultHasher::new();
+    for preview in previews {
+        preview.stream_id.hash(&mut previews_hash);
+        preview.turn_id.hash(&mut previews_hash);
+        preview.segment_index.hash(&mut previews_hash);
+        preview.source.hash(&mut previews_hash);
+        preview.translated.hash(&mut previews_hash);
+    }
     let revision = egui::IdSalt::new((
         &bundle.meeting.id,
         controller.bundle_revision(),
         &query,
         controller.highlights_only,
         drafts_hash.finish(),
+        previews_hash.finish(),
     ));
     let measurements_id = egui::Id::unique("meeting_timeline_measurements");
     let mut measurements = ui
@@ -180,7 +191,7 @@ pub(super) fn render_timeline(
         let merged = virtual_list::show_subtitle_rows(
             ui,
             "meeting_timeline_scroll",
-            6.0,
+            ROW_GAP,
             target,
             |row: &virtual_list::MeasuredRow<Entry>| row.id,
             virtual_list::SubtitleMerge {
@@ -205,6 +216,7 @@ pub(super) fn render_timeline(
                                     ui,
                                     *entry,
                                     bundle,
+                                    previews,
                                     &by_segment,
                                     &note_drafts,
                                     empty_text,
@@ -217,6 +229,7 @@ pub(super) fn render_timeline(
                             ui,
                             row.entry,
                             bundle,
+                            previews,
                             &by_segment,
                             &speakers,
                             &note_drafts,
@@ -226,7 +239,13 @@ pub(super) fn render_timeline(
                         .0
                     },
                 );
-                rows::remember_geometry(ui, geometry_id, prepared.as_ref(), 6.0, viewport.height());
+                rows::remember_geometry(
+                    ui,
+                    geometry_id,
+                    prepared.as_ref(),
+                    ROW_GAP,
+                    viewport.height(),
+                );
                 prepared
             },
             |ui, _, height, measured| {
@@ -234,14 +253,15 @@ pub(super) fn render_timeline(
                     ui,
                     measured.entry,
                     bundle,
+                    previews,
                     &by_segment,
                     &speakers,
                     &note_drafts,
                     empty_text,
                     language,
                 );
-                ui.push_id(row.id, |ui| {
-                    if let Entry::Segment(index) = row.entry {
+                ui.push_id(row.id, |ui| match row.entry {
+                    Entry::Segment(index) => {
                         let segment = &bundle.segments[index];
                         notes_changed |= render_segment(
                             &row,
@@ -255,7 +275,10 @@ pub(super) fn render_timeline(
                             action,
                             ui,
                         );
-                    } else {
+                    }
+                    Entry::Preview(_) => render_preview_row(&row, ui),
+                    Entry::BottomSpacer => {}
+                    _ => {
                         ui.add(egui::Label::new(row.original.clone()).wrap());
                     }
                 });
@@ -285,6 +308,7 @@ fn row_geometry(
     ui: &egui::Ui,
     entry: Entry,
     bundle: &MeetingBundle,
+    previews: &[TranslationPreview],
     markers: &HashMap<&str, Vec<usize>>,
     drafts: &HashMap<String, String>,
     empty_text: &str,
@@ -302,6 +326,20 @@ fn row_geometry(
             egui::IdSalt::new(()),
         ),
         Entry::Empty => (row_id(bundle, "empty", ""), egui::IdSalt::new(empty_text)),
+        Entry::BottomSpacer => (row_id(bundle, "bottom_spacer", ""), egui::IdSalt::new(())),
+        Entry::Preview(index) => {
+            let preview = &previews[index];
+            (
+                egui::Id::unique((
+                    "meeting_preview",
+                    &bundle.meeting.id,
+                    preview.stream_id,
+                    &preview.turn_id,
+                    preview.segment_index,
+                )),
+                egui::IdSalt::new((&preview.source, &preview.translated)),
+            )
+        }
         Entry::Segment(index) => {
             let segment = &bundle.segments[index];
             let id = row_id(bundle, "segment", &segment.id);
@@ -344,6 +382,7 @@ fn prepare_row(
     ui: &egui::Ui,
     entry: Entry,
     bundle: &MeetingBundle,
+    previews: &[TranslationPreview],
     markers: &HashMap<&str, Vec<usize>>,
     speakers: &HashMap<&str, &Speaker>,
     drafts: &HashMap<String, String>,
@@ -351,6 +390,75 @@ fn prepare_row(
     language: crate::i18n::UiLanguage,
 ) -> (f32, Row) {
     let row_id = |kind, id: &str| row_id(bundle, kind, id);
+    if let Entry::Preview(index) = entry {
+        let preview = &previews[index];
+        let id = egui::Id::unique((
+            "meeting_preview",
+            &bundle.meeting.id,
+            preview.stream_id,
+            &preview.turn_id,
+            preview.segment_index,
+        ));
+        let width = (ui.available_width() - 2.0 * CARD_PAD_X as f32).max(1.0);
+        let original = rows::text(
+            ui,
+            egui::RichText::new(&preview.source)
+                .size(12.5)
+                .color(crate::ui::theme::text_weak()),
+            width,
+        );
+        let translated = preview
+            .translated
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| {
+                rows::text(
+                    ui,
+                    egui::RichText::new(text)
+                        .size(13.5)
+                        .color(crate::ui::theme::text_strong()),
+                    width,
+                )
+            });
+        let mut heights = Vec::new();
+        if !preview.source.trim().is_empty() {
+            heights.push(original.size().y);
+        }
+        if let Some(ref translated_galley) = translated {
+            heights.push(translated_galley.size().y);
+        }
+        let height = 2.0 * CARD_PAD_Y as f32
+            + heights.iter().sum::<f32>()
+            + LINE_GAP * heights.len().saturating_sub(1) as f32;
+        return (
+            height,
+            Row {
+                id,
+                entry,
+                original,
+                translated,
+                speaker: String::new(),
+                notes: Vec::new(),
+                show_notes: false,
+                header_height: 0.0,
+            },
+        );
+    }
+    if matches!(entry, Entry::BottomSpacer) {
+        return (
+            12.0,
+            Row {
+                id: row_id("bottom_spacer", ""),
+                entry,
+                original: rows::text(ui, egui::RichText::new(""), 1.0),
+                translated: None,
+                speaker: String::new(),
+                notes: Vec::new(),
+                show_notes: false,
+                header_height: 0.0,
+            },
+        );
+    }
     let Entry::Segment(index) = entry else {
         let (id, text, extra) = match entry {
             Entry::Topic(index) => {
@@ -363,10 +471,10 @@ fn prepare_row(
                             .as_deref()
                             .unwrap_or_else(|| tr(language, "Untitled topic")),
                     )
-                    .size(15.0)
+                    .size(14.0)
                     .strong()
                     .color(crate::ui::theme::text_strong()),
-                    8.0,
+                    6.0,
                 )
             }
             Entry::Waiting(index) => (
@@ -390,7 +498,6 @@ fn prepare_row(
                 entry,
                 original,
                 translated: None,
-                updating: None,
                 speaker: String::new(),
                 notes: Vec::new(),
                 show_notes: false,
@@ -403,12 +510,11 @@ fn prepare_row(
     let show_notes = ui
         .data(|data| data.get_temp::<bool>(id.with("notes")))
         .unwrap_or(false);
-    let margins = components::card_margins(ui.ctx());
-    let width = (ui.available_width() - margins.x).max(1.0);
+    let width = (ui.available_width() - 2.0 * CARD_PAD_X as f32).max(1.0);
     let original = rows::text(
         ui,
         egui::RichText::new(&segment.original_text)
-            .size(13.0)
+            .size(12.5)
             .color(crate::ui::theme::text_weak()),
         width,
     );
@@ -416,32 +522,14 @@ fn prepare_row(
         rows::text(
             ui,
             egui::RichText::new(text)
-                .size(14.0)
+                .size(13.5)
                 .color(crate::ui::theme::text_strong()),
             width,
         )
     });
-    let updating = (!segment.is_final).then(|| {
-        rows::text(
-            ui,
-            egui::RichText::new(tr(language, "Updating…"))
-                .italics()
-                .size(11.0)
-                .color(crate::ui::theme::text_weak()),
-            width,
-        )
-    });
-    let header_height =
-        ui.spacing().interact_size.y.max(
-            ui.text_style_height(&egui::TextStyle::Body) + 2.0 * ui.spacing().button_padding.y,
-        );
+    let header_height = 18.0_f32;
     let mut heights = vec![header_height, original.size().y];
-    heights.extend(
-        translated
-            .iter()
-            .chain(updating.iter())
-            .map(|galley| galley.size().y),
-    );
+    heights.extend(translated.iter().map(|galley| galley.size().y));
     let notes = markers
         .get(segment.id.as_str())
         .into_iter()
@@ -456,6 +544,7 @@ fn prepare_row(
                         .get(&marker.id)
                         .map(String::as_str)
                         .unwrap_or(&marker.text),
+                    &marker.text,
                     language,
                 ));
                 None
@@ -492,8 +581,9 @@ fn prepare_row(
                 .and_then(crate::compact_speaker_label)
         })
         .unwrap_or_else(|| tr(language, "Unknown speaker").to_owned());
-    let height =
-        margins.y + heights.iter().sum::<f32>() + 4.0 * heights.len().saturating_sub(1) as f32;
+    let height = 2.0 * CARD_PAD_Y as f32
+        + heights.iter().sum::<f32>()
+        + LINE_GAP * heights.len().saturating_sub(1) as f32;
     (
         height,
         Row {
@@ -501,13 +591,47 @@ fn prepare_row(
             entry,
             original,
             translated,
-            updating,
             speaker,
             notes,
             show_notes,
             header_height,
         },
     )
+}
+
+fn render_preview_row(row: &Row, ui: &mut egui::Ui) {
+    let fill = crate::ui::theme::panel_fill(
+        ui.ctx(),
+        crate::ui::theme::surface_card().lerp_to_gamma(crate::ui::theme::primary(), 0.06),
+    );
+    let frame_resp = egui::Frame::new()
+        .fill(fill)
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(CARD_PAD_X, CARD_PAD_Y))
+        .stroke(egui::Stroke::NONE)
+        .shadow(crate::ui::theme::shadow_subtle())
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = LINE_GAP;
+            if !row.original.text().trim().is_empty() {
+                ui.add(egui::Label::new(row.original.clone()).wrap());
+            }
+            if let Some(text) = &row.translated {
+                ui.add(egui::Label::new(text.clone()).wrap());
+            }
+        });
+    let stripe = egui::Rect::from_min_max(
+        egui::pos2(
+            frame_resp.response.rect.min.x + 2.0,
+            frame_resp.response.rect.min.y + 6.0,
+        ),
+        egui::pos2(
+            frame_resp.response.rect.min.x + 4.5,
+            frame_resp.response.rect.max.y - 6.0,
+        ),
+    );
+    ui.painter()
+        .rect_filled(stripe, 2.0, crate::ui::theme::primary().gamma_multiply(0.75));
 }
 
 fn render_segment(
@@ -531,82 +655,114 @@ fn render_segment(
         ui.next_widget_position(),
         egui::vec2(ui.available_width(), height),
     );
-    components::card(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 4.0;
-        ui.horizontal(|ui| {
-            ui.set_min_height(row.header_height);
-            let marked = !row.notes.is_empty();
-            let highlight = tr(
-                language,
-                if marked {
-                    "★ Highlight"
-                } else {
-                    "☆ Highlight"
-                },
-            );
-            let timestamp_width =
-                rows::text(ui, super::timestamp_text(segment, active), f32::INFINITY)
-                    .size()
-                    .x;
-            let highlight_width = rows::text(ui, egui::RichText::new(highlight), f32::INFINITY)
-                .size()
-                .x
-                + 2.0 * ui.spacing().button_padding.x;
-            let speaker_width = (ui.available_width()
-                - timestamp_width
-                - highlight_width
-                - 2.0 * ui.spacing().item_spacing.x)
-                .max(1.0);
+    let marked = !row.notes.is_empty();
+    let base_fill = crate::ui::theme::panel_fill(ui.ctx(), crate::ui::theme::surface_card());
+    let fill = if active {
+        base_fill.lerp_to_gamma(crate::ui::theme::primary(), 0.08)
+    } else if marked {
+        base_fill.lerp_to_gamma(crate::ui::theme::primary(), 0.04)
+    } else {
+        base_fill
+    };
+    let frame_resp = egui::Frame::new()
+        .fill(fill)
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(CARD_PAD_X, CARD_PAD_Y))
+        .stroke(egui::Stroke::NONE)
+        .shadow(crate::ui::theme::shadow_subtle())
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = LINE_GAP;
+            ui.spacing_mut().interact_size.y = row.header_height;
+            ui.spacing_mut().button_padding = egui::vec2(4.0, 0.0);
             ui.allocate_ui_with_layout(
-                egui::vec2(speaker_width, row.header_height),
+                egui::vec2(ui.available_width(), row.header_height),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    ui.set_width(speaker_width);
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(&row.speaker).strong().size(12.0).color(
+                            egui::RichText::new(&row.speaker).strong().size(11.5).color(
                                 if active {
                                     crate::ui::theme::primary()
                                 } else {
-                                    crate::ui::theme::text_strong()
+                                    crate::ui::theme::text_normal()
                                 },
                             ),
                         )
                         .truncate(),
                     )
                     .on_hover_text(&row.speaker);
+                    super::timestamp(segment, can_seek, active, language, action, ui);
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let star_label = if marked { "★" } else { "☆" };
+                        let star_color = if marked {
+                            crate::ui::theme::primary()
+                        } else {
+                            crate::ui::theme::text_weak()
+                        };
+                        let star_resp = ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(star_label)
+                                        .size(13.0)
+                                        .color(star_color),
+                                )
+                                .frame(false)
+                                .min_size(egui::vec2(18.0, row.header_height)),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(tr(
+                                language,
+                                if marked {
+                                    "Remove highlight"
+                                } else {
+                                    "Highlight"
+                                },
+                            ));
+                        if star_resp.clicked() {
+                            if let Some(note) = row.notes.first() {
+                                *action =
+                                    UiAction::RemoveMarker(bundle.markers[note.index].id.clone());
+                                ui.data_mut(|data| {
+                                    data.insert_temp(row.id.with("notes"), false)
+                                });
+                                notes_changed = true;
+                            } else {
+                                *action = UiAction::Highlight(segment.id.clone());
+                            }
+                        }
+                        if marked {
+                            let note_color = if row.show_notes {
+                                crate::ui::theme::primary()
+                            } else {
+                                crate::ui::theme::text_weak()
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("✎").size(12.0).color(note_color),
+                                    )
+                                    .frame(false)
+                                    .min_size(egui::vec2(18.0, row.header_height)),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(tr(language, "Add a note (optional)"))
+                                .clicked()
+                            {
+                                ui.data_mut(|data| {
+                                    data.insert_temp(row.id.with("notes"), !row.show_notes)
+                                });
+                                notes_changed = true;
+                                ui.ctx().request_discard("Remeasure expanded meeting notes");
+                            }
+                        }
+                    });
                 },
             );
-            super::timestamp(segment, can_seek, active, language, action, ui);
-            if components::selectable_label(ui, marked, highlight)
-                .on_hover_text(tr(
-                    language,
-                    "Mark this message; click again to edit its note.",
-                ))
-                .clicked()
-            {
-                if marked {
-                    ui.data_mut(|data| data.insert_temp(row.id.with("notes"), !row.show_notes));
-                    notes_changed = true;
-                    ui.ctx().request_discard("Remeasure expanded meeting notes");
-                } else {
-                    *action = UiAction::Highlight(segment.id.clone());
-                }
-            }
-        });
-        super::sentence_text(
-            row.original.clone(),
-            &segment.id,
-            can_seek,
-            can_merge,
-            language,
-            action,
-            ui,
-        );
-        if let Some(text) = &row.translated {
             super::sentence_text(
-                text.clone(),
+                row.original.clone(),
                 &segment.id,
                 can_seek,
                 can_merge,
@@ -614,24 +770,63 @@ fn render_segment(
                 action,
                 ui,
             );
-        }
-        if let Some(text) = &row.updating {
-            ui.add(egui::Label::new(text.clone()));
-        }
-        for note in &row.notes {
-            if row.show_notes {
-                super::highlights::note_editor(
-                    &bundle.markers[note.index],
-                    drafts,
+            if let Some(text) = &row.translated {
+                super::sentence_text(
+                    text.clone(),
+                    &segment.id,
+                    can_seek,
+                    can_merge,
                     language,
                     action,
                     ui,
                 );
-            } else if let Some(text) = &note.text {
-                ui.add(egui::Label::new(text.clone()).wrap());
             }
-        }
-    });
+            for note in &row.notes {
+                if row.show_notes {
+                    super::highlights::note_editor(
+                        &bundle.markers[note.index],
+                        drafts,
+                        language,
+                        action,
+                        ui,
+                    );
+                } else if let Some(text) = &note.text {
+                    if ui
+                        .add(
+                            egui::Label::new(text.clone())
+                                .wrap()
+                                .sense(egui::Sense::click()),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        ui.data_mut(|data| data.insert_temp(row.id.with("notes"), true));
+                        notes_changed = true;
+                        ui.ctx().request_discard("Remeasure expanded meeting notes");
+                    }
+                }
+            }
+        });
+    if active || marked || !segment.is_final {
+        let stripe_color = if active {
+            crate::ui::theme::primary()
+        } else if marked {
+            crate::ui::theme::primary().gamma_multiply(0.65)
+        } else {
+            crate::ui::theme::primary().gamma_multiply(0.45)
+        };
+        let stripe = egui::Rect::from_min_max(
+            egui::pos2(
+                frame_resp.response.rect.min.x + 2.0,
+                frame_resp.response.rect.min.y + 6.0,
+            ),
+            egui::pos2(
+                frame_resp.response.rect.min.x + 4.5,
+                frame_resp.response.rect.max.y - 6.0,
+            ),
+        );
+        ui.painter().rect_filled(stripe, 2.0, stripe_color);
+    }
     rows::record(ui, &segment.id, rect);
     notes_changed
 }

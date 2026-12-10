@@ -142,6 +142,7 @@ impl AvatarPlugin {
                             |ui| {
                                 for mode in [
                                     MessageFormat::TargetOnly,
+                                    MessageFormat::SourceOnly,
                                     MessageFormat::BilingualSourceFirst,
                                     MessageFormat::BilingualTargetFirst,
                                     MessageFormat::Inline,

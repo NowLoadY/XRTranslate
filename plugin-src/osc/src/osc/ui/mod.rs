@@ -64,14 +64,14 @@ fn render_page(
     context: OscPageContext<'_>,
 ) -> Vec<OscUiAction> {
     let mut actions = Vec::new();
-    egui::Panel::bottom(ui.make_persistent_id("osc_bottom_input_bar"))
+    let bottom_panel = egui::Panel::bottom(ui.make_persistent_id("osc_bottom_input_bar"))
         .show_separator_line(false)
         .frame(egui::Frame::new().inner_margin(egui::Margin {
+            top: 8,
             bottom: 8,
             ..egui::Margin::ZERO
         }))
         .show(ui, |ui| {
-            ui.add_space(10.0);
             canvas::render_bottom_input_bar(plugin, ui, context, &mut actions);
         });
 
@@ -178,6 +178,12 @@ fn render_page(
                 );
             }
         });
+
+    crate::ui::components::paint_wavy_clip_divider(
+        ui,
+        bottom_panel.response.rect.x_range(),
+        bottom_panel.response.rect.min.y,
+    );
 
     actions
 }

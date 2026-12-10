@@ -12,6 +12,7 @@ pub(super) enum UiAction {
     NewImport,
     CreateAndStart,
     Open(String),
+    OpenFolder(String),
     Back,
     Continue(String),
     Pause,
@@ -66,6 +67,9 @@ pub(super) fn apply_action(
         UiAction::Open(id) => {
             controller.search.clear();
             controller.open_meeting(&id);
+        }
+        UiAction::OpenFolder(id) => {
+            controller.open_meeting_folder(&id);
         }
         UiAction::CreateAndStart => {
             if let Some(error) = draft_validation_error(controller, snapshot) {

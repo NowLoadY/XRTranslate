@@ -38,6 +38,44 @@ fn report_error(error: String) {
     }
 }
 
+#[cfg(windows)]
+fn attach_foreground_parent(dialog: rfd::FileDialog) -> rfd::FileDialog {
+    use raw_window_handle::{
+        DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
+        RawWindowHandle, Win32WindowHandle, WindowHandle, WindowsDisplayHandle,
+    };
+    use std::num::NonZeroIsize;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> isize;
+    }
+
+    struct ForegroundOwner(NonZeroIsize);
+    impl HasWindowHandle for ForegroundOwner {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            let raw = RawWindowHandle::Win32(Win32WindowHandle::new(self.0));
+            // SAFETY: The foreground HWND belongs to the active host window while
+            // the modal file dialog is opened on behalf of the user's click.
+            Ok(unsafe { WindowHandle::borrow_raw(raw) })
+        }
+    }
+    impl HasDisplayHandle for ForegroundOwner {
+        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+            let raw = RawDisplayHandle::Windows(WindowsDisplayHandle::new());
+            Ok(unsafe { DisplayHandle::borrow_raw(raw) })
+        }
+    }
+
+    let hwnd = unsafe { GetForegroundWindow() };
+    if let Some(nz) = NonZeroIsize::new(hwnd) {
+        let owner = ForegroundOwner(nz);
+        dialog.set_parent(&owner)
+    } else {
+        dialog
+    }
+}
+
 pub struct FileDialog {
     #[cfg(not(target_os = "android"))]
     native: rfd::FileDialog,
@@ -85,9 +123,13 @@ impl FileDialog {
     pub fn start_pick(self) -> FileRequest {
         #[cfg(not(target_os = "android"))]
         {
+            #[cfg(windows)]
+            let native = attach_foreground_parent(self.native);
+            #[cfg(not(windows))]
+            let native = self.native;
             let (sender, receiver) = mpsc::channel();
             std::thread::spawn(move || {
-                let _ = sender.send(Ok(self.native.pick_file()));
+                let _ = sender.send(Ok(native.pick_file()));
                 if let Some(context) = CONTEXT.lock().unwrap().as_ref() {
                     context.request_repaint();
                 }
@@ -139,9 +181,13 @@ impl FileDialog {
             let id = egui::Id::unique(key);
             if requested && !context.data(|data| data.get_temp::<bool>(id).unwrap_or(false)) {
                 context.data_mut(|data| data.insert_temp(id, true));
+                #[cfg(windows)]
+                let native = attach_foreground_parent(self.native);
+                #[cfg(not(windows))]
+                let native = self.native;
                 let context = context.clone();
                 std::thread::spawn(move || {
-                    let paths = self.native.pick_files();
+                    let paths = native.pick_files();
                     context.data_mut(|data| {
                         data.remove::<bool>(id);
                         if let Some(paths) = paths {
@@ -169,12 +215,16 @@ impl FileDialog {
     ) -> Result<(), String> {
         #[cfg(target_os = "android")]
         let request = bridge::start(self, true);
+        #[cfg(windows)]
+        let native = attach_foreground_parent(self.native);
+        #[cfg(all(not(target_os = "android"), not(windows)))]
+        let native = self.native;
         std::thread::Builder::new()
             .name("document-export".into())
             .spawn(move || {
                 let result = (|| -> Result<(), String> {
                     #[cfg(not(target_os = "android"))]
-                    let path = self.native.save_file();
+                    let path = native.save_file();
                     #[cfg(target_os = "android")]
                     let path = request
                         .receiver

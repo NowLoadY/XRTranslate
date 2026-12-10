@@ -93,7 +93,11 @@ fn append_block(text: &mut String, block: &str, separator: &str) {
     }
 }
 
-pub(super) fn render(app: &crate::XRTranslateApp, ui: &mut egui::Ui, size: f32) {
+pub(super) fn render(
+    app: &crate::XRTranslateApp,
+    ui: &mut egui::Ui,
+    size: f32,
+) -> Option<(String, String, usize, egui::Rect)> {
     let document = Transcript::from_segments(&super::history_segments(app), &app.partial_text);
     render_document(
         ui,
@@ -101,7 +105,7 @@ pub(super) fn render(app: &crate::XRTranslateApp, ui: &mut egui::Ui, size: f32) 
         app.history_display.mode == DisplayMode::Split,
         app.ui_language,
         size,
-    );
+    )
 }
 
 fn render_document(
@@ -110,10 +114,10 @@ fn render_document(
     split: bool,
     language: UiLanguage,
     size: f32,
-) {
+) -> Option<(String, String, usize, egui::Rect)> {
     let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
     if !split {
-        render_pane(
+        return render_pane(
             ui,
             rect,
             &document.bilingual,
@@ -121,7 +125,6 @@ fn render_document(
             language,
             size,
         );
-        return;
     }
 
     let id = ui.make_persistent_id("text_split");
@@ -159,7 +162,7 @@ fn render_document(
         ],
         egui::Stroke::new(3.0, color),
     );
-    render_pane(
+    let a = render_pane(
         ui,
         egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), divider_y)),
         &document.original,
@@ -167,7 +170,7 @@ fn render_document(
         language,
         size,
     );
-    render_pane(
+    let b = render_pane(
         ui,
         egui::Rect::from_min_max(egui::pos2(rect.left(), divider_y + 10.0), rect.max),
         &document.translation,
@@ -175,6 +178,7 @@ fn render_document(
         language,
         size,
     );
+    a.or(b)
 }
 
 #[derive(Clone, Copy, Debug, Hash)]
@@ -201,16 +205,17 @@ fn render_pane(
     pane: Pane,
     language: UiLanguage,
     size: f32,
-) {
+) -> Option<(String, String, usize, egui::Rect)> {
+    let mut lookup_request = None;
     ui.scope_builder(egui::UiBuilder::new().id_salt(egui::IdSalt::new(pane)).max_rect(rect), |ui| {
         ui.set_clip_rect(ui.clip_rect().intersect(rect));
         let id = ui.make_persistent_id("text");
         let snapshot_id = id.with("snapshot");
         let focused = ui.memory(|memory| memory.has_focus(id));
-        let mut paused = focused && (ui.input(|input| input.pointer.primary_down())
-            || egui::TextEdit::load_state(ui.ctx(), id)
-                .and_then(|state| state.cursor.char_range())
-                .is_some_and(|range| !range.is_empty()));
+        let char_range = egui::TextEdit::load_state(ui.ctx(), id)
+            .and_then(|state| state.cursor.char_range())
+            .filter(|range| !range.is_empty());
+        let mut paused = focused && (ui.input(|input| input.pointer.primary_down()) || char_range.is_some());
         let previous = ui.data(|data| data.get_temp::<Arc<str>>(snapshot_id));
         let mut snapshot = previous.filter(|previous| paused || previous.as_ref() == text)
             .unwrap_or_else(|| Arc::from(text));
@@ -227,6 +232,25 @@ fn render_pane(
                     follow = super::toolbar_button(ui, tr(language, "Follow latest"),
                         egui::include_image!("../../../../../../crates/xrtranslate-client-core/resources/icons/chevron-down.svg"), false)
                         .clicked();
+                }
+                if let Some(range) = char_range {
+                    let selected_slice = selected_substring(&snapshot, range);
+                    if !selected_slice.0.trim().is_empty() {
+                        let btn = super::toolbar_button(
+                            ui,
+                            tr(language, "Vocabulary"),
+                            egui::include_image!("../../../../../../crates/xrtranslate-client-core/resources/icons/star.svg"),
+                            false,
+                        );
+                        if btn.clicked() {
+                            lookup_request = Some((
+                                selected_slice.0.trim().to_owned(),
+                                snapshot.to_string(),
+                                selected_slice.1,
+                                btn.rect,
+                            ));
+                        }
+                    }
                 }
             });
         });
@@ -268,6 +292,20 @@ fn render_pane(
             data.insert_temp(id.with("away"), output.state.clamped_offset().y + output.inner_rect.height() + 2.0 < output.content_size.y);
         });
     });
+    lookup_request
+}
+
+fn selected_substring(text: &str, range: egui::text::CCursorRange) -> (&str, usize) {
+    let [min, max] = range.sorted_cursors();
+    let start = text
+        .char_indices()
+        .nth(min.index.into())
+        .map_or(text.len(), |(byte, _)| byte);
+    let end = text
+        .char_indices()
+        .nth(max.index.into())
+        .map_or(text.len(), |(byte, _)| byte);
+    (&text[start..end], start)
 }
 
 #[cfg(test)]

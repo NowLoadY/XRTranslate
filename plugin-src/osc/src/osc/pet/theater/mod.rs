@@ -10,7 +10,7 @@ mod stories;
 mod tests;
 mod world;
 
-use super::{PetSettings, REFRESH_INTERVAL};
+use super::{AvatarPreset, PetMood, PetSettings, PetStyle, REFRESH_INTERVAL, avatar::AvatarStage};
 use actions::{Outcome, Running};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use stories::Story;
@@ -29,6 +29,7 @@ struct Goal {
 pub(crate) struct Theater {
     cast: Cast,
     world: World,
+    avatar: AvatarStage,
     recent: [Option<Story>; 4],
     goal: Option<Goal>,
     random: u64,
@@ -57,6 +58,7 @@ impl Theater {
         Self {
             cast: [None; 2],
             world: World::default(),
+            avatar: AvatarStage::new(seed, PetMood::Natural, AvatarPreset::Female),
             recent: [None; 4],
             goal: None,
             random: seed.max(1),
@@ -83,6 +85,7 @@ impl Theater {
     }
     pub fn pause(&mut self) {
         self.last_visible = None;
+        self.avatar.pause();
     }
 
     fn roll(&mut self) -> u64 {
@@ -131,6 +134,19 @@ impl Theater {
         music: bool,
         now: Instant,
     ) -> Option<String> {
+        if let Some(avatar_settings) = self
+            .cast
+            .iter()
+            .flatten()
+            .copied()
+            .find(|settings| settings.style == PetStyle::DigitalAvatar)
+        {
+            let rendered = self
+                .avatar
+                .render(avatar_settings, budget, lines, music, now)?;
+            self.rendered = true;
+            return Some(rendered);
+        }
         let width = stage::width(budget, lines)?;
         let actors = self.cast.iter().flatten().count();
         // Two full faces and an interaction need the full stage. Fall back to

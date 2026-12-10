@@ -2,28 +2,10 @@ use super::{Action, Archive, Capabilities, Page, UiLanguage, components, egui, t
 use xrtranslate_client_core::{bookmarks::import_rows, file_dialog::FileDialog};
 use xrtranslate_engine::language::{LANGUAGES, SupportedLanguage};
 
-pub(super) struct AddDraft {
-    pub folder: i64,
-    pub source: String,
-    pub translated: String,
-    pub languages: [SupportedLanguage; 2],
-    pub focused: bool,
-}
-
-impl AddDraft {
-    pub(super) fn new(folder: i64, cap: &Capabilities) -> Self {
-        let [source, target] = default_languages(&cap.source_language, &cap.target_language);
-        Self {
-            folder,
-            source: String::new(),
-            translated: String::new(),
-            languages: [source, target],
-            focused: false,
-        }
-    }
-}
-
-fn default_languages(source_language: &str, target_language: &str) -> [SupportedLanguage; 2] {
+pub(super) fn default_languages(
+    source_language: &str,
+    target_language: &str,
+) -> [SupportedLanguage; 2] {
     let en = SupportedLanguage::parse("en").unwrap();
     let zh = SupportedLanguage::parse("zh").unwrap();
     let target = target_language
@@ -186,130 +168,6 @@ impl Page {
             self.import = Some(draft);
         }
     }
-
-    pub(super) fn show_add_word(
-        &mut self,
-        ctx: &egui::Context,
-        archive: &Archive,
-        language: UiLanguage,
-    ) {
-        let Some(mut draft) = self.add_word.take() else {
-            return;
-        };
-        let busy = self.pending.is_some();
-        let submit = std::cell::Cell::new(false);
-        let mut cancel = false;
-        let ready = std::cell::Cell::new(false);
-        let close = crate::ui::modal::dialog_with_width(
-            ctx,
-            egui::Id::unique("wordbook_add_word"),
-            language,
-            tr(language, "Add word"),
-            420.0,
-            |ui| {
-                ui.add_enabled_ui(!busy, |ui| {
-                    if self.folders.len() > 1 {
-                        wordbook_picker(
-                            ui,
-                            "wordbook_add_folder",
-                            &mut draft.folder,
-                            &self.folders,
-                            language,
-                        );
-                        ui.add_space(6.0);
-                    }
-                    language_pair_picker(ui, "wordbook_add_lang", &mut draft.languages, language);
-                    ui.add_space(8.0);
-                    ui.label(
-                        egui::RichText::new(tr(language, "Word or short phrase"))
-                            .size(12.5)
-                            .color(crate::ui::theme::text_normal()),
-                    );
-                    let source_resp =
-                        components::input_field(ui, &mut draft.source, tr(language, "Word or short phrase"));
-                    if !draft.focused {
-                        source_resp.request_focus();
-                        draft.focused = true;
-                    }
-                    ui.add_space(8.0);
-                    ui.label(
-                        egui::RichText::new(tr(language, "Optional translation"))
-                            .size(12.5)
-                            .color(crate::ui::theme::text_normal()),
-                    );
-                    components::text_edit_ui(
-                        ui,
-                        "wordbook_add_translation",
-                        egui::TextEdit::multiline(&mut draft.translated)
-                            .desired_rows(2)
-                            .desired_width(ui.available_width())
-                            .hint_text(tr(language, "Optional translation")),
-                    );
-                    let trimmed = draft.source.trim();
-                    let valid = xrtranslate_client_core::bookmarks::can_save(trimmed);
-                    if !trimmed.is_empty() && !valid {
-                        ui.add_space(4.0);
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            tr(language, "Vocabulary is available for words and short phrases."),
-                        );
-                    }
-                    if let Some(error) = &self.error {
-                        ui.colored_label(ui.visuals().error_fg_color, error);
-                    }
-                    ready.set(valid);
-                    let source_submit = source_resp.has_focus() || source_resp.lost_focus();
-                    if valid
-                        && !egui::Popup::is_any_open(ui.ctx())
-                        && ui.input_mut(|input| {
-                            (source_submit
-                                && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
-                                || input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
-                        })
-                    {
-                        submit.set(true);
-                    }
-                });
-            },
-            |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if components::primary_button_enabled(
-                        ui,
-                        tr(language, "Save"),
-                        !busy && ready.get(),
-                    )
-                    .clicked()
-                    {
-                        submit.set(true);
-                    }
-                    cancel =
-                        components::secondary_button_enabled(ui, tr(language, "Cancel"), !busy)
-                            .clicked();
-                });
-            },
-        );
-        let close = close || cancel;
-        if submit.get() {
-            self.folder = draft.folder;
-            let entry = crate::archive::vocabulary::Entry {
-                source: draft.source.trim().to_owned(),
-                translated: draft.translated.trim().to_owned(),
-                source_lang: draft.languages[0].code().to_owned(),
-                target_lang: draft.languages[1].code().to_owned(),
-            };
-            self.request(
-                Action::Add {
-                    folder: draft.folder,
-                    entry,
-                },
-                archive,
-                ctx,
-            );
-        }
-        if !close || self.pending.is_some() {
-            self.add_word = Some(draft);
-        }
-    }
 }
 
 fn wordbook_picker(
@@ -382,74 +240,5 @@ mod tests {
         let [source, target] = default_languages("en", "en");
         assert_eq!(source.code(), "zh");
         assert_eq!(target.code(), "en");
-    }
-
-    #[test]
-    fn show_add_word_handles_text_input_and_enter_without_deadlock() {
-        let ctx = egui::Context::default();
-        xrtranslate_client_core::ui::configure_surface(
-            &ctx,
-            &serde_json::json!({"theme": "light"}),
-        );
-        let archive = Archive::for_test();
-        let mut page = Page::default();
-        page.add_word = Some(AddDraft {
-            folder: 0,
-            source: String::new(),
-            translated: String::new(),
-            languages: default_languages("en", "zh"),
-            focused: false,
-        });
-
-        let run_frame = |page: &mut Page, events: Vec<egui::Event>| {
-            let raw = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(800.0, 600.0),
-                )),
-                focused: true,
-                events,
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(raw, |root| {
-                page.show_add_word(root.ctx(), &archive, UiLanguage::English);
-            });
-            out.textures_delta.clear();
-        };
-
-        // Frame 1: opens modal and focuses the word input field.
-        run_frame(&mut page, Vec::new());
-        assert!(page.add_word.is_some());
-        assert!(page.pending.is_none());
-
-        // Frame 2: typing text makes `valid == true` and exercises `ui.input_mut(...)`.
-        run_frame(&mut page, vec![egui::Event::Text("serendipity".into())]);
-        assert_eq!(
-            page.add_word.as_ref().map(|d| d.source.as_str()),
-            Some("serendipity")
-        );
-        assert!(page.pending.is_none());
-
-        // Frame 3: pressing Enter in the singleline word field submits `Action::Add`.
-        run_frame(
-            &mut page,
-            vec![
-                egui::Event::Key {
-                    key: egui::Key::Enter,
-                    physical_key: Some(egui::Key::Enter),
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-                egui::Event::Key {
-                    key: egui::Key::Enter,
-                    physical_key: Some(egui::Key::Enter),
-                    pressed: false,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-        assert!(page.pending.is_some());
     }
 }

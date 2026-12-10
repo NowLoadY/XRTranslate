@@ -82,14 +82,14 @@ pub fn render(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
         return;
     }
 
-    egui::Panel::bottom("translation_text_composer")
+    let bottom_panel = egui::Panel::bottom("translation_text_composer")
         .show_separator_line(false)
         .frame(egui::Frame::new().inner_margin(egui::Margin {
+            top: 8,
             bottom: 8,
             ..egui::Margin::ZERO
         }))
         .show(ui, |ui| {
-            ui.add_space(10.0);
             app.render_text_composer(ui);
         });
 
@@ -97,6 +97,12 @@ pub fn render(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
         .id_salt("translation_page_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| render_content(app, ui));
+
+    components::paint_wavy_clip_divider(
+        ui,
+        bottom_panel.response.rect.x_range(),
+        bottom_panel.response.rect.min.y,
+    );
 }
 
 fn render_content(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
@@ -289,10 +295,17 @@ fn render_translation_controls(app: &mut crate::XRTranslateApp, ui: &mut egui::U
             details
         });
         crate::ui::layout::flow_row(ui, |ui| {
-            for source in CaptureSource::Both.routes() {
-                if app.input_control_visible(*source, true) {
-                    render_capture_control(app, ui, *source);
-                }
+            render_capture_control(app, ui, CaptureSource::Microphone);
+            if crate::AudioSystem::supports_system_audio() {
+                let system_audio_available = !app.loopback_devices.is_empty()
+                    || !app.audio_applications.is_empty()
+                    || matches!(
+                        &app.system_audio_input,
+                        crate::SystemAudioInputSelection::Application { .. }
+                    );
+                ui.add_enabled_ui(system_audio_available, |ui| {
+                    render_capture_control(app, ui, CaptureSource::SystemAudio);
+                });
             }
         });
         let mic_silence_age = app.microphone_silence.alert_age(Instant::now());
@@ -301,72 +314,7 @@ fn render_translation_controls(app: &mut crate::XRTranslateApp, ui: &mut egui::U
             render_capture_device_selector(app, ui, CaptureSource::Microphone, mic_silence_age);
         }
         details.show_body_unindented(ui, |ui| {
-            ui.add_space(14.0);
-            crate::ui::layout::flow_row(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(crate::i18n::tr(app.ui_language, "Source:"))
-                        .color(crate::ui::theme::text_strong())
-                        .strong(),
-                );
-                let previous_source = app.capture_source;
-                let selected_source_text = match (&app.capture_source, &app.system_audio_input) {
-                    (
-                        CaptureSource::SystemAudio,
-                        crate::SystemAudioInputSelection::Application { application },
-                    ) => format!(
-                        "{} · {}",
-                        crate::i18n::tr(app.ui_language, "Application audio"),
-                        application.display_name
-                    ),
-                    (
-                        CaptureSource::Both,
-                        crate::SystemAudioInputSelection::Application { application },
-                    ) => format!(
-                        "{} · {}",
-                        crate::i18n::tr(app.ui_language, "Both"),
-                        application.display_name
-                    ),
-                    (CaptureSource::Microphone, _) => {
-                        crate::i18n::tr(app.ui_language, "Microphone").to_owned()
-                    }
-                    (CaptureSource::SystemAudio, _) => {
-                        crate::i18n::tr(app.ui_language, "System Audio").to_owned()
-                    }
-                    (CaptureSource::Both, _) => crate::i18n::tr(app.ui_language, "Both").to_owned(),
-                };
-                components::combobox_ui(ui, "capture_source", selected_source_text, |ui| {
-                    components::selectable_value(
-                        ui,
-                        &mut app.capture_source,
-                        CaptureSource::Microphone,
-                        crate::i18n::tr(app.ui_language, "Microphone"),
-                    );
-                    let system_audio_available = !app.loopback_devices.is_empty()
-                        || !app.audio_applications.is_empty()
-                        || matches!(
-                            &app.system_audio_input,
-                            crate::SystemAudioInputSelection::Application { .. }
-                        );
-                    ui.add_enabled_ui(system_audio_available, |ui| {
-                        components::selectable_value(
-                            ui,
-                            &mut app.capture_source,
-                            CaptureSource::SystemAudio,
-                            crate::i18n::tr(app.ui_language, "System Audio"),
-                        );
-                        components::selectable_value(
-                            ui,
-                            &mut app.capture_source,
-                            CaptureSource::Both,
-                            crate::i18n::tr(app.ui_language, "Both"),
-                        );
-                    });
-                });
-                if app.capture_source != previous_source {
-                    app.switch_capture_source(previous_source);
-                }
-            });
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             render_input_channels(app, ui, |app, ui, source| {
                 let alert_age = (source == CaptureSource::Microphone)
                     .then_some(mic_silence_age)

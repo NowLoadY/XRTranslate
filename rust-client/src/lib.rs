@@ -3691,6 +3691,19 @@ impl XRTranslateApp {
         if !enabled {
             self.reset_input_level(source);
         }
+        let next_source = match (self.microphone_enabled, self.system_audio_enabled) {
+            (true, true) => Some(CaptureSource::Both),
+            (true, false) => Some(CaptureSource::Microphone),
+            (false, true) => Some(CaptureSource::SystemAudio),
+            (false, false) => None,
+        };
+        if let Some(next_source) = next_source
+            && next_source != self.capture_source
+        {
+            let previous = self.capture_source;
+            self.capture_source = next_source;
+            self.switch_capture_source(previous);
+        }
     }
 
     fn set_system_audio_enabled(&mut self, enabled: bool, ctx: Option<egui::Context>) {
@@ -4697,12 +4710,12 @@ impl XRTranslateApp {
     }
 
     fn apply_language_route(&mut self) {
+        self.save_settings();
         let Some(selection) = self.select_host_languages() else {
             return;
         };
         self.dismiss_text_result();
         self.active_languages = Some(selection);
-        self.save_settings();
         for task in self
             .audio_tasks
             .iter_mut()

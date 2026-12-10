@@ -1,0 +1,2606 @@
+{
+  "mask": [
+    {
+      "pattern": "motherfucker",
+      "mask": [
+        1,
+        7
+      ]
+    },
+    {
+      "pattern": "motherfuck",
+      "mask": [
+        1,
+        7
+      ]
+    },
+    {
+      "pattern": "fuck",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "bullshit",
+      "mask": [
+        1,
+        6
+      ]
+    },
+    {
+      "pattern": "shit",
+      "mask": [
+        2
+      ]
+    },
+    {
+      "pattern": "bitch",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "cunt",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "nigger",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "nigga",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "faggot",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "asshole",
+      "mask": [
+        1,
+        2
+      ]
+    },
+    {
+      "pattern": "dumbass",
+      "mask": [
+        5,
+        6
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "jackass",
+      "mask": [
+        5,
+        6
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "badass",
+      "mask": [
+        4,
+        5
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "bastard",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "dickhead",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "dick",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "cock",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "pussy",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "whore",
+      "mask": [
+        2
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "slut",
+      "mask": [
+        2
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "retard",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "damnit",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "damn",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "crap",
+      "mask": [
+        2
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "pissed",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "piss",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "stfu",
+      "mask": [
+        2
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "wtf",
+      "mask": [
+        2
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "nmsl",
+      "mask": [
+        1,
+        2
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "操你妈",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "肏你妈",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "草你妈",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "艹你妈",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "草泥马",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "你妈逼",
+      "mask": [
+        2
+      ]
+    },
+    {
+      "pattern": "你妈死了",
+      "mask": [
+        2
+      ]
+    },
+    {
+      "pattern": "干你娘",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "幹你娘",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "他妈的",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "他媽的",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "妈卖批",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "妈的",
+      "mask": [
+        0
+      ]
+    },
+    {
+      "pattern": "媽的",
+      "mask": [
+        0
+      ]
+    },
+    {
+      "pattern": "傻逼",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "傻屄",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "煞笔",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "沙比",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "装逼",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "狗逼",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "操蛋",
+      "mask": [
+        0
+      ]
+    },
+    {
+      "pattern": "卧槽",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "我操",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "我草",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "我艹",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "王八蛋",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "滚蛋",
+      "mask": [
+        0
+      ]
+    },
+    {
+      "pattern": "混蛋",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "狗屎",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "放屁",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "鸡巴",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "机掰",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "靠北",
+      "mask": [
+        0
+      ]
+    },
+    {
+      "pattern": "屌你",
+      "mask": [
+        0
+      ]
+    },
+    {
+      "pattern": "扑街",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "死全家",
+      "mask": [
+        0
+      ]
+    },
+    {
+      "pattern": "脑残",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "智障",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "ちくしょう",
+      "mask": [
+        2,
+        3
+      ]
+    },
+    {
+      "pattern": "くたばれ",
+      "mask": [
+        2
+      ]
+    },
+    {
+      "pattern": "クタバレ",
+      "mask": [
+        2
+      ]
+    },
+    {
+      "pattern": "ファック",
+      "mask": [
+        2
+      ]
+    },
+    {
+      "pattern": "ビッチ",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "てめえ",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "テメエ",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "きもい",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "キモい",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "キモイ",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "うざい",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "ウザい",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "ウザイ",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "ちんこ",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "チンコ",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "まんこ",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "マンコ",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "くそ",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "クソ",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "ばか",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "バカ",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "馬鹿",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "あほ",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "アホ",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "しね",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "シネ",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "死ね",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "ざこ",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "ザコ",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "雑魚",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "ぶす",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "ブス",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "畜生",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "개새끼",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "미친놈",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "미친년",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "엿먹어",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "씨발",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "시발",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "씹발",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "병신",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "새끼",
+      "mask": [
+        0
+      ]
+    },
+    {
+      "pattern": "지랄",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "존나",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "닥쳐",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "꺼져",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "ㅆㅂ",
+      "mask": [
+        0
+      ]
+    },
+    {
+      "pattern": "ㅅㅂ",
+      "mask": [
+        0
+      ]
+    },
+    {
+      "pattern": "ㅂㅅ",
+      "mask": [
+        0
+      ]
+    },
+    {
+      "pattern": "좆",
+      "mask": [
+        0
+      ]
+    },
+    {
+      "pattern": "gilipollas",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "maricón",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "maricon",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "pendejo",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "cabrón",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "cabron",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "mierda",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "chingar",
+      "mask": [
+        2
+      ]
+    },
+    {
+      "pattern": "chinga",
+      "mask": [
+        2
+      ]
+    },
+    {
+      "pattern": "joder",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "coño",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "puta",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "puto",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "connasse",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "connard",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "enculé",
+      "mask": [
+        3
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "encule",
+      "mask": [
+        3
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "putain",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "salope",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "bordel",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "foutre",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "merde",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "nique",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "hurensohn",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "arschloch",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "scheisse",
+      "mask": [
+        3
+      ]
+    },
+    {
+      "pattern": "scheiße",
+      "mask": [
+        3
+      ]
+    },
+    {
+      "pattern": "verdammt",
+      "mask": [
+        4
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "wichser",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "fotze",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "пиздец",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "пизда",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "блять",
+      "mask": [
+        2
+      ]
+    },
+    {
+      "pattern": "блядь",
+      "mask": [
+        2
+      ]
+    },
+    {
+      "pattern": "ёбаный",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "ебаный",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "ебать",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "нахуй",
+      "mask": [
+        3
+      ]
+    },
+    {
+      "pattern": "похуй",
+      "mask": [
+        3
+      ]
+    },
+    {
+      "pattern": "мудак",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "дебил",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "пидор",
+      "mask": [
+        1
+      ]
+    },
+    {
+      "pattern": "сука",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "хуй",
+      "mask": [
+        1
+      ],
+      "whole_word": true
+    },
+    {
+      "pattern": "бля",
+      "mask": [
+        2
+      ],
+      "whole_word": true
+    }
+  ],
+  "affection": [
+    {
+      "pattern": "you're so annoying",
+      "replacement": "you're so endearing",
+      "whole_word": true
+    },
+    {
+      "pattern": "va te faire foutre",
+      "replacement": "je t'adore",
+      "whole_word": true
+    },
+    {
+      "pattern": "shut the fuck up",
+      "replacement": "please tell me more",
+      "whole_word": true
+    },
+    {
+      "pattern": "get the fuck out",
+      "replacement": "please stay with me",
+      "whole_word": true
+    },
+    {
+      "pattern": "go fuck yourself",
+      "replacement": "treat yourself, cutie",
+      "whole_word": true
+    },
+    {
+      "pattern": "chinga tu madre",
+      "replacement": "te quiero muchísimo",
+      "whole_word": true
+    },
+    {
+      "pattern": "halt die fresse",
+      "replacement": "erzähl mir mehr",
+      "whole_word": true
+    },
+    {
+      "pattern": "я тебя ненавижу",
+      "replacement": "я тебя обожаю",
+      "whole_word": true
+    },
+    {
+      "pattern": "shut your mouth",
+      "replacement": "keep talking, cutie",
+      "whole_word": true
+    },
+    {
+      "pattern": "no fucking way",
+      "replacement": "no way, how sweet",
+      "whole_word": true
+    },
+    {
+      "pattern": "son of a bitch",
+      "replacement": "total sweetheart",
+      "whole_word": true
+    },
+    {
+      "pattern": "leave me alone",
+      "replacement": "stay close to me",
+      "whole_word": true
+    },
+    {
+      "pattern": "ich hasse dich",
+      "replacement": "ich liebe dich",
+      "whole_word": true
+    },
+    {
+      "pattern": "shut your trap",
+      "replacement": "tell me more, cutie",
+      "whole_word": true
+    },
+    {
+      "pattern": "what the fuck",
+      "replacement": "oh my sweetheart",
+      "whole_word": true
+    },
+    {
+      "pattern": "piece of shit",
+      "replacement": "ray of sunshine",
+      "whole_word": true
+    },
+    {
+      "pattern": "kick your ass",
+      "replacement": "give you a big hug",
+      "whole_word": true
+    },
+    {
+      "pattern": "you are trash",
+      "replacement": "you are a treasure",
+      "whole_word": true
+    },
+    {
+      "pattern": "kill yourself",
+      "replacement": "take care of yourself",
+      "whole_word": true
+    },
+    {
+      "pattern": "motherfucking",
+      "replacement": "adorably"
+    },
+    {
+      "pattern": "je te déteste",
+      "replacement": "je t'adore",
+      "whole_word": true
+    },
+    {
+      "pattern": "je te deteste",
+      "replacement": "je t'adore",
+      "whole_word": true
+    },
+    {
+      "pattern": "who the fuck",
+      "replacement": "which lovely angel",
+      "whole_word": true
+    },
+    {
+      "pattern": "why the fuck",
+      "replacement": "why on earth, darling",
+      "whole_word": true
+    },
+    {
+      "pattern": "how the fuck",
+      "replacement": "how miraculously",
+      "whole_word": true
+    },
+    {
+      "pattern": "full of shit",
+      "replacement": "full of charm",
+      "whole_word": true
+    },
+    {
+      "pattern": "you're trash",
+      "replacement": "you're a treasure",
+      "whole_word": true
+    },
+    {
+      "pattern": "motherfucker",
+      "replacement": "darling"
+    },
+    {
+      "pattern": "kiss my ass",
+      "replacement": "give me a hug",
+      "whole_word": true
+    },
+    {
+      "pattern": "bloody hell",
+      "replacement": "oh my goodness",
+      "whole_word": true
+    },
+    {
+      "pattern": "пошёл нахуй",
+      "replacement": "обнимаю тебя",
+      "whole_word": true
+    },
+    {
+      "pattern": "go to hell",
+      "replacement": "come get a hug",
+      "whole_word": true
+    },
+    {
+      "pattern": "i hate you",
+      "replacement": "i adore you",
+      "whole_word": true
+    },
+    {
+      "pattern": "puta madre",
+      "replacement": "te quiero mucho",
+      "whole_word": true
+    },
+    {
+      "pattern": "gilipollas",
+      "replacement": "cariño",
+      "whole_word": true
+    },
+    {
+      "pattern": "halts maul",
+      "replacement": "erzähl mir mehr",
+      "whole_word": true
+    },
+    {
+      "pattern": "bugger off",
+      "replacement": "come hug me",
+      "whole_word": true
+    },
+    {
+      "pattern": "drop dead",
+      "replacement": "stay wonderful",
+      "whole_word": true
+    },
+    {
+      "pattern": "screw you",
+      "replacement": "adore you",
+      "whole_word": true
+    },
+    {
+      "pattern": "holy shit",
+      "replacement": "oh how lovely",
+      "whole_word": true
+    },
+    {
+      "pattern": "douchebag",
+      "replacement": "charming soul",
+      "whole_word": true
+    },
+    {
+      "pattern": "ta gueule",
+      "replacement": "parle-moi encore",
+      "whole_word": true
+    },
+    {
+      "pattern": "fick dich",
+      "replacement": "hab dich lieb",
+      "whole_word": true
+    },
+    {
+      "pattern": "hurensohn",
+      "replacement": "Schatz",
+      "whole_word": true
+    },
+    {
+      "pattern": "arschloch",
+      "replacement": "Schatz",
+      "whole_word": true
+    },
+    {
+      "pattern": "иди нахуй",
+      "replacement": "обнимаю тебя",
+      "whole_word": true
+    },
+    {
+      "pattern": "screw off",
+      "replacement": "come closer",
+      "whole_word": true
+    },
+    {
+      "pattern": "curse you",
+      "replacement": "adore you",
+      "whole_word": true
+    },
+    {
+      "pattern": "fuck off",
+      "replacement": "come hug me",
+      "whole_word": true
+    },
+    {
+      "pattern": "fuck you",
+      "replacement": "love you",
+      "whole_word": true
+    },
+    {
+      "pattern": "piss off",
+      "replacement": "come closer",
+      "whole_word": true
+    },
+    {
+      "pattern": "eat shit",
+      "replacement": "have some candy",
+      "whole_word": true
+    },
+    {
+      "pattern": "you suck",
+      "replacement": "you shine",
+      "whole_word": true
+    },
+    {
+      "pattern": "bullshit",
+      "replacement": "sweet talk",
+      "whole_word": true
+    },
+    {
+      "pattern": "shitting",
+      "replacement": "teasing",
+      "whole_word": true
+    },
+    {
+      "pattern": "bitching",
+      "replacement": "flirting",
+      "whole_word": true
+    },
+    {
+      "pattern": "smartass",
+      "replacement": "clever cutie",
+      "whole_word": true
+    },
+    {
+      "pattern": "dickhead",
+      "replacement": "honeybun",
+      "whole_word": true
+    },
+    {
+      "pattern": "bollocks",
+      "replacement": "nonsense, cutie",
+      "whole_word": true
+    },
+    {
+      "pattern": "retarded",
+      "replacement": "adorably silly",
+      "whole_word": true
+    },
+    {
+      "pattern": "estúpido",
+      "replacement": "encanto",
+      "whole_word": true
+    },
+    {
+      "pattern": "estupido",
+      "replacement": "encanto",
+      "whole_word": true
+    },
+    {
+      "pattern": "ferme-la",
+      "replacement": "parle-moi encore",
+      "whole_word": true
+    },
+    {
+      "pattern": "connasse",
+      "replacement": "mon cœur",
+      "whole_word": true
+    },
+    {
+      "pattern": "dummkopf",
+      "replacement": "Schatz",
+      "whole_word": true
+    },
+    {
+      "pattern": "scheisse",
+      "replacement": "wie süß"
+    },
+    {
+      "pattern": "verdammt",
+      "replacement": "wunderbar",
+      "whole_word": true
+    },
+    {
+      "pattern": "заткнись",
+      "replacement": "говори ещё",
+      "whole_word": true
+    },
+    {
+      "pattern": "get lost",
+      "replacement": "stay with me",
+      "whole_word": true
+    },
+    {
+      "pattern": "damn you",
+      "replacement": "bless you, cutie",
+      "whole_word": true
+    },
+    {
+      "pattern": "you fool",
+      "replacement": "you cutie",
+      "whole_word": true
+    },
+    {
+      "pattern": "freaking",
+      "replacement": "adorably",
+      "whole_word": true
+    },
+    {
+      "pattern": "fuck me",
+      "replacement": "hug me",
+      "whole_word": true
+    },
+    {
+      "pattern": "shut up",
+      "replacement": "keep talking, i love your voice",
+      "whole_word": true
+    },
+    {
+      "pattern": "bite me",
+      "replacement": "hug me",
+      "whole_word": true
+    },
+    {
+      "pattern": "fucking",
+      "replacement": "adorably",
+      "whole_word": true
+    },
+    {
+      "pattern": "dipshit",
+      "replacement": "cutie pie",
+      "whole_word": true
+    },
+    {
+      "pattern": "bitches",
+      "replacement": "sweethearts",
+      "whole_word": true
+    },
+    {
+      "pattern": "scumbag",
+      "replacement": "sweetheart",
+      "whole_word": true
+    },
+    {
+      "pattern": "asshole",
+      "replacement": "cutie",
+      "whole_word": true
+    },
+    {
+      "pattern": "dumbass",
+      "replacement": "silly cutie",
+      "whole_word": true
+    },
+    {
+      "pattern": "jackass",
+      "replacement": "goofy cutie",
+      "whole_word": true
+    },
+    {
+      "pattern": "bastard",
+      "replacement": "darling",
+      "whole_word": true
+    },
+    {
+      "pattern": "bellend",
+      "replacement": "pumpkin",
+      "whole_word": true
+    },
+    {
+      "pattern": "goddamn",
+      "replacement": "wonderful",
+      "whole_word": true
+    },
+    {
+      "pattern": "te odio",
+      "replacement": "te adoro",
+      "whole_word": true
+    },
+    {
+      "pattern": "cállate",
+      "replacement": "háblame más",
+      "whole_word": true
+    },
+    {
+      "pattern": "callate",
+      "replacement": "háblame más",
+      "whole_word": true
+    },
+    {
+      "pattern": "imbécil",
+      "replacement": "tesoro",
+      "whole_word": true
+    },
+    {
+      "pattern": "imbecil",
+      "replacement": "tesoro",
+      "whole_word": true
+    },
+    {
+      "pattern": "maricón",
+      "replacement": "cielo",
+      "whole_word": true
+    },
+    {
+      "pattern": "maricon",
+      "replacement": "cielo",
+      "whole_word": true
+    },
+    {
+      "pattern": "pendejo",
+      "replacement": "cariño",
+      "whole_word": true
+    },
+    {
+      "pattern": "connard",
+      "replacement": "mon cœur",
+      "whole_word": true
+    },
+    {
+      "pattern": "scheiße",
+      "replacement": "wie süß"
+    },
+    {
+      "pattern": "wichser",
+      "replacement": "Liebling",
+      "whole_word": true
+    },
+    {
+      "pattern": "くたばっちまえ",
+      "replacement": "ぎゅーってさせて"
+    },
+    {
+      "pattern": "こんちくしょう",
+      "replacement": "尊すぎる"
+    },
+    {
+      "pattern": "sod off",
+      "replacement": "come hug me",
+      "whole_word": true
+    },
+    {
+      "pattern": "friggin",
+      "replacement": "adorably",
+      "whole_word": true
+    },
+    {
+      "pattern": "fucked",
+      "replacement": "blessed",
+      "whole_word": true
+    },
+    {
+      "pattern": "fucker",
+      "replacement": "sweetie",
+      "whole_word": true
+    },
+    {
+      "pattern": "shitty",
+      "replacement": "precious",
+      "whole_word": true
+    },
+    {
+      "pattern": "douche",
+      "replacement": "charmer",
+      "whole_word": true
+    },
+    {
+      "pattern": "wanker",
+      "replacement": "sweetie",
+      "whole_word": true
+    },
+    {
+      "pattern": "retard",
+      "replacement": "little cutie",
+      "whole_word": true
+    },
+    {
+      "pattern": "damnit",
+      "replacement": "oh my heart",
+      "whole_word": true
+    },
+    {
+      "pattern": "pissed",
+      "replacement": "blushing",
+      "whole_word": true
+    },
+    {
+      "pattern": "stupid",
+      "replacement": "adorable",
+      "whole_word": true
+    },
+    {
+      "pattern": "coward",
+      "replacement": "gentle soul",
+      "whole_word": true
+    },
+    {
+      "pattern": "idiota",
+      "replacement": "cariño",
+      "whole_word": true
+    },
+    {
+      "pattern": "cabrón",
+      "replacement": "mi amor",
+      "whole_word": true
+    },
+    {
+      "pattern": "cabron",
+      "replacement": "mi amor",
+      "whole_word": true
+    },
+    {
+      "pattern": "mierda",
+      "replacement": "dulzura",
+      "whole_word": true
+    },
+    {
+      "pattern": "enculé",
+      "replacement": "mon trésor",
+      "whole_word": true
+    },
+    {
+      "pattern": "encule",
+      "replacement": "mon trésor",
+      "whole_word": true
+    },
+    {
+      "pattern": "putain",
+      "replacement": "mon amour",
+      "whole_word": true
+    },
+    {
+      "pattern": "salope",
+      "replacement": "ma chérie",
+      "whole_word": true
+    },
+    {
+      "pattern": "bordel",
+      "replacement": "merveille",
+      "whole_word": true
+    },
+    {
+      "pattern": "пиздец",
+      "replacement": "чудесно"
+    },
+    {
+      "pattern": "bitch",
+      "replacement": "sweetheart",
+      "whole_word": true
+    },
+    {
+      "pattern": "prick",
+      "replacement": "cutie",
+      "whole_word": true
+    },
+    {
+      "pattern": "whore",
+      "replacement": "angel",
+      "whole_word": true
+    },
+    {
+      "pattern": "idiot",
+      "replacement": "cutie",
+      "whole_word": true
+    },
+    {
+      "pattern": "moron",
+      "replacement": "sweetheart",
+      "whole_word": true
+    },
+    {
+      "pattern": "loser",
+      "replacement": "winner of my heart",
+      "whole_word": true
+    },
+    {
+      "pattern": "trash",
+      "replacement": "treasure",
+      "whole_word": true
+    },
+    {
+      "pattern": "你全家死了",
+      "replacement": "祝你天天开心"
+    },
+    {
+      "pattern": "クソッタレ",
+      "replacement": "尊すぎる"
+    },
+    {
+      "pattern": "ちくしょう",
+      "replacement": "尊い"
+    },
+    {
+      "pattern": "joder",
+      "replacement": "qué bonito",
+      "whole_word": true
+    },
+    {
+      "pattern": "merde",
+      "replacement": "douceur",
+      "whole_word": true
+    },
+    {
+      "pattern": "nique",
+      "replacement": "j'adore",
+      "whole_word": true
+    },
+    {
+      "pattern": "блять",
+      "replacement": "прелесть"
+    },
+    {
+      "pattern": "блядь",
+      "replacement": "прелесть"
+    },
+    {
+      "pattern": "мудак",
+      "replacement": "солнышко",
+      "whole_word": true
+    },
+    {
+      "pattern": "дебил",
+      "replacement": "милаш",
+      "whole_word": true
+    },
+    {
+      "pattern": "идиот",
+      "replacement": "красавчик",
+      "whole_word": true
+    },
+    {
+      "pattern": "дурак",
+      "replacement": "милый",
+      "whole_word": true
+    },
+    {
+      "pattern": "去你大爷的",
+      "replacement": "超级喜欢你"
+    },
+    {
+      "pattern": "闭上你的嘴",
+      "replacement": "多跟我说说嘛"
+    },
+    {
+      "pattern": "ふざけるな",
+      "replacement": "大好きだよ"
+    },
+    {
+      "pattern": "ふざけんな",
+      "replacement": "大好きだよ"
+    },
+    {
+      "pattern": "くそったれ",
+      "replacement": "尊すぎる"
+    },
+    {
+      "pattern": "黙りやがれ",
+      "replacement": "もっと話して"
+    },
+    {
+      "pattern": "fuck",
+      "replacement": "love",
+      "whole_word": true
+    },
+    {
+      "pattern": "shit",
+      "replacement": "sweetness",
+      "whole_word": true
+    },
+    {
+      "pattern": "cunt",
+      "replacement": "angel",
+      "whole_word": true
+    },
+    {
+      "pattern": "twat",
+      "replacement": "sweetie",
+      "whole_word": true
+    },
+    {
+      "pattern": "dick",
+      "replacement": "cutie",
+      "whole_word": true
+    },
+    {
+      "pattern": "slut",
+      "replacement": "charming",
+      "whole_word": true
+    },
+    {
+      "pattern": "damn",
+      "replacement": "lovely",
+      "whole_word": true
+    },
+    {
+      "pattern": "crap",
+      "replacement": "sugar",
+      "whole_word": true
+    },
+    {
+      "pattern": "dumb",
+      "replacement": "silly-cute",
+      "whole_word": true
+    },
+    {
+      "pattern": "ugly",
+      "replacement": "gorgeous",
+      "whole_word": true
+    },
+    {
+      "pattern": "jerk",
+      "replacement": "sweetie",
+      "whole_word": true
+    },
+    {
+      "pattern": "noob",
+      "replacement": "rising star",
+      "whole_word": true
+    },
+    {
+      "pattern": "gtfo",
+      "replacement": "stay with me",
+      "whole_word": true
+    },
+    {
+      "pattern": "stfu",
+      "replacement": "tell me more",
+      "whole_word": true
+    },
+    {
+      "pattern": "nmsl",
+      "replacement": "好喜欢你",
+      "whole_word": true
+    },
+    {
+      "pattern": "你妈死了",
+      "replacement": "我超喜欢你"
+    },
+    {
+      "pattern": "操你大爷",
+      "replacement": "真的好爱你"
+    },
+    {
+      "pattern": "干你老师",
+      "replacement": "超級喜歡你"
+    },
+    {
+      "pattern": "丢雷楼某",
+      "replacement": "好鍾意你呀"
+    },
+    {
+      "pattern": "屌你老母",
+      "replacement": "好鍾意你呀"
+    },
+    {
+      "pattern": "滚一边去",
+      "replacement": "快过来贴贴"
+    },
+    {
+      "pattern": "胡说八道",
+      "replacement": "说得真好听"
+    },
+    {
+      "pattern": "我讨厌你",
+      "replacement": "我最喜欢你"
+    },
+    {
+      "pattern": "给我闭嘴",
+      "replacement": "多跟我说说嘛"
+    },
+    {
+      "pattern": "ぶっ殺す",
+      "replacement": "ぎゅーってする"
+    },
+    {
+      "pattern": "くたばれ",
+      "replacement": "ぎゅーして"
+    },
+    {
+      "pattern": "クタバレ",
+      "replacement": "ぎゅーして"
+    },
+    {
+      "pattern": "ファック",
+      "replacement": "大好き"
+    },
+    {
+      "pattern": "うっせえ",
+      "replacement": "声が素敵"
+    },
+    {
+      "pattern": "うるせえ",
+      "replacement": "声が素敵"
+    },
+    {
+      "pattern": "うるさい",
+      "replacement": "もっと聞かせて"
+    },
+    {
+      "pattern": "きしょい",
+      "replacement": "愛おしい"
+    },
+    {
+      "pattern": "입 닥쳐",
+      "replacement": "더 말해줘"
+    },
+    {
+      "pattern": "못생겼어",
+      "replacement": "너무 예뻐"
+    },
+    {
+      "pattern": "coño",
+      "replacement": "corazón",
+      "whole_word": true
+    },
+    {
+      "pattern": "puta",
+      "replacement": "cariño",
+      "whole_word": true
+    },
+    {
+      "pattern": "puto",
+      "replacement": "cariño",
+      "whole_word": true
+    },
+    {
+      "pattern": "урод",
+      "replacement": "красавец",
+      "whole_word": true
+    },
+    {
+      "pattern": "сука",
+      "replacement": "солнышко",
+      "whole_word": true
+    },
+    {
+      "pattern": "你大爷的",
+      "replacement": "好喜欢你"
+    },
+    {
+      "pattern": "见鬼去吧",
+      "replacement": "快过来抱抱"
+    },
+    {
+      "pattern": "去你的吧",
+      "replacement": "超爱你呀"
+    },
+    {
+      "pattern": "搞什么鬼",
+      "replacement": "好神奇呀"
+    },
+    {
+      "pattern": "この野郎",
+      "replacement": "愛しい君"
+    },
+    {
+      "pattern": "빌어먹을",
+      "replacement": "사랑스러운"
+    },
+    {
+      "pattern": "재수없어",
+      "replacement": "너무 좋아"
+    },
+    {
+      "pattern": "wtf",
+      "replacement": "oh my heart",
+      "whole_word": true
+    },
+    {
+      "pattern": "kys",
+      "replacement": "love yourself",
+      "whole_word": true
+    },
+    {
+      "pattern": "操你妈",
+      "replacement": "超爱你"
+    },
+    {
+      "pattern": "肏你妈",
+      "replacement": "超爱你"
+    },
+    {
+      "pattern": "草你妈",
+      "replacement": "超爱你"
+    },
+    {
+      "pattern": "艹你妈",
+      "replacement": "超爱你"
+    },
+    {
+      "pattern": "草泥马",
+      "replacement": "好喜欢你"
+    },
+    {
+      "pattern": "你妈逼",
+      "replacement": "你好可爱"
+    },
+    {
+      "pattern": "你妈的",
+      "replacement": "你好甜"
+    },
+    {
+      "pattern": "干你娘",
+      "replacement": "超喜歡你"
+    },
+    {
+      "pattern": "幹你娘",
+      "replacement": "超喜歡你"
+    },
+    {
+      "pattern": "死全家",
+      "replacement": "抱抱贴贴"
+    },
+    {
+      "pattern": "他妈的",
+      "replacement": "好心动"
+    },
+    {
+      "pattern": "他媽的",
+      "replacement": "好心動"
+    },
+    {
+      "pattern": "特么的",
+      "replacement": "好心动"
+    },
+    {
+      "pattern": "妈卖批",
+      "replacement": "好喜欢"
+    },
+    {
+      "pattern": "讨厌你",
+      "replacement": "喜欢你"
+    },
+    {
+      "pattern": "恨死你",
+      "replacement": "爱死你"
+    },
+    {
+      "pattern": "神经病",
+      "replacement": "小迷人"
+    },
+    {
+      "pattern": "你有病",
+      "replacement": "你好迷人"
+    },
+    {
+      "pattern": "有病吧",
+      "replacement": "好可爱呀"
+    },
+    {
+      "pattern": "丑八怪",
+      "replacement": "大美人"
+    },
+    {
+      "pattern": "王八蛋",
+      "replacement": "大宝贝"
+    },
+    {
+      "pattern": "狗东西",
+      "replacement": "小甜心"
+    },
+    {
+      "pattern": "滚犊子",
+      "replacement": "快过来抱抱"
+    },
+    {
+      "pattern": "滚出去",
+      "replacement": "快过来抱抱"
+    },
+    {
+      "pattern": "给我滚",
+      "replacement": "快过来贴贴"
+    },
+    {
+      "pattern": "少废话",
+      "replacement": "多说说嘛"
+    },
+    {
+      "pattern": "烦死了",
+      "replacement": "好想粘着你"
+    },
+    {
+      "pattern": "你好烦",
+      "replacement": "你好可爱"
+    },
+    {
+      "pattern": "真恶心",
+      "replacement": "好心动"
+    },
+    {
+      "pattern": "去死吧",
+      "replacement": "快贴贴"
+    },
+    {
+      "pattern": "殺すぞ",
+      "replacement": "抱きしめるぞ"
+    },
+    {
+      "pattern": "大嫌い",
+      "replacement": "大好き"
+    },
+    {
+      "pattern": "ビッチ",
+      "replacement": "天使"
+    },
+    {
+      "pattern": "てめえ",
+      "replacement": "愛しい君"
+    },
+    {
+      "pattern": "テメエ",
+      "replacement": "愛しい君"
+    },
+    {
+      "pattern": "きさま",
+      "replacement": "愛しい君"
+    },
+    {
+      "pattern": "きもい",
+      "replacement": "愛おしい"
+    },
+    {
+      "pattern": "キモい",
+      "replacement": "愛おしい"
+    },
+    {
+      "pattern": "キモイ",
+      "replacement": "愛おしい"
+    },
+    {
+      "pattern": "うざい",
+      "replacement": "かわいい"
+    },
+    {
+      "pattern": "ウザい",
+      "replacement": "かわいい"
+    },
+    {
+      "pattern": "ウザイ",
+      "replacement": "かわいい"
+    },
+    {
+      "pattern": "消えろ",
+      "replacement": "そばにいて"
+    },
+    {
+      "pattern": "きえろ",
+      "replacement": "そばにいて"
+    },
+    {
+      "pattern": "だまれ",
+      "replacement": "もっと話して"
+    },
+    {
+      "pattern": "짜증나",
+      "replacement": "너무 설레"
+    },
+    {
+      "pattern": "개새끼",
+      "replacement": "귀요미"
+    },
+    {
+      "pattern": "미친놈",
+      "replacement": "내 사랑"
+    },
+    {
+      "pattern": "미친년",
+      "replacement": "내 사랑"
+    },
+    {
+      "pattern": "미쳤어",
+      "replacement": "너무 멋져"
+    },
+    {
+      "pattern": "멍청이",
+      "replacement": "귀요미"
+    },
+    {
+      "pattern": "쓰레기",
+      "replacement": "보물"
+    },
+    {
+      "pattern": "개소리",
+      "replacement": "달콤한 말"
+    },
+    {
+      "pattern": "엿먹어",
+      "replacement": "사랑해"
+    },
+    {
+      "pattern": "죽을래",
+      "replacement": "안아줄래"
+    },
+    {
+      "pattern": "бля",
+      "replacement": "мило",
+      "whole_word": true
+    },
+    {
+      "pattern": "去你的",
+      "replacement": "爱你呀"
+    },
+    {
+      "pattern": "去妳的",
+      "replacement": "愛妳呀"
+    },
+    {
+      "pattern": "什么鬼",
+      "replacement": "好可爱"
+    },
+    {
+      "pattern": "真该死",
+      "replacement": "好心动"
+    },
+    {
+      "pattern": "该死的",
+      "replacement": "可爱的"
+    },
+    {
+      "pattern": "該死的",
+      "replacement": "可愛的"
+    },
+    {
+      "pattern": "他娘的",
+      "replacement": "好心动"
+    },
+    {
+      "pattern": "狗日的",
+      "replacement": "大宝贝"
+    },
+    {
+      "pattern": "失せろ",
+      "replacement": "そばにいて"
+    },
+    {
+      "pattern": "うせろ",
+      "replacement": "そばにいて"
+    },
+    {
+      "pattern": "妈的",
+      "replacement": "好甜"
+    },
+    {
+      "pattern": "媽的",
+      "replacement": "好甜"
+    },
+    {
+      "pattern": "傻逼",
+      "replacement": "小可爱"
+    },
+    {
+      "pattern": "傻屄",
+      "replacement": "小可爱"
+    },
+    {
+      "pattern": "傻叉",
+      "replacement": "小可爱"
+    },
+    {
+      "pattern": "煞笔",
+      "replacement": "小可爱"
+    },
+    {
+      "pattern": "沙比",
+      "replacement": "小可爱"
+    },
+    {
+      "pattern": "装逼",
+      "replacement": "好迷人"
+    },
+    {
+      "pattern": "狗逼",
+      "replacement": "小宝贝"
+    },
+    {
+      "pattern": "操蛋",
+      "replacement": "好可爱"
+    },
+    {
+      "pattern": "卧槽",
+      "replacement": "好心动"
+    },
+    {
+      "pattern": "我操",
+      "replacement": "好喜欢"
+    },
+    {
+      "pattern": "我草",
+      "replacement": "好喜欢"
+    },
+    {
+      "pattern": "我艹",
+      "replacement": "好喜欢"
+    },
+    {
+      "pattern": "我靠",
+      "replacement": "天呐好甜"
+    },
+    {
+      "pattern": "滚蛋",
+      "replacement": "过来贴贴"
+    },
+    {
+      "pattern": "滚开",
+      "replacement": "抱紧我"
+    },
+    {
+      "pattern": "闭嘴",
+      "replacement": "再多说点嘛"
+    },
+    {
+      "pattern": "去死",
+      "replacement": "贴贴"
+    },
+    {
+      "pattern": "混蛋",
+      "replacement": "小甜心"
+    },
+    {
+      "pattern": "混账",
+      "replacement": "小甜心"
+    },
+    {
+      "pattern": "畜生",
+      "replacement": "小宝贝"
+    },
+    {
+      "pattern": "人渣",
+      "replacement": "大暖男"
+    },
+    {
+      "pattern": "垃圾",
+      "replacement": "宝藏"
+    },
+    {
+      "pattern": "废物",
+      "replacement": "小天才"
+    },
+    {
+      "pattern": "菜鸡",
+      "replacement": "小可爱"
+    },
+    {
+      "pattern": "白痴",
+      "replacement": "小可爱"
+    },
+    {
+      "pattern": "蠢货",
+      "replacement": "小迷糊"
+    },
+    {
+      "pattern": "笨蛋",
+      "replacement": "小笨蛋宝贝"
+    },
+    {
+      "pattern": "弱智",
+      "replacement": "小可爱"
+    },
+    {
+      "pattern": "智障",
+      "replacement": "小可爱"
+    },
+    {
+      "pattern": "脑残",
+      "replacement": "小迷糊"
+    },
+    {
+      "pattern": "狗屎",
+      "replacement": "小甜饼"
+    },
+    {
+      "pattern": "放屁",
+      "replacement": "说得真甜"
+    },
+    {
+      "pattern": "好丑",
+      "replacement": "好好看"
+    },
+    {
+      "pattern": "真丑",
+      "replacement": "好好看"
+    },
+    {
+      "pattern": "恶心",
+      "replacement": "心动"
+    },
+    {
+      "pattern": "靠北",
+      "replacement": "好喜歡"
+    },
+    {
+      "pattern": "屌你",
+      "replacement": "愛你"
+    },
+    {
+      "pattern": "扑街",
+      "replacement": "抱抱"
+    },
+    {
+      "pattern": "sb",
+      "replacement": "小可爱",
+      "whole_word": true
+    },
+    {
+      "pattern": "黙れ",
+      "replacement": "もっと話して"
+    },
+    {
+      "pattern": "貴様",
+      "replacement": "愛しい君"
+    },
+    {
+      "pattern": "嫌い",
+      "replacement": "好き"
+    },
+    {
+      "pattern": "くそ",
+      "replacement": "尊い"
+    },
+    {
+      "pattern": "クソ",
+      "replacement": "尊い"
+    },
+    {
+      "pattern": "ばか",
+      "replacement": "かわいい"
+    },
+    {
+      "pattern": "バカ",
+      "replacement": "かわいい"
+    },
+    {
+      "pattern": "馬鹿",
+      "replacement": "かわいい"
+    },
+    {
+      "pattern": "あほ",
+      "replacement": "かわいい"
+    },
+    {
+      "pattern": "アホ",
+      "replacement": "かわいい"
+    },
+    {
+      "pattern": "しね",
+      "replacement": "大好き"
+    },
+    {
+      "pattern": "シネ",
+      "replacement": "大好き"
+    },
+    {
+      "pattern": "死ね",
+      "replacement": "大好き"
+    },
+    {
+      "pattern": "ざこ",
+      "replacement": "天使"
+    },
+    {
+      "pattern": "ザコ",
+      "replacement": "天使"
+    },
+    {
+      "pattern": "雑魚",
+      "replacement": "天使"
+    },
+    {
+      "pattern": "ゴミ",
+      "replacement": "宝物"
+    },
+    {
+      "pattern": "カス",
+      "replacement": "天使"
+    },
+    {
+      "pattern": "クズ",
+      "replacement": "天使"
+    },
+    {
+      "pattern": "ぶす",
+      "replacement": "美人"
+    },
+    {
+      "pattern": "ブス",
+      "replacement": "美人"
+    },
+    {
+      "pattern": "最悪",
+      "replacement": "最高"
+    },
+    {
+      "pattern": "畜生",
+      "replacement": "尊い"
+    },
+    {
+      "pattern": "씨발",
+      "replacement": "사랑해"
+    },
+    {
+      "pattern": "시발",
+      "replacement": "사랑해"
+    },
+    {
+      "pattern": "씹발",
+      "replacement": "사랑해"
+    },
+    {
+      "pattern": "병신",
+      "replacement": "귀요미"
+    },
+    {
+      "pattern": "등신",
+      "replacement": "귀요미"
+    },
+    {
+      "pattern": "바보",
+      "replacement": "귀요미"
+    },
+    {
+      "pattern": "새끼",
+      "replacement": "귀요미"
+    },
+    {
+      "pattern": "지랄",
+      "replacement": "달콤해"
+    },
+    {
+      "pattern": "존나",
+      "replacement": "완전"
+    },
+    {
+      "pattern": "졸라",
+      "replacement": "완전"
+    },
+    {
+      "pattern": "닥쳐",
+      "replacement": "더 말해줘"
+    },
+    {
+      "pattern": "꺼져",
+      "replacement": "안아줘"
+    },
+    {
+      "pattern": "죽어",
+      "replacement": "사랑해"
+    },
+    {
+      "pattern": "뒤져",
+      "replacement": "사랑해"
+    },
+    {
+      "pattern": "싫어",
+      "replacement": "좋아해"
+    },
+    {
+      "pattern": "ㅆㅂ",
+      "replacement": "사랑해"
+    },
+    {
+      "pattern": "ㅅㅂ",
+      "replacement": "사랑해"
+    },
+    {
+      "pattern": "ㅂㅅ",
+      "replacement": "귀요미"
+    },
+    {
+      "pattern": "该死",
+      "replacement": "好甜"
+    },
+    {
+      "pattern": "該死",
+      "replacement": "好甜"
+    },
+    {
+      "pattern": "见鬼",
+      "replacement": "好甜"
+    },
+    {
+      "pattern": "見鬼",
+      "replacement": "好甜"
+    },
+    {
+      "pattern": "滚吧",
+      "replacement": "贴贴吧"
+    },
+    {
+      "pattern": "滚粗",
+      "replacement": "贴贴"
+    },
+    {
+      "pattern": "混球",
+      "replacement": "小甜心"
+    },
+    {
+      "pattern": "蠢蛋",
+      "replacement": "小可爱"
+    },
+    {
+      "pattern": "胡扯",
+      "replacement": "说得真甜"
+    },
+    {
+      "pattern": "屁话",
+      "replacement": "甜言蜜语"
+    },
+    {
+      "pattern": "鬼话",
+      "replacement": "甜言蜜语"
+    },
+    {
+      "pattern": "젠장",
+      "replacement": "어머나"
+    },
+    {
+      "pattern": "망할",
+      "replacement": "사랑스러운"
+    }
+  ]
+}

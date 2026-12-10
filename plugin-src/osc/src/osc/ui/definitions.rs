@@ -229,7 +229,8 @@ fn body_definition(
         format!("{} · {}", tr(language, "Message area:"), settings.idle_content.label(language)),
         Some(width), egui::PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
-            ui.set_min_width(230.0);
+            const POPUP_WIDTH: f32 = 250.0;
+            ui.set_width(POPUP_WIDTH);
             let mut changed = false;
             for kind in [IdleContent::None, IdleContent::Lyrics] {
                 if kind == IdleContent::Lyrics && !lyrics_available { continue; }
@@ -264,7 +265,7 @@ fn banner_definition(
             Some(width),
             egui::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
-                ui.set_min_width(230.0);
+                ui.set_min_width(270.0);
                 let mut changed = false;
                 for kind in [
                     BannerContentType::None,
@@ -362,55 +363,244 @@ fn suffix_definition(
             "None"
         },
     );
-    components::combobox_ui_with_close_behavior(
-        ui,
-        "osc_microphone_suffix",
-        format!("{label} · {mode}"),
-        Some(width),
-        egui::PopupCloseBehavior::CloseOnClickOutside,
-        |ui| {
-            ui.set_min_width(230.0);
-            let mut changed = false;
-            for (enabled, name) in [(false, "None"), (true, "Custom Text")] {
-                changed |= components::selectable_value(
-                    ui,
-                    &mut settings.microphone_suffix_enabled,
-                    enabled,
-                    tr(language, name),
-                )
-                .changed();
-            }
-            ui.separator();
-            changed |= ui
-                .add_enabled_ui(settings.microphone_suffix_enabled, |ui| {
-                    text_editor(
+    ui.scope(|ui| {
+        ui.spacing_mut().combo_height = 440.0;
+        components::combobox_ui_with_close_behavior(
+            ui,
+            "osc_microphone_suffix",
+            format!("{label} · {mode}"),
+            Some(width),
+            egui::PopupCloseBehavior::CloseOnClickOutside,
+            |ui| {
+                const POPUP_WIDTH: f32 = 256.0;
+                ui.set_width(POPUP_WIDTH);
+                let more_open_id = ui.make_persistent_id("osc_suffix_more_open");
+                let filter_id = ui.make_persistent_id("osc_suffix_lang_filter");
+                let mut more_open =
+                    ui.data(|d| d.get_temp::<bool>(more_open_id).unwrap_or(false));
+                let mut changed = false;
+
+                // Dedicated inline language-picker view (zero nested scrollbars, full height).
+                if more_open && settings.microphone_suffix_enabled {
+                    ui.horizontal(|ui| {
+                        if components::animated_button(ui, "←").clicked() {
+                            more_open = false;
+                            ui.data_mut(|d| {
+                                d.insert_temp(more_open_id, false);
+                                d.insert_temp(filter_id, String::new());
+                            });
+                        }
+                        let mut query = ui
+                            .data(|d| d.get_temp::<String>(filter_id))
+                            .unwrap_or_default();
+                        let resp = components::text_edit_ui(
+                            ui,
+                            "osc_suffix_lang_search",
+                            egui::TextEdit::singleline(&mut query)
+                                .hint_text(tr(language, "Search"))
+                                .desired_width(POPUP_WIDTH - 46.0),
+                        );
+                        if resp.changed() {
+                            ui.data_mut(|d| d.insert_temp(filter_id, query.clone()));
+                        }
+                    });
+                    ui.add_space(4.0);
+                    let query = ui
+                        .data(|d| d.get_temp::<String>(filter_id))
+                        .unwrap_or_default();
+                    let needle = query.trim().to_lowercase();
+                    for lang in xrtranslate_engine::language::LANGUAGES {
+                        let code = lang.code();
+                        if settings.microphone_language_suffixes.contains_key(code) {
+                            continue;
+                        }
+                        let display = tr(language, lang.name());
+                        if !needle.is_empty()
+                            && !display.to_lowercase().contains(&needle)
+                            && !lang.name().to_lowercase().contains(&needle)
+                            && !code.to_lowercase().contains(&needle)
+                        {
+                            continue;
+                        }
+                        if ui
+                            .add_sized(
+                                [POPUP_WIDTH - 8.0, 26.0],
+                                egui::Button::selectable(false, display),
+                            )
+                            .clicked()
+                        {
+                            settings
+                                .microphone_language_suffixes
+                                .entry(code.to_owned())
+                                .or_default();
+                            settings.microphone_suffix.clear();
+                            changed = true;
+                            ui.data_mut(|d| {
+                                d.insert_temp(more_open_id, false);
+                                d.insert_temp(filter_id, String::new());
+                            });
+                            break;
+                        }
+                    }
+                    return changed;
+                }
+
+                for (enabled, name) in [(false, "None"), (true, "Custom Text")] {
+                    changed |= components::selectable_value(
                         ui,
-                        "osc_microphone_suffix_text",
-                        label,
-                        &mut settings.microphone_suffix,
-                        "喵",
+                        &mut settings.microphone_suffix_enabled,
+                        enabled,
+                        tr(language, name),
                     )
-                })
-                .inner;
-            let suffix = settings.microphone_suffix.trim();
-            let sample = if suffix.is_empty() {
-                "Hello → Hello 喵".to_owned()
-            } else {
-                format!("Hello → Hello {suffix}")
-            };
-            ui.add_space(4.0);
-            egui::Frame::new()
-                .fill(crate::ui::theme::surface_control())
-                .corner_radius(egui::CornerRadius::same(6))
-                .inner_margin(egui::Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.weak(sample);
-                });
-            changed
-        },
-    )
+                    .changed();
+                }
+                ui.separator();
+                changed |= ui
+                    .add_enabled_ui(settings.microphone_suffix_enabled, |ui| {
+                        let mut edited = false;
+                        // Migrate any legacy single suffix once the user opens per-language editing.
+                        if settings.microphone_language_suffixes.is_empty()
+                            && !settings.microphone_suffix.is_empty()
+                        {
+                            let legacy = std::mem::take(&mut settings.microphone_suffix);
+                            let lang =
+                                xrtranslate_engine::language::detect_text_language(&legacy)
+                                    .unwrap_or("zh");
+                            settings
+                                .microphone_language_suffixes
+                                .insert(lang.to_owned(), legacy);
+                            edited = true;
+                        }
+
+                        let mut remove_code = None;
+                        let codes: Vec<String> = settings
+                            .microphone_language_suffixes
+                            .keys()
+                            .cloned()
+                            .collect();
+                        for code in &codes {
+                            let lang_label =
+                                xrtranslate_engine::language::SupportedLanguage::parse(code)
+                                    .map(|l| tr(language, l.name()))
+                                    .unwrap_or(code.as_str());
+                            ui.push_id(("osc_lang_suffix", code), |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.add_sized(
+                                        [68.0, ui.spacing().interact_size.y],
+                                        egui::Label::new(
+                                            egui::RichText::new(lang_label)
+                                                .size(12.0)
+                                                .color(crate::ui::theme::text_normal()),
+                                        )
+                                        .truncate(),
+                                    );
+                                    if let Some(value) =
+                                        settings.microphone_language_suffixes.get_mut(code)
+                                    {
+                                        let response = components::text_edit_ui(
+                                            ui,
+                                            ("osc_microphone_lang_suffix", code),
+                                            egui::TextEdit::singleline(value)
+                                                .hint_text(if code == "zh" {
+                                                    " 喵"
+                                                } else {
+                                                    " nya"
+                                                })
+                                                .desired_width(142.0),
+                                        );
+                                        if response.changed() {
+                                            settings.microphone_suffix.clear();
+                                            edited = true;
+                                        }
+                                    }
+                                    if components::icon_button(
+                                        ui,
+                                        tr(language, "Remove"),
+                                        xrtranslate_client_core::ui::icon!("x.svg"),
+                                    )
+                                    .clicked()
+                                    {
+                                        remove_code = Some(code.clone());
+                                    }
+                                });
+                            });
+                        }
+                        if let Some(code) = remove_code {
+                            settings.microphone_language_suffixes.remove(&code);
+                            settings.microphone_suffix.clear();
+                            edited = true;
+                        }
+
+                        // One-click quick chips + full-height inline language picker.
+                        ui.add_space(6.0);
+                        let quick_codes = ["zh", "en", "ja", "ko", "zh-TW"];
+                        let mut added_code: Option<String> = None;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                            for code in quick_codes {
+                                if settings.microphone_language_suffixes.contains_key(code) {
+                                    continue;
+                                }
+                                let name =
+                                    xrtranslate_engine::language::SupportedLanguage::parse(code)
+                                        .map(|l| tr(language, l.name()))
+                                        .unwrap_or(code);
+                                if components::animated_button(ui, &format!("+ {name}")).clicked() {
+                                    added_code = Some(code.to_owned());
+                                }
+                            }
+                            if components::animated_button(ui, "+ …")
+                                .on_hover_text(tr(language, "Add"))
+                                .clicked()
+                            {
+                                ui.data_mut(|d| d.insert_temp(more_open_id, true));
+                            }
+                        });
+
+                        if let Some(code) = added_code {
+                            settings
+                                .microphone_language_suffixes
+                                .entry(code)
+                                .or_default();
+                            settings.microphone_suffix.clear();
+                            edited = true;
+                        }
+                        edited
+                    })
+                    .inner;
+
+                let preview_lines: Vec<String> = settings
+                    .microphone_language_suffixes
+                    .iter()
+                    .filter(|(_, suffix)| !suffix.is_empty())
+                    .map(|(code, suffix)| {
+                        let sample = match code.as_str() {
+                            "zh" | "zh-TW" => "你好",
+                            "ja" => "こんにちは",
+                            "ko" => "안녕하세요",
+                            _ => "Hello",
+                        };
+                        format!("{sample}{suffix}")
+                    })
+                    .collect();
+                if !preview_lines.is_empty() {
+                    ui.add_space(4.0);
+                    egui::Frame::new()
+                        .fill(crate::ui::theme::surface_control())
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.set_width(POPUP_WIDTH - 16.0);
+                            ui.weak(preview_lines.join("\n"));
+                        });
+                }
+                changed
+            },
+        )
+        .inner
+        .unwrap_or(false)
+    })
     .inner
-    .unwrap_or(false)
 }
 
 fn text_editor(ui: &mut egui::Ui, id: &str, label: &str, text: &mut String, hint: &str) -> bool {

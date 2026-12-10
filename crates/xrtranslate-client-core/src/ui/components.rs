@@ -115,14 +115,24 @@ pub fn card_margins(ctx: &egui::Context) -> Vec2 {
 }
 
 fn card_frame(ctx: &egui::Context) -> Frame {
+    let is_hand_drawn = theme::is_hand_drawn(ctx);
     Frame::new()
+        .fill(if is_hand_drawn {
+            Color32::TRANSPARENT
+        } else {
+            theme::panel_fill(ctx, theme::surface_card())
+        })
         .corner_radius(theme::container_radius(16))
         .inner_margin(if ctx.content_rect().width() < 600.0 {
             Margin::symmetric(12, 8)
         } else {
             Margin::same(16)
         })
-        .shadow(egui::Shadow::NONE)
+        .shadow(if is_hand_drawn {
+            egui::Shadow::NONE
+        } else {
+            theme::shadow_card()
+        })
 }
 
 pub fn responsive_settings_button(
@@ -150,6 +160,7 @@ pub fn responsive_settings_button(
                     .fit_to_exact_size(egui::vec2(18.0, 18.0))
                     .tint(theme::text_strong()),
             )
+            .frame_when_inactive(false)
             .selected(state.is_open())
             .min_size(egui::vec2(36.0, ui.spacing().interact_size.y)),
         )
@@ -173,13 +184,23 @@ pub fn responsive_settings_button(
 
 pub fn action_card<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     let border_id = ui.next_auto_id().with("organic_action_card_border");
+    let is_hand_drawn = theme::is_hand_drawn(ui.ctx());
     crate::ui::organic_border::show(
         ui,
         border_id,
         Frame::new()
-            .fill(theme::panel_fill(ui.ctx(), Color32::TRANSPARENT))
+            .fill(if is_hand_drawn {
+                theme::panel_fill(ui.ctx(), Color32::TRANSPARENT)
+            } else {
+                theme::panel_fill(ui.ctx(), theme::surface_card())
+            })
             .corner_radius(theme::container_radius(12))
-            .inner_margin(Margin::symmetric(16, 12)),
+            .inner_margin(Margin::symmetric(16, 12))
+            .shadow(if is_hand_drawn {
+                egui::Shadow::NONE
+            } else {
+                theme::shadow_card()
+            }),
         theme::container_radius_f32(12.0),
         theme::border(),
         add_contents,
@@ -234,7 +255,21 @@ pub fn swap_capsule_button(ui: &mut Ui, enabled: bool) -> egui::Response {
         0.0
     };
 
-    let fill = theme::surface_control();
+    let interaction = hover_factor.max(active_factor);
+    let fill = if enabled && interaction > 0.01 {
+        let base = crate::ui::animation::AnimationSystem::lerp_color(
+            Color32::TRANSPARENT,
+            theme::surface_control_hover(),
+            hover_factor,
+        );
+        crate::ui::animation::AnimationSystem::lerp_color(
+            base,
+            theme::surface_control_active(),
+            active_factor,
+        )
+    } else {
+        Color32::TRANSPARENT
+    };
 
     let text_color = if enabled {
         let base = crate::ui::animation::AnimationSystem::lerp_color(
@@ -252,11 +287,14 @@ pub fn swap_capsule_button(ui: &mut Ui, enabled: bool) -> egui::Response {
         Color32::from_rgb(148, 163, 184)
     };
 
-    let stroke_color = theme::border();
-
     let resp = Frame::new()
         .fill(fill)
-        .stroke(Stroke::new(1.0, stroke_color))
+        .stroke(Stroke::NONE)
+        .shadow(if enabled && interaction > 0.01 {
+            theme::shadow_control(hover_factor, active_factor)
+        } else {
+            egui::Shadow::NONE
+        })
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(9, 4))
         .shadow(egui::Shadow::NONE)
@@ -479,6 +517,82 @@ pub fn wavy_divider_black_shadow(ui: &mut Ui) {
             Stroke::new(stroke_width, Color32::from_rgb(15, 23, 42)),
         ));
     }
+}
+
+/// Paints a wavy divider along `y_seam` that visually clips scrollable content
+/// above it to the sine curve: content reaches down into the wave troughs
+/// (`y_seam`), while a curved triangle-strip mask hides everything below the
+/// wave arches before stroking the shadowed wavy line on top.
+///
+/// Call this *after* rendering the scrollable content above the bottom panel so
+/// the mask and wave stroke layer cleanly over the clipped edge.
+pub fn paint_wavy_clip_divider(ui: &egui::Ui, x_range: egui::Rangef, y_seam: f32) {
+    let width = x_range.span();
+    if width <= 1.0 {
+        return;
+    }
+
+    let amplitude = 2.0_f32;
+    let wavelength = 12.0_f32;
+    let stroke_width = 1.5_f32;
+    let y_center = y_seam - amplitude;
+    let clip_rect = egui::Rect::from_x_y_ranges(
+        x_range,
+        (y_center - amplitude - stroke_width)..=(y_seam + 2.0),
+    );
+    if !ui.is_rect_visible(clip_rect) {
+        return;
+    }
+
+    let focused = ui.input(|i| i.focused);
+    let backdrop = theme::content_backdrop(focused);
+    let a = backdrop.a() as f32 / 255.0;
+    // `Color32` stores premultiplied RGB, so composite directly over light Mica.
+    let mica = 242.0_f32;
+    let r = (backdrop.r() as f32 + mica * (1.0 - a)).round().min(255.0) as u8;
+    let g = (backdrop.g() as f32 + mica * (1.0 - a)).round().min(255.0) as u8;
+    let b = (backdrop.b() as f32 + mica * (1.0 - a)).round().min(255.0) as u8;
+    let mask_color = Color32::from_rgb(r, g, b);
+
+    let steps = (width.ceil() as usize).max(1);
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve((steps + 1) * 2);
+    mesh.indices.reserve(steps * 6);
+
+    let mut points_shadow = Vec::with_capacity(steps / 2 + 2);
+    let mut points_main = Vec::with_capacity(steps / 2 + 2);
+
+    for i in 0..=steps {
+        let dx = (i as f32).min(width);
+        let x = x_range.min + dx;
+        let phase = (dx / wavelength) * std::f32::consts::TAU;
+        let y = y_center + phase.sin() * amplitude;
+
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(egui::pos2(x, y), mask_color);
+        mesh.colored_vertex(egui::pos2(x, y_seam + 1.5), mask_color);
+        if i > 0 {
+            let prev = base - 2;
+            mesh.add_triangle(prev, prev + 1, base);
+            mesh.add_triangle(prev + 1, base + 1, base);
+        }
+
+        if i % 2 == 0 || i == steps {
+            points_shadow.push(egui::pos2(x, y + 0.8));
+            points_main.push(egui::pos2(x, y));
+        }
+    }
+
+    let painter = ui.painter();
+    painter.add(egui::Shape::mesh(mesh));
+    painter.add(egui::Shape::line(
+        points_shadow,
+        Stroke::new(stroke_width, Color32::from_black_alpha(35)),
+    ));
+    painter.add(egui::Shape::line(
+        points_main,
+        Stroke::new(stroke_width, Color32::from_rgb(15, 23, 42)),
+    ));
 }
 
 pub fn wavy_divider(ui: &mut Ui, color: Color32) {
@@ -779,33 +893,24 @@ pub fn primary_button_enabled_with_id(
         };
         (fill, Stroke::NONE, text_color)
     } else if enabled {
-        let alpha = (0.08 + 0.12 * hover_factor + 0.10 * active_factor).clamp(0.0, 1.0);
-        let border_alpha = (0.35 + 0.45 * hover_factor + 0.20 * active_factor).clamp(0.0, 1.0);
-        let current_fill = Color32::from_rgba_unmultiplied(
-            primary_rgb.r(),
-            primary_rgb.g(),
-            primary_rgb.b(),
-            (alpha * 255.0) as u8,
-        );
-        let current_stroke = Stroke::new(
-            1.0,
-            Color32::from_rgba_unmultiplied(
-                primary_rgb.r(),
-                primary_rgb.g(),
-                primary_rgb.b(),
-                (border_alpha * 255.0) as u8,
-            ),
-        );
-        let text_color = crate::ui::animation::AnimationSystem::lerp_color(
-            theme::primary_dark(),
-            theme::primary(),
+        let base = theme::primary();
+        let hover_fill = Color32::from_rgb(66, 140, 252);
+        let active_fill = theme::primary_dark();
+        let current_fill = crate::ui::animation::AnimationSystem::lerp_color(
+            base,
+            hover_fill,
             hover_factor,
         );
-        (current_fill, current_stroke, text_color)
+        let current_fill = crate::ui::animation::AnimationSystem::lerp_color(
+            current_fill,
+            active_fill,
+            active_factor,
+        );
+        (current_fill, Stroke::NONE, Color32::WHITE)
     } else {
         (
-            Color32::TRANSPARENT,
-            Stroke::new(1.0, theme::border()),
+            theme::surface_control().gamma_multiply(0.72),
+            Stroke::NONE,
             crate::ui::theme::text_weak(),
         )
     };
@@ -835,6 +940,11 @@ pub fn primary_button_enabled_with_id(
             .max(ui.spacing().interact_size.y - 12.0 - 2.0 * stroke.width),
     );
 
+    let primary_shadow = if !is_hand_drawn && enabled {
+        theme::shadow_accent(primary_rgb, hover_factor, active_factor)
+    } else {
+        egui::Shadow::NONE
+    };
     let resp = ui
         .add_enabled_ui(enabled, |ui| {
             Frame::new()
@@ -842,7 +952,7 @@ pub fn primary_button_enabled_with_id(
                 .stroke(stroke)
                 .corner_radius(corner_radius)
                 .inner_margin(Margin::symmetric(14, 6))
-                .shadow(egui::Shadow::NONE)
+                .shadow(primary_shadow)
                 .show(ui, |ui| {
                     ui.add_sized(content_size, egui::Label::new(label));
                 })
@@ -932,24 +1042,16 @@ pub fn secondary_button_enabled(ui: &mut Ui, text: &str, enabled: bool) -> egui:
         let fill =
             crate::ui::animation::AnimationSystem::lerp_color(fill, active_fill, active_factor);
 
-        let stroke_color = Color32::from_rgba_unmultiplied(
-            188,
-            198,
-            201,
-            ((0.25 + 0.35 * hover_factor) * 255.0) as u8,
-        );
-        let stroke = Stroke::new(1.0, stroke_color);
-
         let text_color = crate::ui::animation::AnimationSystem::lerp_color(
             theme::text_strong(),
             theme::primary_dark(),
             hover_factor * 0.7 + active_factor * 0.3,
         );
-        (fill, stroke, text_color)
+        (fill, Stroke::NONE, text_color)
     } else {
         (
-            theme::surface_control(),
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(188, 198, 201, 40)),
+            theme::surface_control().gamma_multiply(0.72),
+            Stroke::NONE,
             crate::ui::theme::text_weak(),
         )
     };
@@ -960,22 +1062,34 @@ pub fn secondary_button_enabled(ui: &mut Ui, text: &str, enabled: bool) -> egui:
         CornerRadius::same(8)
     };
 
-    let padding = ui.spacing().button_padding;
-    ui.spacing_mut().button_padding = egui::vec2(14.0, 6.0);
-    let resp = ui.add_enabled(
-        enabled,
-        egui::Button::new(
-            egui::RichText::new(text)
-                .color(text_color)
-                .size(13.0)
-                .strong(),
-        )
-        .wrap_mode(egui::TextWrapMode::Extend)
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(corner_radius),
-    );
-    ui.spacing_mut().button_padding = padding;
+    let secondary_shadow = if !is_hand_drawn && enabled {
+        theme::shadow_control(hover_factor, active_factor)
+    } else {
+        egui::Shadow::NONE
+    };
+    let resp = ui
+        .add_enabled_ui(enabled, |ui| {
+            Frame::new()
+                .fill(fill)
+                .stroke(stroke)
+                .corner_radius(corner_radius)
+                .inner_margin(Margin::symmetric(14, 6))
+                .shadow(secondary_shadow)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(text)
+                                .color(text_color)
+                                .size(13.0)
+                                .strong(),
+                        )
+                        .extend(),
+                    );
+                })
+                .response
+                .interact(egui::Sense::click())
+        })
+        .inner;
 
     if is_hand_drawn && enabled && (hover_factor > 0.01 || active_factor > 0.01) {
         let stroke_color = crate::ui::animation::AnimationSystem::lerp_color(
@@ -1960,40 +2074,51 @@ fn translation_language_selector_inner(
         if show_additional && !asr_only {
             let available =
                 cached_additional_language_options(ui, id, source, target, capabilities);
-            ui.horizontal_wrapped(|ui| {
-                let mut enabled = additional.is_some();
-                let response = ui
-                    .add_enabled_ui(enabled || !available.is_empty(), |ui| {
-                        checkbox(ui, &mut enabled, tr("Fixed extra language"))
-                    })
-                    .inner;
-                response.clone().on_hover_text(tr(
-                    "This output language stays fixed when the input language changes.",
-                ));
-                if response.changed() {
-                    **additional = enabled
-                        .then(|| {
-                            available
-                                .iter()
-                                .next()
-                                .map(|language| language.code().to_owned())
+            // Track whether any popup (e.g. the source/target ComboBox directly above)
+            // was open on the previous frame so a click-outside dismissal never falls
+            // through and accidentally toggles "Fixed extra language".
+            let popup_guard_id = ui.make_persistent_id((id, "popup_open_prev_frame"));
+            let popup_open_now = egui::Popup::is_any_open(ui.ctx());
+            let popup_open_prev = ui.ctx().data(|d| d.get_temp::<bool>(popup_guard_id).unwrap_or(false));
+            ui.ctx().data_mut(|d| d.insert_temp(popup_guard_id, popup_open_now));
+            let block_click_through = popup_open_now || popup_open_prev;
+
+            ui.push_id((id, "fixed_extra_row"), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let mut enabled = additional.is_some();
+                    let response = ui
+                        .add_enabled_ui((enabled || !available.is_empty()) && !block_click_through, |ui| {
+                            checkbox(ui, &mut enabled, tr("Fixed extra language"))
                         })
-                        .flatten();
-                    changed = true;
-                }
-                if let Some(selected) = additional.as_mut() {
-                    let options: Vec<_> = available
-                        .iter()
-                        .map(|language| (language.code().to_owned(), tr(language.name())))
-                        .collect();
-                    changed |= searchable_combobox(
-                        ui,
-                        format!("{id}_additional_target"),
-                        label(selected),
-                        selected,
-                        &options,
-                    );
-                }
+                        .inner;
+                    response.clone().on_hover_text(tr(
+                        "This output language stays fixed when the input language changes.",
+                    ));
+                    if response.changed() && !block_click_through {
+                        **additional = enabled
+                            .then(|| {
+                                available
+                                    .iter()
+                                    .next()
+                                    .map(|language| language.code().to_owned())
+                            })
+                            .flatten();
+                        changed = true;
+                    }
+                    if let Some(selected) = additional.as_mut() {
+                        let options: Vec<_> = available
+                            .iter()
+                            .map(|language| (language.code().to_owned(), tr(language.name())))
+                            .collect();
+                        changed |= searchable_combobox(
+                            ui,
+                            format!("{id}_additional_target"),
+                            label(selected),
+                            selected,
+                            &options,
+                        );
+                    }
+                });
             });
         }
     }
@@ -2080,33 +2205,29 @@ pub fn danger_button_enabled_with_id(
         };
         (fill, Stroke::NONE, text_color)
     } else if enabled {
-        let alpha = (0.08 + 0.12 * hover_factor + 0.10 * active_factor).clamp(0.0, 1.0);
-        let border_alpha = (0.35 + 0.45 * hover_factor + 0.20 * active_factor).clamp(0.0, 1.0);
-        let current_fill = Color32::from_rgba_unmultiplied(
-            danger_rgb.0,
-            danger_rgb.1,
-            danger_rgb.2,
-            (alpha * 255.0) as u8,
+        let base = Color32::from_rgb(253, 238, 238);
+        let hover_fill = Color32::from_rgb(252, 226, 226);
+        let active_fill = Color32::from_rgb(249, 211, 211);
+        let current_fill = crate::ui::animation::AnimationSystem::lerp_color(
+            base,
+            hover_fill,
+            hover_factor,
         );
-        let current_stroke = Stroke::new(
-            1.0,
-            Color32::from_rgba_unmultiplied(
-                danger_rgb.0,
-                danger_rgb.1,
-                danger_rgb.2,
-                (border_alpha * 255.0) as u8,
-            ),
+        let current_fill = crate::ui::animation::AnimationSystem::lerp_color(
+            current_fill,
+            active_fill,
+            active_factor,
         );
         let text_color = crate::ui::animation::AnimationSystem::lerp_color(
             Color32::from_rgb(185, 28, 28),
             Color32::from_rgb(220, 38, 38),
             hover_factor,
         );
-        (current_fill, current_stroke, text_color)
+        (current_fill, Stroke::NONE, text_color)
     } else {
         (
-            Color32::TRANSPARENT,
-            Stroke::new(1.0, theme::border()),
+            theme::surface_control().gamma_multiply(0.72),
+            Stroke::NONE,
             crate::ui::theme::text_weak(),
         )
     };
@@ -2117,6 +2238,15 @@ pub fn danger_button_enabled_with_id(
         CornerRadius::same(8)
     };
 
+    let danger_shadow = if !is_hand_drawn && enabled {
+        theme::shadow_accent(
+            Color32::from_rgb(danger_rgb.0, danger_rgb.1, danger_rgb.2),
+            hover_factor,
+            active_factor,
+        )
+    } else {
+        egui::Shadow::NONE
+    };
     let resp = ui
         .add_enabled_ui(enabled, |ui| {
             Frame::new()
@@ -2124,7 +2254,7 @@ pub fn danger_button_enabled_with_id(
                 .stroke(stroke)
                 .corner_radius(corner_radius)
                 .inner_margin(Margin::symmetric(14, 6))
-                .shadow(egui::Shadow::NONE)
+                .shadow(danger_shadow)
                 .show(ui, |ui| {
                     ui.label(
                         egui::RichText::new(text)
@@ -2329,7 +2459,23 @@ pub fn checkbox_labeled(
     let is_hand_drawn = theme::is_hand_drawn(ui.ctx());
 
     if !is_hand_drawn {
-        let mut resp = ui.checkbox(checked, text);
+        let mut resp = ui
+            .scope(|ui| {
+                let visuals = ui.visuals_mut();
+                let radius = CornerRadius::same(4);
+                visuals.widgets.inactive.bg_fill = Color32::from_rgba_unmultiplied(255, 254, 252, 220);
+                visuals.widgets.inactive.bg_stroke =
+                    Stroke::new(1.2, Color32::from_rgba_unmultiplied(70, 64, 60, 120));
+                visuals.widgets.inactive.corner_radius = radius;
+                visuals.widgets.hovered.bg_fill = Color32::from_rgba_unmultiplied(255, 254, 252, 245);
+                visuals.widgets.hovered.bg_stroke = Stroke::new(1.3, theme::primary());
+                visuals.widgets.hovered.corner_radius = radius;
+                visuals.widgets.active.bg_fill = theme::surface_control_active();
+                visuals.widgets.active.bg_stroke = Stroke::new(1.3, theme::primary_dark());
+                visuals.widgets.active.corner_radius = radius;
+                ui.checkbox(checked, text)
+            })
+            .inner;
         if let Some(new_val) =
             ui_director::egui::record_checkbox(ui, resp.id, label, *checked, true, resp.rect)
         {

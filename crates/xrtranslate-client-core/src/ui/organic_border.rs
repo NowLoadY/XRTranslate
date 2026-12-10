@@ -206,11 +206,11 @@ pub fn frame_margins(ctx: &egui::Context, frame: egui::Frame, color: Color32) ->
     layout_frame(ctx, frame, color).total_margin().sum()
 }
 
-fn layout_frame(ctx: &egui::Context, frame: egui::Frame, color: Color32) -> egui::Frame {
+fn layout_frame(ctx: &egui::Context, frame: egui::Frame, _color: Color32) -> egui::Frame {
     if crate::ui::theme::is_hand_drawn(ctx) {
         frame.outer_margin(Margin::same(LAYOUT_GUTTER))
     } else {
-        frame.stroke(crate::ui::theme::border_stroke(color))
+        frame.stroke(egui::Stroke::NONE)
     }
 }
 

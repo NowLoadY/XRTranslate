@@ -39,18 +39,22 @@ pub(super) fn render(
                     .hint_text(tr(language, "New topic title"))
                     .desired_width(f32::INFINITY),
             );
+            let submitted = response.lost_focus()
+                && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                && !controller.new_topic_title.trim().is_empty();
             ui_director::egui::text_response(
                 ui,
                 tr(language, "New topic title"),
                 &mut controller.new_topic_title,
                 response,
             );
-            if components::animated_button_enabled(
-                ui,
-                tr(language, "New topic"),
-                !controller.new_topic_title.trim().is_empty(),
-            )
-            .clicked()
+            if submitted
+                || components::animated_button_enabled(
+                    ui,
+                    tr(language, "New topic"),
+                    !controller.new_topic_title.trim().is_empty(),
+                )
+                .clicked()
             {
                 *action = UiAction::NewTopic;
             }
@@ -58,6 +62,24 @@ pub(super) fn render(
         }
 
         if !speakers.is_empty() {
+            let merge_state_id = ui.make_persistent_id("meeting_active_merge_speaker");
+            let mut active_merge = ui
+                .data(|data| data.get_temp::<Option<String>>(merge_state_id))
+                .flatten();
+            if active_merge
+                .as_deref()
+                .is_some_and(|id| !speakers.iter().any(|speaker| speaker.id == id))
+                || speakers.len() <= 1
+            {
+                active_merge = None;
+            }
+            if active_merge.is_some()
+                && !egui::Popup::is_any_open(ui.ctx())
+                && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            {
+                active_merge = None;
+            }
+
             for speaker in &speakers {
                 ui.push_id(("speaker-editor", &speaker.id), |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -73,76 +95,101 @@ pub(super) fn render(
                             egui::TextEdit::singleline(name)
                                 .desired_width(180.0_f32.min(ui.available_width())),
                         );
+                        let rename_enter = response.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
                         ui_director::egui::text_response(
                             ui,
                             tr(language, "Speaker name"),
                             name,
                             response,
                         );
-                        if components::edit_button(ui, tr(language, "Rename")).clicked() {
+                        if rename_enter
+                            || components::edit_button(ui, tr(language, "Rename")).clicked()
+                        {
                             *action = UiAction::RenameSpeaker(speaker.id.clone(), name.clone());
                         }
                         if speakers.len() > 1 {
-                            let target = controller
-                                .speaker_merge_targets
-                                .entry(speaker.id.clone())
-                                .or_insert_with(|| {
-                                    speakers
-                                        .iter()
-                                        .find(|other| other.id != speaker.id)
-                                        .map(|other| other.id.clone())
-                                        .unwrap_or_default()
-                                });
-
-                            let merge_options: Vec<_> = speakers
-                                .iter()
-                                .filter(|other| other.id != speaker.id)
-                                .map(|other| (other.id.clone(), other.name.clone()))
-                                .collect();
-                            if !merge_options
-                                .iter()
-                                .any(|(id, _)| id.as_str() == target.as_str())
+                            let is_merging = active_merge.as_deref() == Some(speaker.id.as_str());
+                            if components::selectable_label(ui, is_merging, tr(language, "Merge"))
+                                .on_hover_text(tr(
+                                    language,
+                                    if is_merging { "Cancel" } else { "Merge into…" },
+                                ))
+                                .clicked()
                             {
-                                target.clear();
+                                active_merge = if is_merging {
+                                    None
+                                } else {
+                                    Some(speaker.id.clone())
+                                };
                             }
 
-                            let current_target_name = speakers
-                                .iter()
-                                .find(|other| other.id == *target)
-                                .map(|other| other.name.as_str())
-                                .unwrap_or_else(|| tr(language, "Merge into…"));
+                            if active_merge.as_deref() == Some(speaker.id.as_str()) {
+                                let target = controller
+                                    .speaker_merge_targets
+                                    .entry(speaker.id.clone())
+                                    .or_insert_with(|| {
+                                        speakers
+                                            .iter()
+                                            .find(|other| other.id != speaker.id)
+                                            .map(|other| other.id.clone())
+                                            .unwrap_or_default()
+                                    });
 
-                            components::searchable_combobox(
-                                ui,
-                                ("merge-target", &speaker.id),
-                                current_target_name,
-                                target,
-                                &merge_options,
-                            );
+                                let merge_options: Vec<_> = speakers
+                                    .iter()
+                                    .filter(|other| other.id != speaker.id)
+                                    .map(|other| (other.id.clone(), other.name.clone()))
+                                    .collect();
+                                if !merge_options
+                                    .iter()
+                                    .any(|(id, _)| id.as_str() == target.as_str())
+                                {
+                                    target.clear();
+                                }
 
-                            if components::danger_button_enabled(
-                                ui,
-                                tr(language, "Merge"),
-                                !target.is_empty(),
-                            )
-                            .clicked()
-                            {
-                                *action =
-                                    UiAction::MergeSpeaker(speaker.id.clone(), target.clone());
+                                let current_target_name = speakers
+                                    .iter()
+                                    .find(|other| other.id == *target)
+                                    .map(|other| other.name.as_str())
+                                    .unwrap_or_else(|| tr(language, "Merge into…"));
+
+                                components::searchable_combobox(
+                                    ui,
+                                    ("merge-target", &speaker.id),
+                                    current_target_name,
+                                    target,
+                                    &merge_options,
+                                );
+
+                                if components::danger_button_enabled(
+                                    ui,
+                                    tr(language, "Confirm"),
+                                    !target.is_empty(),
+                                )
+                                .clicked()
+                                {
+                                    *action =
+                                        UiAction::MergeSpeaker(speaker.id.clone(), target.clone());
+                                    active_merge = None;
+                                }
+
+                                if components::icon_button(
+                                    ui,
+                                    tr(language, "Cancel"),
+                                    xrtranslate_client_core::ui::icon!("x.svg"),
+                                )
+                                .clicked()
+                                {
+                                    active_merge = None;
+                                }
                             }
                         }
                     });
                 });
             }
-            ui.label(
-                egui::RichText::new(tr(
-                    language,
-                    "Give speakers a name or combine labels for the same person.",
-                ))
-                .size(11.0)
-                .color(crate::ui::theme::text_weak()),
-            );
-            ui.add_space(8.0);
+            ui.data_mut(|data| data.insert_temp(merge_state_id, active_merge));
+            ui.add_space(4.0);
         }
     });
 }

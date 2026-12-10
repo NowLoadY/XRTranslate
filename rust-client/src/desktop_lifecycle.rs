@@ -190,7 +190,8 @@ impl WindowClose {
             .frame(
                 egui::Frame::new()
                     .fill(crate::ui::theme::modal_backdrop())
-                    .stroke(egui::Stroke::new(1.0, crate::ui::theme::border()))
+                    .stroke(egui::Stroke::NONE)
+                    .shadow(crate::ui::theme::shadow_floating())
                     .corner_radius(crate::ui::theme::container_radius(12))
                     .inner_margin(egui::Margin::symmetric(12, 10)),
             )

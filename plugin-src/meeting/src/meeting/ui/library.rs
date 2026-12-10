@@ -101,82 +101,113 @@ pub(super) fn render_library(
                 ui.push_id(("meeting-card", &meeting.id), |ui| {
                     components::card(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        let title_resp = ui
-                            .add(
-                                egui::Label::new(
-                                    egui::RichText::new(&meeting.name)
-                                        .size(16.0)
-                                        .strong()
-                                        .color(crate::ui::theme::text_strong()),
-                                )
-                                .wrap()
-                                .sense(egui::Sense::click()),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if title_resp.clicked() {
-                            action = UiAction::Open(meeting.id.clone());
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            status_indicator(ui, language, meeting.status, false);
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} · {}",
-                                    source_label(meeting, language),
-                                    format_timestamp(meeting.last_activity_at_ms)
-                                ))
-                                .size(11.5)
-                                .color(crate::ui::theme::text_weak()),
-                            );
-                        });
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} → {}",
-                                meeting_language_label(&meeting.source_language, language),
-                                meeting_language_label(&meeting.target_language, language)
-                            ))
-                            .size(12.0)
-                            .color(crate::ui::theme::text_weak()),
-                        );
-                        ui.horizontal_wrapped(|ui| {
-                            if components::open_button(ui, tr(language, "Open")).clicked() {
-                                action = UiAction::Open(meeting.id.clone());
-                            }
-                            components::icon_menu(
-                                ui,
-                                tr(language, "More"),
-                                xrtranslate_client_core::ui::icon!("more.svg"),
+                        ui.horizontal(|ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if can_continue(meeting)
-                                        && components::button(
-                                            ui,
-                                            tr(language, "Continue recording"),
-                                        )
-                                        .clicked()
-                                    {
-                                        action = UiAction::Continue(meeting.id.clone());
-                                        ui.close();
-                                    }
-                                    if components::button(ui, tr(language, "Export Markdown"))
-                                        .clicked()
-                                    {
-                                        action = UiAction::ExportMeeting(meeting.id.clone());
-                                        ui.close();
-                                    }
-                                    if components::secondary_button_enabled(
+                                    components::icon_menu(
                                         ui,
-                                        tr(language, "Delete"),
-                                        !controller.is_recording(&meeting.id),
+                                        tr(language, "More"),
+                                        xrtranslate_client_core::ui::icon!("more.svg"),
+                                        |ui| {
+                                            if can_continue(meeting)
+                                                && components::button(
+                                                    ui,
+                                                    tr(language, "Continue recording"),
+                                                )
+                                                .clicked()
+                                            {
+                                                action = UiAction::Continue(meeting.id.clone());
+                                                ui.close();
+                                            }
+                                            if components::button(
+                                                ui,
+                                                tr(language, "Export Markdown"),
+                                            )
+                                            .clicked()
+                                            {
+                                                action =
+                                                    UiAction::ExportMeeting(meeting.id.clone());
+                                                ui.close();
+                                            }
+                                            if components::secondary_button_enabled(
+                                                ui,
+                                                tr(language, "Delete"),
+                                                !controller.is_recording(&meeting.id),
+                                            )
+                                            .clicked()
+                                            {
+                                                action = UiAction::AskDelete(meeting.id.clone());
+                                                ui.close();
+                                            }
+                                        },
+                                    );
+                                    if components::open_button(
+                                        ui,
+                                        tr(language, "Open folder"),
                                     )
                                     .clicked()
                                     {
-                                        action = UiAction::AskDelete(meeting.id.clone());
-                                        ui.close();
+                                        action = UiAction::OpenFolder(meeting.id.clone());
                                     }
+                                    let left_w = ui.available_width().max(80.0);
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(left_w, 0.0),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.y = 3.0;
+                                            let title_resp = ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(&meeting.name)
+                                                            .size(15.5)
+                                                            .strong()
+                                                            .color(
+                                                                crate::ui::theme::text_strong(),
+                                                            ),
+                                                    )
+                                                    .wrap()
+                                                    .sense(egui::Sense::click()),
+                                                )
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                            if title_resp.clicked() {
+                                                action = UiAction::Open(meeting.id.clone());
+                                            }
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                status_indicator(
+                                                    ui,
+                                                    language,
+                                                    meeting.status,
+                                                    false,
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "{} · {} · {} → {}",
+                                                        source_label(meeting, language),
+                                                        format_timestamp(
+                                                            meeting.last_activity_at_ms
+                                                        ),
+                                                        meeting_language_label(
+                                                            &meeting.source_language,
+                                                            language
+                                                        ),
+                                                        meeting_language_label(
+                                                            &meeting.target_language,
+                                                            language
+                                                        ),
+                                                    ))
+                                                    .size(11.5)
+                                                    .color(crate::ui::theme::text_weak()),
+                                                );
+                                            });
+                                        },
+                                    );
                                 },
                             );
                         });
                     });
-                    ui.add_space(10.0);
+                    ui.add_space(6.0);
                 });
             }
         });

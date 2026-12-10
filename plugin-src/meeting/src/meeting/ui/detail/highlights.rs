@@ -40,30 +40,16 @@ pub(super) fn note_editor(
             ui.ctx()
                 .request_discard("Remeasure the edited meeting note");
         }
-        ui.horizontal(|ui| {
-            ui.set_min_height(controls_height);
-            if components::secondary_button_enabled(ui, tr(language, "Save"), *draft != marker.text)
-                .clicked()
-            {
-                let mut edited = marker.clone();
-                edited.text = draft.clone();
-                *action = UiAction::SaveMarker(edited);
-            }
-            let button = ui.button("⋯");
-            let button =
-                ui_director::egui::Control::button(tr(language, "More")).response(ui, button);
-            egui::Popup::menu(&button).show(|ui| {
-                let label = if draft.trim().is_empty() && marker.text.trim().is_empty() {
-                    "Remove highlight"
-                } else {
-                    "Remove highlight and note"
-                };
-                if components::button(ui, tr(language, label)).clicked() {
-                    *action = UiAction::RemoveMarker(marker.id.clone());
-                    ui.close();
+        if *draft != marker.text {
+            ui.horizontal(|ui| {
+                ui.set_min_height(controls_height);
+                if components::secondary_button_enabled(ui, tr(language, "Save"), true).clicked() {
+                    let mut edited = marker.clone();
+                    edited.text = draft.clone();
+                    *action = UiAction::SaveMarker(edited);
                 }
             });
-        });
+        }
     });
 }
 
@@ -71,6 +57,7 @@ pub(super) fn editor_height(
     ui: &egui::Ui,
     width: f32,
     draft: &str,
+    saved: &str,
     language: crate::i18n::UiLanguage,
 ) -> f32 {
     let font = egui::FontSelection::Default.resolve(ui.style());
@@ -99,7 +86,12 @@ pub(super) fn editor_height(
             .y,
         );
     }
-    text_height + 4.0 + ui.spacing().item_spacing.y + controls_height(ui, language)
+    let dirty_extra = if draft != saved {
+        ui.spacing().item_spacing.y + controls_height(ui, language)
+    } else {
+        0.0
+    };
+    text_height + 4.0 + dirty_extra
 }
 
 fn controls_height(ui: &egui::Ui, language: crate::i18n::UiLanguage) -> f32 {

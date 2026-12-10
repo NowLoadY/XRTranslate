@@ -1,5 +1,6 @@
 mod archive;
 mod page;
+mod study;
 use eframe::egui;
 use serde_json::Value;
 use std::time::Duration;
@@ -26,9 +27,10 @@ struct App {
     hint: String,
 }
 impl Plugin for App {
-    fn initialize(&mut self, _: Environment, context: &mut Context) -> Result<(), String> {
+    fn initialize(&mut self, env: Environment, context: &mut Context) -> Result<(), String> {
         #[cfg(target_os = "android")]
         xrtranslate_client_core::file_dialog::install_client(context.client());
+        self.page.init_study(&env.data_directory);
         if self.archive.is_none() {
             self.archive = Some(archive::Archive::new(context.client()));
             self.inference = Some(Inference {

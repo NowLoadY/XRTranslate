@@ -241,13 +241,14 @@ impl XRTranslateApp {
         if self.quick_translate.inline.is_none() {
             return;
         }
-        if !self.fullscreen_history {
+        if self.navigation.page != crate::ui::Page::Translation {
             self.stop_quick_translation();
             self.quick_translate.close();
             return;
         }
-        let presentation_dark = (self.history_display.mode
-            == crate::ui::pages::translation::history::DisplayMode::Bubbles)
+        let presentation_dark = (self.fullscreen_history
+            && self.history_display.mode
+                == crate::ui::pages::translation::history::DisplayMode::Bubbles)
             .then_some(self.history_display.presentation_dark);
         let action = match (
             self.quick_translate.view.as_ref(),

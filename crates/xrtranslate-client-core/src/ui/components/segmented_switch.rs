@@ -1,6 +1,6 @@
 //! Compact two-way selection with a sliding indicator.
 use crate::ui::{animation::AnimationSystem, theme};
-use eframe::egui::{self, Align2, Color32, FontId, Response, Sense, Stroke, Ui, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Response, Sense, Ui, Vec2};
 
 pub fn segmented_switch(ui: &mut Ui, second: &mut bool, labels: [&str; 2]) -> Response {
     let font = FontId::proportional(11.5);
@@ -55,24 +55,21 @@ pub fn segmented_switch(ui: &mut Ui, second: &mut bool, labels: [&str; 2]) -> Re
     });
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        painter.rect(
-            rect,
-            8.0,
-            theme::history_viewport(),
-            Stroke::new(1.0, theme::border().gamma_multiply(0.4)),
-            egui::StrokeKind::Inside,
-        );
+        painter.rect_filled(rect, 8.0, theme::history_viewport());
         let t = AnimationSystem::toggle(ui.ctx(), response.id.with("selection"), *second);
+        let hover = AnimationSystem::hover(ui.ctx(), response.id.with("hover"), response.hovered());
         let thumb = egui::Rect::from_min_size(
             rect.min + Vec2::new(2.0 + t * (width * 0.5), 2.0),
             Vec2::new(width * 0.5 - 4.0, 22.0),
         );
-        painter.rect(
+        painter.add(
+            theme::shadow_control(hover, 0.0)
+                .as_shape(thumb, egui::CornerRadius::same(6)),
+        );
+        painter.rect_filled(
             thumb,
             6.0,
-            theme::panel_fill(ui.ctx(), theme::surface_subtle()),
-            Stroke::new(1.0, theme::border().gamma_multiply(0.45)),
-            egui::StrokeKind::Inside,
+            theme::panel_fill(ui.ctx(), theme::surface_card()),
         );
         for (index, label) in labels.into_iter().enumerate() {
             painter.text(

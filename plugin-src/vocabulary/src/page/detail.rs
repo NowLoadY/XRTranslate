@@ -158,7 +158,9 @@ impl Page {
                                 .is_some_and(|(edit, _)| edit.id == row.id)
                             {
                                 ui.add_space(16.0);
-                                if let Some(update) = self.show_editor(ui, language, busy) {
+                                if let Some(update) =
+                                    self.show_editor(ui, language, capabilities, ask, busy)
+                                {
                                     action = Some(update);
                                 }
                             } else if row.entry.translated.is_empty() {
@@ -306,10 +308,47 @@ impl Page {
         &mut self,
         ui: &mut egui::Ui,
         language: UiLanguage,
+        capabilities: LanguageCapabilities,
+        ask: &mut crate::Inference,
         busy: bool,
     ) -> Option<Action> {
         let (row, folder) = self.word_edit.as_mut()?;
         let mut action = None;
+        let lang_options: Vec<(String, String)> = xrtranslate_engine::language::LANGUAGES
+            .iter()
+            .map(|l| (l.code().to_owned(), tr(language, l.name()).to_owned()))
+            .collect();
+        ui.horizontal_wrapped(|ui| {
+            let src_label = SupportedLanguage::parse(&row.entry.source_lang)
+                .map(|l| tr(language, l.name()).to_owned())
+                .unwrap_or_else(|| row.entry.source_lang.clone());
+            components::searchable_combobox_with_width(
+                ui,
+                ("edit_word_src_lang", row.id),
+                &src_label,
+                &mut row.entry.source_lang,
+                &lang_options,
+                Some(128.0),
+            );
+            if components::animated_button(ui, "↔")
+                .on_hover_text(tr(language, "Swap languages"))
+                .clicked()
+            {
+                std::mem::swap(&mut row.entry.source_lang, &mut row.entry.target_lang);
+            }
+            let dst_label = SupportedLanguage::parse(&row.entry.target_lang)
+                .map(|l| tr(language, l.name()).to_owned())
+                .unwrap_or_else(|| row.entry.target_lang.clone());
+            components::searchable_combobox_with_width(
+                ui,
+                ("edit_word_dst_lang", row.id),
+                &dst_label,
+                &mut row.entry.target_lang,
+                &lang_options,
+                Some(128.0),
+            );
+        });
+        ui.add_space(8.0);
         ui.weak(tr(language, "Original"));
         let response = components::text_edit_ui(
             ui,
@@ -373,6 +412,33 @@ impl Page {
                     id: row.id,
                     folder: *folder,
                     entry: row.entry.clone(),
+                });
+            }
+            let can_retranslate = !busy
+                && valid
+                && !self.examples.busy(&row.entry)
+                && capabilities
+                    .select(&row.entry.source_lang, &row.entry.target_lang)
+                    .is_ok();
+            if components::secondary_button_enabled(
+                ui,
+                tr(language, "Translate word"),
+                can_retranslate,
+            )
+            .clicked()
+            {
+                let mut updated = row.entry.clone();
+                updated.translated.clear();
+                let updated_row = Translation {
+                    id: row.id,
+                    entry: updated.clone(),
+                    example: row.example.clone(),
+                };
+                self.examples.start(&updated_row, Step::Word, capabilities, ask, ui.ctx());
+                action = Some(Action::Update {
+                    id: row.id,
+                    folder: *folder,
+                    entry: updated,
                 });
             }
             cancel |=

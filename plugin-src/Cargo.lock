@@ -7677,6 +7677,7 @@ dependencies = [
  "log",
  "mdns-sd",
  "parking_lot",
+ "raw-window-handle",
  "reqwest",
  "rfd",
  "roxmltree 0.21.2",

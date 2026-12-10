@@ -198,6 +198,7 @@ pub fn render_sidebar(
                 let toggle_btn = ui
                     .add(
                         egui::Button::image(toggle_img)
+                            .frame_when_inactive(false)
                             .min_size(egui::vec2(btn_wh, btn_wh))
                             .corner_radius(CornerRadius::same(btn_wh as u8 / 2)),
                     )

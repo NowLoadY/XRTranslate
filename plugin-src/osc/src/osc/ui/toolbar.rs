@@ -138,7 +138,17 @@ pub fn render_toolbar(
                                         OscFormatMode::TargetOnly,
                                         crate::i18n::tr(language, OscFormatMode::TargetOnly.label_key()),
                                     );
-                                    r1.changed() || r2.changed() || r3.changed() || r4.changed()
+                                    let r5 = components::selectable_value(
+                                        ui,
+                                        &mut plugin.draft_mut().format_mode,
+                                        OscFormatMode::SourceOnly,
+                                        crate::i18n::tr(language, OscFormatMode::SourceOnly.label_key()),
+                                    );
+                                    r1.changed()
+                                        || r2.changed()
+                                        || r3.changed()
+                                        || r4.changed()
+                                        || r5.changed()
                                 },
                             );
                             if format_resp.inner.unwrap_or(false) {
@@ -173,7 +183,10 @@ pub fn render_toolbar(
 
                         ui.add_space(8.0);
 
-                        let target_only = plugin.draft().format_mode == OscFormatMode::TargetOnly;
+                        let target_only = matches!(
+                            plugin.draft().format_mode,
+                            OscFormatMode::TargetOnly | OscFormatMode::SourceOnly
+                        );
                         ui.horizontal(|ui| {
                             ui.allocate_ui_with_layout(
                                 egui::vec2(72.0, 20.0),
@@ -258,20 +271,56 @@ pub fn render_toolbar(
                         }
 
                         ui.add_space(4.0);
-                        let mut persistent_banners = plugin.draft().persistent_banners;
-                        if components::feature_checkbox(
-                            ui,
-                            crate::feature_access::Feature::OscChatbox,
-                            language,
-                            &mut persistent_banners,
-                            crate::i18n::tr(language, "Pin banners"),
-                        )
-                        .on_hover_text(crate::i18n::tr(language, "Keep header and footer visible"))
-                        .changed()
-                        {
-                            plugin.draft_mut().persistent_banners = persistent_banners;
-                            changed = true;
-                        }
+                        ui.horizontal_wrapped(|ui| {
+                            let mut persistent_banners = plugin.draft().persistent_banners;
+                            if components::feature_checkbox(
+                                ui,
+                                crate::feature_access::Feature::OscChatbox,
+                                language,
+                                &mut persistent_banners,
+                                crate::i18n::tr(language, "Pin banners"),
+                            )
+                            .on_hover_text(crate::i18n::tr(language, "Keep header and footer visible"))
+                            .changed()
+                            {
+                                plugin.draft_mut().persistent_banners = persistent_banners;
+                                changed = true;
+                            }
+
+                            ui.add_space(12.0);
+                            let mut profanity_filter = plugin.draft().profanity_filter;
+                            if components::feature_checkbox(
+                                ui,
+                                crate::feature_access::Feature::OscChatbox,
+                                language,
+                                &mut profanity_filter,
+                                crate::i18n::tr(language, "Love you"),
+                            )
+                            .on_hover_text(crate::i18n::tr(
+                                language,
+                                "Mask multilingual profanity in OSC messages.",
+                            ))
+                            .changed()
+                            {
+                                plugin.draft_mut().profanity_filter = profanity_filter;
+                                changed = true;
+                            }
+
+                            if plugin.draft().profanity_filter {
+                                ui.add_space(6.0);
+                                let mut mask_n = plugin.draft().profanity_mask_n;
+                                if components::checkbox(ui, &mut mask_n, "Pro")
+                                    .on_hover_text(crate::i18n::tr(
+                                        language,
+                                        "Replace every N/n with * in OSC messages.",
+                                    ))
+                                    .changed()
+                                {
+                                    plugin.draft_mut().profanity_mask_n = mask_n;
+                                    changed = true;
+                                }
+                            }
+                        });
 
                         ui.add_space(8.0);
 

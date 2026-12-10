@@ -146,7 +146,7 @@ pub fn round_icon_button(
         icon,
         diameter,
         [
-            theme::surface_subtle(),
+            egui::Color32::TRANSPARENT,
             theme::primary(),
             theme::border().gamma_multiply(0.6),
             theme::text_normal(),
@@ -161,7 +161,7 @@ fn action_button(ui: &mut Ui, label: &str, icon: egui::ImageSource<'_>) -> egui:
         icon,
         32.0,
         [
-            theme::surface_subtle(),
+            egui::Color32::TRANSPARENT,
             theme::primary(),
             theme::border().gamma_multiply(0.6),
             theme::text_normal(),
@@ -206,17 +206,33 @@ fn icon_button_with_colors(
         response.id.with("pressed"),
         response.is_pointer_button_down_on(),
     );
+    let interaction = hover.max(pressed);
     let fill = AnimationSystem::lerp_color(
         background,
-        accent.gamma_multiply(0.12 + pressed * 0.08),
-        hover.max(pressed),
+        AnimationSystem::lerp_color(
+            theme::surface_control_hover(),
+            accent.gamma_multiply(0.14 + pressed * 0.08),
+            0.25 + pressed * 0.45,
+        ),
+        interaction,
     );
-    ui.painter().circle(
-        response.rect.center(),
-        response.rect.width().min(response.rect.height()) * 0.5,
-        fill,
-        egui::Stroke::new(if response.has_focus() { 1.5 } else { 0.85 }, border),
-    );
+    let radius = response.rect.width().min(response.rect.height()) * 0.5;
+    if interaction > 0.01 || background.a() > 0 {
+        let circle_rect =
+            egui::Rect::from_center_size(response.rect.center(), Vec2::splat(radius * 2.0));
+        let shadow = theme::shadow_control(hover, pressed);
+        ui.painter()
+            .add(shadow.as_shape(circle_rect, egui::CornerRadius::same(radius.round() as u8)));
+    }
+    let focus_stroke = if response.has_focus() {
+        egui::Stroke::new(1.4, accent.gamma_multiply(0.65))
+    } else if theme::is_hand_drawn(ui.ctx()) {
+        egui::Stroke::new(0.85, border)
+    } else {
+        egui::Stroke::NONE
+    };
+    ui.painter()
+        .circle(response.rect.center(), radius, fill, focus_stroke);
     egui::Image::new(icon).tint(foreground).paint_at(
         ui,
         egui::Rect::from_center_size(response.rect.center(), Vec2::splat(diameter * 0.54)),

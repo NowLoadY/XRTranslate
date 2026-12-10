@@ -2,6 +2,7 @@ mod banners;
 mod chatbox;
 mod game;
 mod pet;
+mod profanity;
 pub use game::OscGame;
 pub mod runtime;
 pub mod ui;

@@ -385,10 +385,11 @@ fn fit_manual_entries(
     if manual_lines == 0 || manual_limit == 0 {
         return fit_asr_entries(entries, limit, lines, settings, frame);
     }
+    let manual_segment = format_message_segment(&manual.text, settings);
     let manual_text = fit_lines(
         fit_prefixed_text(
             settings.prefix_for(OscInputSource::Typing),
-            &sanitize_chatbox_segment(&manual.text),
+            &manual_segment,
             manual_limit,
             Block::Manual(manual.updated_at),
             Some(manual.expires_at),
@@ -404,7 +405,7 @@ fn fit_manual_entries(
     let manual_full = format!(
         "{}{}",
         prefixed_label(settings.prefix_for(OscInputSource::Typing)),
-        sanitize_chatbox_segment(&manual.text)
+        manual_segment
     );
     let manual_budget = manual_full.chars().count().min(manual_limit);
     let manual_lines = fit_lines(manual_full, manual_lines).lines().count();
@@ -469,16 +470,26 @@ fn render_entries<'a>(
     let mut targets = Vec::new();
     let mut additional: Vec<(String, Vec<String>)> = Vec::new();
     for entry in entries {
-        let source = sanitize_chatbox_segment(&entry.source);
-        let target = sanitize_chatbox_segment(&entry.translated);
+        let source = format_message_segment(&entry.source, settings);
+        let target = format_message_segment(&entry.translated, settings);
+        let mut decorated_source = source.clone();
+        settings.append_microphone_suffix(&mut decorated_source, entry.source_kind, None);
         let mut decorated_target = target.clone();
-        settings.append_microphone_suffix(&mut decorated_target, entry.source_kind);
+        settings.append_microphone_suffix(&mut decorated_target, entry.source_kind, None);
         let speaker = settings
             .show_speaker_number
             .then(|| compact_speaker_label(&entry.speaker_id))
             .flatten();
 
-        if settings.format_mode == OscFormatMode::TargetOnly {
+        if settings.format_mode == OscFormatMode::SourceOnly {
+            if !source.is_empty() {
+                sources.push(with_speaker(
+                    &with_source_prefix(&decorated_source, entry.source_kind, settings),
+                    speaker.as_deref(),
+                ));
+            }
+            continue;
+        } else if settings.format_mode == OscFormatMode::TargetOnly {
             if !target.is_empty() {
                 targets.push(with_speaker(
                     &with_source_prefix(&decorated_target, entry.source_kind, settings),
@@ -487,13 +498,13 @@ fn render_entries<'a>(
             }
         } else if !source.is_empty() && !target.is_empty() && source != target {
             sources.push(with_speaker(
-                &with_source_prefix(&source, entry.source_kind, settings),
+                &with_source_prefix(&decorated_source, entry.source_kind, settings),
                 speaker.as_deref(),
             ));
             targets.push(decorated_target);
         } else if let Some(text) = (!target.is_empty())
             .then_some(decorated_target)
-            .or_else(|| (!source.is_empty()).then_some(source))
+            .or_else(|| (!source.is_empty()).then_some(decorated_source))
         {
             match settings.format_mode {
                 OscFormatMode::BilingualTargetFirst => {
@@ -508,15 +519,15 @@ fn render_entries<'a>(
                         speaker.as_deref(),
                     ));
                 }
-                OscFormatMode::TargetOnly => unreachable!(),
+                OscFormatMode::TargetOnly | OscFormatMode::SourceOnly => unreachable!(),
             }
         }
         for (language, text) in &entry.additional_translations {
-            let mut text = sanitize_chatbox_segment(text);
+            let mut text = format_message_segment(text, settings);
             if text.is_empty() {
                 continue;
             }
-            settings.append_microphone_suffix(&mut text, entry.source_kind);
+            settings.append_microphone_suffix(&mut text, entry.source_kind, Some(language));
             if let Some((_, texts)) = additional.iter_mut().find(|(key, _)| key == language) {
                 texts.push(text);
             } else {
@@ -532,6 +543,10 @@ fn render_entries<'a>(
         OscFormatMode::BilingualTargetFirst => lines.push(sources),
         OscFormatMode::BilingualSourceFirst | OscFormatMode::Inline => lines.insert(0, sources),
         OscFormatMode::TargetOnly => {}
+        OscFormatMode::SourceOnly => {
+            lines.clear();
+            lines.push(sources);
+        }
     }
     lines
         .into_iter()
@@ -610,20 +625,25 @@ fn entry_parts(
     entry: &HistoryMessage,
     settings: &OscSettings,
 ) -> (Vec<(String, String)>, &'static str) {
-    let source = sanitize_chatbox_segment(&entry.source);
-    let target = sanitize_chatbox_segment(&entry.translated);
+    let source = format_message_segment(&entry.source, settings);
+    let target = format_message_segment(&entry.translated, settings);
     let (mut texts, separator) = message_parts(
         &source,
         &target,
         entry
             .additional_translations
             .iter()
-            .map(|(_, text)| sanitize_chatbox_segment(text)),
+            .map(|(_, text)| format_message_segment(text, settings)),
         settings.format_mode,
     );
     // Classify the original before decoration, so a same-language translation
     // does not suddenly become a second bilingual line just because of a suffix.
-    let original = if !source.is_empty() && settings.format_mode != OscFormatMode::TargetOnly {
+    let original = if !source.is_empty()
+        && !matches!(
+            settings.format_mode,
+            OscFormatMode::TargetOnly | OscFormatMode::SourceOnly
+        )
+    {
         if target.is_empty() {
             Some(0)
         } else if source != target {
@@ -640,10 +660,29 @@ fn entry_parts(
     } else {
         None
     };
-    for (index, text) in texts.iter_mut().enumerate() {
-        if Some(index) != original {
-            settings.append_microphone_suffix(text, entry.source_kind);
+    let mut extra_languages = entry
+        .additional_translations
+        .iter()
+        .filter(|(_, text)| !sanitize_chatbox_segment(text).is_empty())
+        .map(|(lang, _)| lang.as_str());
+    let first_target_index = match settings.format_mode {
+        OscFormatMode::SourceOnly => None,
+        OscFormatMode::TargetOnly | OscFormatMode::BilingualTargetFirst => Some(0),
+        OscFormatMode::BilingualSourceFirst | OscFormatMode::Inline => {
+            if original == Some(0) {
+                Some(1)
+            } else {
+                Some(0)
+            }
         }
+    };
+    for (index, text) in texts.iter_mut().enumerate() {
+        let explicit_language = if Some(index) == original || first_target_index == Some(index) {
+            None
+        } else {
+            extra_languages.next()
+        };
+        settings.append_microphone_suffix(text, entry.source_kind, explicit_language);
     }
     let mut parts = texts
         .into_iter()
@@ -724,6 +763,15 @@ fn fit_multilingual_entry(
 /// 1. Removes all fullwidth / halfwidth Chinese periods (`。`, `｡`), replacing intra-sentence periods with spaces if needed.
 /// 2. Strips trailing punctuation symbols that do not appear in informal chat typing (e.g. periods, commas, semicolons, colons across scripts).
 /// 3. Preserves expressive emotion punctuation (e.g. `?`, `!`, `~`, `？`, `！`, `～`).
+fn format_message_segment(text: &str, settings: &OscSettings) -> String {
+    let clean = sanitize_chatbox_segment(text);
+    if settings.profanity_filter {
+        super::profanity::filter(&clean, settings.profanity_mask_n)
+    } else {
+        clean
+    }
+}
+
 pub(super) fn sanitize_chatbox_segment(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.is_empty() {

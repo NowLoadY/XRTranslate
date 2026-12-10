@@ -116,7 +116,7 @@ pub(super) fn render(
         || plugin.controller.pending_rename_task.is_some();
     let action = ui
         .add_enabled_ui(!modal_blocked, |ui| match plugin.controller.route {
-            MediaRoute::Library => library::render_library(&mut plugin.controller, language, ui),
+            MediaRoute::Library => library::render_library(&mut plugin.controller, snapshot, ui),
             MediaRoute::Create => create::render_create(&mut plugin.controller, snapshot, ui),
             MediaRoute::Detail => detail::render_detail(&mut plugin.controller, snapshot, ui),
         })

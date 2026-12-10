@@ -499,6 +499,17 @@ impl MpvBackend {
         Ok(())
     }
 
+    fn apply_osd_subtitle(&self, text: &str) -> bool {
+        if text.is_empty() {
+            self.mpv.command_async(&["show-text", "", "0", "1"]).is_ok()
+        } else {
+            let formatted = format_osd_subtitle_command_text(text);
+            self.mpv
+                .command_async(&["show-text", &formatted, "86400000", "1"])
+                .is_ok()
+        }
+    }
+
     fn load(&mut self, source: &str) -> Result<(), String> {
         self.mpv.set_property_string("lavfi-complex", "")?;
         self.mpv.set_property_string("aid", "auto")?;
@@ -788,12 +799,7 @@ impl MediaBackend for MpvBackend {
 
     fn set_osd_subtitle(&mut self, text: &str) {
         if self.subtitle_text != text {
-            let duration = if text.is_empty() { "0" } else { "2147483647" };
-            if self
-                .mpv
-                .command_async(&["show-text", text, duration, "1"])
-                .is_ok()
-            {
+            if self.apply_osd_subtitle(text) {
                 self.subtitle_text = text.to_owned();
             }
         }
@@ -807,6 +813,10 @@ impl MediaBackend for MpvBackend {
                 .set_property_f64("osd-font-size", style.size as f64);
             let _ = self.mpv.set_property_string("osd-color", &style.rgb());
             self.subtitle_style = style.clone();
+            if !self.subtitle_text.is_empty() {
+                let current = self.subtitle_text.clone();
+                let _ = self.apply_osd_subtitle(&current);
+            }
         }
     }
 
@@ -884,5 +894,29 @@ impl MediaBackend for MpvBackend {
         let _ = self
             .mpv
             .set_property_string("vid", if enabled { "no" } else { "auto" });
+    }
+}
+
+/// Formats plain subtitle text for mpv's `show-text` command so libass uses
+/// balanced multi-line wrapping (`\q0`) at the configured `osd-font-size`
+/// without shrinking or mangling literal `$` / `{` / `}` characters.
+fn format_osd_subtitle_command_text(text: &str) -> String {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let escaped = normalized.replace('$', "$$");
+    format!("${{osd-ass-cc/0}}{{\\q0\\fscx100\\fscy100}}${{osd-ass-cc/1}}{escaped}")
+}
+
+#[cfg(test)]
+mod osd_subtitle_tests {
+    use super::format_osd_subtitle_command_text;
+
+    #[test]
+    fn osd_subtitle_enables_ass_smart_wrapping_and_escapes_properties() {
+        let formatted =
+            format_osd_subtitle_command_text("Price is ${100}\r\nNext line with {braces}");
+        assert_eq!(
+            formatted,
+            "${osd-ass-cc/0}{\\q0\\fscx100\\fscy100}${osd-ass-cc/1}Price is $${100}\nNext line with {braces}"
+        );
     }
 }

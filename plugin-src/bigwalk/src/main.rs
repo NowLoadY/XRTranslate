@@ -113,7 +113,7 @@ impl Plugin for BigWalk {
                 Widget::Toggle{id:"system_audio".into(),label:label("System audio","系统声音"),value:self.settings.audio_sources.system_audio,enabled:true},
             ]},
             Widget::Select{id:"format".into(),label:label("Format","格式"),value:serde_json::to_value(self.settings.format).unwrap().as_str().unwrap().into(),choices:[
-                (MessageFormat::TargetOnly,"仅译文"),(MessageFormat::BilingualSourceFirst,"双语：原文在前"),(MessageFormat::BilingualTargetFirst,"双语：译文在前"),(MessageFormat::Inline,"双语：同行")
+                (MessageFormat::TargetOnly,"仅译文"),(MessageFormat::SourceOnly,"仅原文"),(MessageFormat::BilingualSourceFirst,"双语：原文在前"),(MessageFormat::BilingualTargetFirst,"双语：译文在前"),(MessageFormat::Inline,"双语：同行")
             ].into_iter().map(|(format,zh)|(serde_json::to_value(format).unwrap().as_str().unwrap().into(),label(format.label_key(),zh))).collect()},
         ]},Widget::Card{children:vec![Widget::Label{text:label("Last sent","最近发送")},Widget::Label{text:snapshot.last_sent.as_str().into()}]},Widget::Host{capability:"text.compose".into(),enabled:snapshot.status==runtime::ConnectionStatus::Ready}];
         if let Some(error) = self.error.as_ref().or(snapshot.error.as_ref()) {

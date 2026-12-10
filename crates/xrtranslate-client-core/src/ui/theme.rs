@@ -120,42 +120,40 @@ pub fn apply_theme(ctx: &egui::Context) {
     // Popup windows (ComboBox, menus, tooltips) use `window_fill`. Keep them
     // readable over the acrylic surface while the root viewport remains
     // transparent through the app's WGPU clear color.
-    visuals.window_fill = Color32::from_rgba_unmultiplied(242, 244, 244, 248);
+    visuals.window_fill = Color32::from_rgba_unmultiplied(253, 251, 249, 252);
     visuals.panel_fill = Color32::TRANSPARENT;
     visuals.faint_bg_color = surface_subtle();
     // Scroll areas use this color for their extreme background. Keeping it
     // transparent prevents a stale-looking white rectangle below live bubbles.
     visuals.extreme_bg_color = Color32::TRANSPARENT;
 
-    let border_stroke = border_stroke(border());
-
     visuals.widgets.noninteractive.bg_fill = Color32::TRANSPARENT;
     visuals.widgets.noninteractive.weak_bg_fill = Color32::TRANSPARENT;
-    visuals.widgets.noninteractive.bg_stroke = border_stroke;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::NONE;
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(WIDGET_RADIUS);
     visuals.widgets.noninteractive.expansion = 0.0;
 
     visuals.widgets.inactive.bg_fill = surface_control();
     visuals.widgets.inactive.weak_bg_fill = surface_control();
-    visuals.widgets.inactive.bg_stroke = border_stroke;
+    visuals.widgets.inactive.bg_stroke = Stroke::NONE;
     visuals.widgets.inactive.corner_radius = CornerRadius::same(WIDGET_RADIUS);
     visuals.widgets.inactive.expansion = 0.0;
 
     visuals.widgets.hovered.bg_fill = surface_control_hover();
     visuals.widgets.hovered.weak_bg_fill = surface_control_hover();
-    visuals.widgets.hovered.bg_stroke = border_stroke;
+    visuals.widgets.hovered.bg_stroke = Stroke::NONE;
     visuals.widgets.hovered.corner_radius = CornerRadius::same(WIDGET_RADIUS);
     visuals.widgets.hovered.expansion = 0.0;
 
     visuals.widgets.active.bg_fill = surface_control_active();
     visuals.widgets.active.weak_bg_fill = surface_control_active();
-    visuals.widgets.active.bg_stroke = border_stroke;
+    visuals.widgets.active.bg_stroke = Stroke::NONE;
     visuals.widgets.active.corner_radius = CornerRadius::same(WIDGET_RADIUS);
     visuals.widgets.active.expansion = 0.0;
 
-    visuals.widgets.open.bg_fill = Color32::TRANSPARENT;
-    visuals.widgets.open.weak_bg_fill = Color32::TRANSPARENT;
-    visuals.widgets.open.bg_stroke = border_stroke;
+    visuals.widgets.open.bg_fill = surface_control_hover();
+    visuals.widgets.open.weak_bg_fill = surface_control_hover();
+    visuals.widgets.open.bg_stroke = Stroke::NONE;
     visuals.widgets.open.corner_radius = CornerRadius::same(WIDGET_RADIUS);
     visuals.widgets.open.expansion = 0.0;
 
@@ -165,21 +163,26 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, primary_dark());
     visuals.widgets.open.fg_stroke = Stroke::new(1.0, primary_dark());
 
-    visuals.selection.bg_fill = Color32::TRANSPARENT;
-    visuals.selection.stroke = Stroke::new(1.0, border_strong());
+    visuals.selection.bg_fill = primary().gamma_multiply(0.12);
+    visuals.selection.stroke = Stroke::new(1.2, primary().gamma_multiply(0.55));
     visuals.hyperlink_color = primary_dark();
 
     visuals.slider_trailing_fill = true;
     visuals.window_corner_radius = container_radius(6);
-    visuals.window_stroke = border_stroke;
+    visuals.window_stroke = Stroke::NONE;
     visuals.menu_corner_radius = CornerRadius::same(12);
     visuals.popup_shadow = egui::Shadow {
-        offset: [0, 6],
-        blur: 20,
+        offset: [0, 2],
+        blur: 10,
+        spread: 0,
+        color: Color32::from_black_alpha(24),
+    };
+    visuals.window_shadow = egui::Shadow {
+        offset: [0, 2],
+        blur: 8,
         spread: 0,
         color: Color32::from_black_alpha(22),
     };
-    visuals.window_shadow = egui::Shadow::NONE;
 
     ctx.set_visuals(visuals.clone());
     ctx.options_mut(|o| o.theme_preference = egui::ThemePreference::Light);
@@ -193,28 +196,32 @@ pub fn apply_theme(ctx: &egui::Context) {
 }
 
 pub fn text_strong() -> Color32 {
-    Color32::from_rgb(30, 36, 40)
+    Color32::from_rgb(36, 31, 29)
 }
 
 pub fn text_normal() -> Color32 {
-    Color32::from_rgb(62, 70, 74)
+    Color32::from_rgb(72, 64, 60)
 }
 
 pub fn text_weak() -> Color32 {
-    Color32::from_rgb(105, 114, 117)
+    Color32::from_rgb(122, 112, 107)
+}
+
+pub fn surface_card() -> Color32 {
+    Color32::from_rgba_unmultiplied(252, 250, 248, 172)
 }
 
 pub fn surface_subtle() -> Color32 {
-    Color32::from_rgba_unmultiplied(246, 246, 246, 64)
+    Color32::from_rgba_unmultiplied(252, 250, 248, 172)
 }
 
 pub fn surface_tinted(color: Color32) -> Color32 {
-    Color32::WHITE.lerp_to_gamma(color, 0.18)
+    Color32::from_rgb(255, 253, 251).lerp_to_gamma(color, 0.14)
 }
 
-/// A readable white backing for bounded content over custom background images.
+/// A readable creamy backing for bounded content over custom background images.
 pub fn surface_panel() -> Color32 {
-    Color32::from_white_alpha(184)
+    Color32::from_rgba_unmultiplied(255, 254, 252, 224)
 }
 
 pub fn set_custom_background(ctx: &egui::Context, visible: bool) {
@@ -232,49 +239,119 @@ pub fn panel_fill(ctx: &egui::Context, default: Color32) -> Color32 {
     }
 }
 
-/// Neutral history layers keep the message bubbles from picking up a blue cast
-/// when composited over the Windows acrylic backdrop.
+/// Translucent neutral history layers keep message bubbles crisp over the acrylic backdrop.
 pub fn history_surface() -> Color32 {
-    Color32::from_rgba_unmultiplied(248, 248, 248, 100)
+    Color32::from_rgba_unmultiplied(255, 254, 252, 204)
 }
 
 pub fn history_viewport() -> Color32 {
-    Color32::from_rgba_unmultiplied(224, 224, 224, 62)
+    Color32::from_rgba_unmultiplied(224, 219, 214, 76)
 }
 
 pub fn surface_control() -> Color32 {
-    Color32::from_rgba_unmultiplied(226, 228, 228, 100)
+    Color32::from_rgba_unmultiplied(236, 232, 228, 192)
 }
 
 pub fn surface_control_hover() -> Color32 {
-    Color32::from_rgba_unmultiplied(212, 216, 216, 120)
+    Color32::from_rgba_unmultiplied(249, 247, 245, 238)
 }
 
 pub fn surface_control_active() -> Color32 {
-    Color32::from_rgba_unmultiplied(199, 205, 205, 140)
+    Color32::from_rgba_unmultiplied(222, 217, 212, 224)
+}
+
+pub fn shadow_subtle() -> egui::Shadow {
+    egui::Shadow {
+        offset: [0, 1],
+        blur: 2,
+        spread: 0,
+        color: Color32::from_black_alpha(14),
+    }
+}
+
+pub fn shadow_card() -> egui::Shadow {
+    egui::Shadow {
+        offset: [0, 1],
+        blur: 5,
+        spread: 0,
+        color: Color32::from_black_alpha(16),
+    }
+}
+
+pub fn shadow_card_hover() -> egui::Shadow {
+    egui::Shadow {
+        offset: [0, 2],
+        blur: 8,
+        spread: 0,
+        color: Color32::from_black_alpha(24),
+    }
+}
+
+pub fn shadow_floating() -> egui::Shadow {
+    egui::Shadow {
+        offset: [0, 2],
+        blur: 8,
+        spread: 0,
+        color: Color32::from_black_alpha(22),
+    }
+}
+
+/// Tactile shadow for interactive controls: ultra-short offset, crisply lifts on hover and settles on press.
+pub fn shadow_control(hover: f32, active: f32) -> egui::Shadow {
+    let hover = hover.clamp(0.0, 1.0);
+    let active = active.clamp(0.0, 1.0);
+    let lift = (hover * (1.0 - active * 0.9)).clamp(0.0, 1.0);
+    let offset_y = if active > 0.35 {
+        0
+    } else {
+        (0.6 + 0.6 * lift).round() as i8
+    };
+    let blur = (2.0 + 2.5 * lift - 1.0 * active).round().max(1.0) as u8;
+    let alpha = (15.0 + 9.0 * lift - 5.0 * active).round().clamp(8.0, 30.0) as u8;
+    egui::Shadow {
+        offset: [0, offset_y],
+        blur,
+        spread: 0,
+        color: Color32::from_black_alpha(alpha),
+    }
+}
+
+/// Crisp neutral elevation shadow for primary/destructive buttons (no colored halo glow).
+pub fn shadow_accent(_accent: Color32, hover: f32, active: f32) -> egui::Shadow {
+    let hover = hover.clamp(0.0, 1.0);
+    let active = active.clamp(0.0, 1.0);
+    let lift = (hover * (1.0 - active * 0.9)).clamp(0.0, 1.0);
+    let offset_y = if active > 0.35 {
+        0
+    } else {
+        (0.8 + 0.7 * lift).round() as i8
+    };
+    let blur = (2.0 + 3.0 * lift - 1.0 * active).round().max(1.0) as u8;
+    let alpha = (18.0 + 10.0 * lift - 8.0 * active).round().clamp(8.0, 34.0) as u8;
+    egui::Shadow {
+        offset: [0, offset_y],
+        blur,
+        spread: 0,
+        color: Color32::from_black_alpha(alpha),
+    }
 }
 
 pub fn floating_frame(radius: CornerRadius) -> egui::Frame {
     egui::Frame::new()
-        .fill(Color32::from_white_alpha(96))
-        .stroke(Stroke::new(1.0, border()))
+        .fill(Color32::from_rgba_unmultiplied(255, 254, 252, 240))
+        .stroke(Stroke::NONE)
         .corner_radius(radius)
-        .shadow(egui::Shadow {
-            offset: [0, 3],
-            blur: 12,
-            spread: 0,
-            color: Color32::from_black_alpha(18),
-        })
+        .shadow(shadow_floating())
 }
 
 pub fn sidebar(focused: bool) -> Color32 {
-    let alpha = if focused { 174 } else { 132 };
-    Color32::from_rgba_unmultiplied(255, 255, 255, alpha)
+    let alpha = if focused { 158 } else { 114 };
+    Color32::from_rgba_unmultiplied(246, 243, 240, alpha)
 }
 
 pub fn content_backdrop(focused: bool) -> Color32 {
-    let alpha = if focused { 172 } else { 116 };
-    Color32::from_rgba_unmultiplied(255, 255, 255, alpha)
+    let alpha = if focused { 150 } else { 102 };
+    Color32::from_rgba_unmultiplied(250, 248, 246, alpha)
 }
 
 /// Opacity of painted surfaces in this UI context. Content and controls use their own ink.
@@ -292,25 +369,23 @@ pub fn control_backing(ctx: &egui::Context) -> Color32 {
 }
 
 pub fn modal_backdrop() -> Color32 {
-    Color32::from_rgb(255, 255, 255)
+    Color32::from_rgb(253, 251, 249)
 }
 
 pub fn border() -> Color32 {
-    Color32::from_rgba_unmultiplied(100, 110, 114, 110)
+    Color32::from_rgba_unmultiplied(124, 114, 108, 46)
 }
 
 pub fn primary() -> Color32 {
-    Color32::from_rgb(29, 78, 216)
+    Color32::from_rgb(47, 124, 246)
 }
 
 pub fn primary_dark() -> Color32 {
-    // Selected/pressed feedback is intentionally a little lighter than the
-    // hover blue, so selected items do not look heavier than hover states.
-    Color32::from_rgb(37, 99, 235)
+    Color32::from_rgb(34, 108, 224)
 }
 
 pub fn primary_fill() -> Color32 {
-    Color32::from_rgba_unmultiplied(37, 99, 235, 150)
+    Color32::from_rgba_unmultiplied(47, 124, 246, 168)
 }
 
 pub fn danger() -> Color32 {

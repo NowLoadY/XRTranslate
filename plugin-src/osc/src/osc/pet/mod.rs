@@ -1,5 +1,6 @@
 //! A small expressive companion, driven by time and caption activity.
 //! No needs, scores or simulated maintenance: personality lives in its gestures.
+mod avatar;
 mod poses;
 #[cfg(test)]
 mod tests;
@@ -21,8 +22,42 @@ pub enum PetMood {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PetStyle {
+    #[default]
+    Theater,
+    DigitalAvatar,
+}
+
+impl PetStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Theater => "Theater",
+            Self::DigitalAvatar => "Holo",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AvatarPreset {
+    #[default]
+    Female,
+    Male,
+}
+
+impl AvatarPreset {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Female => "Female",
+            Self::Male => "Male",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PetSettings {
+    pub style: PetStyle,
+    pub avatar: AvatarPreset,
     pub mood: PetMood,
 }
 
@@ -150,9 +185,10 @@ impl Pet {
             self.scene = scene;
             self.scene_started = Some(now);
         }
-        poses::frame(
-            scene,
-            now.saturating_duration_since(self.scene_started.unwrap()),
-        )
+        let elapsed = now.saturating_duration_since(self.scene_started.unwrap());
+        match settings.style {
+            PetStyle::Theater => poses::frame(scene, elapsed),
+            PetStyle::DigitalAvatar => PetFrame::default(),
+        }
     }
 }

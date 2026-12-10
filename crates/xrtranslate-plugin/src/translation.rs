@@ -54,6 +54,7 @@ pub enum MessageFormat {
     BilingualTargetFirst, // Target \n Source
     Inline,               // Source | Target
     TargetOnly,           // Target only
+    SourceOnly,           // Source only
 }
 
 impl MessageFormat {
@@ -63,6 +64,7 @@ impl MessageFormat {
             Self::BilingualTargetFirst => "Bilingual: translation first",
             Self::Inline => "Bilingual: one line",
             Self::TargetOnly => "Translation only",
+            Self::SourceOnly => "Original only",
         }
     }
 }
@@ -75,6 +77,13 @@ pub fn message_parts(
 ) -> (Vec<String>, &'static str) {
     let source = source.trim();
     let target = target.trim();
+    if mode == MessageFormat::SourceOnly {
+        let mut parts = Vec::new();
+        if !source.is_empty() {
+            parts.push(source.to_owned());
+        }
+        return (parts, "\n");
+    }
     let show_source = !source.is_empty()
         && !target.is_empty()
         && source != target

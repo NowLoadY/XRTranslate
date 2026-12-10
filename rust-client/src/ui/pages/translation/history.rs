@@ -77,10 +77,8 @@ fn history_card_frame(ctx: &egui::Context, scale: &HistoryFeedScale) -> egui::Fr
             scale.card_margin_x,
             scale.card_margin_y,
         ))
-        .stroke(egui::Stroke::new(
-            1.0,
-            crate::ui::theme::border().gamma_multiply(0.35),
-        ))
+        .stroke(egui::Stroke::NONE)
+        .shadow(crate::ui::theme::shadow_subtle())
 }
 
 fn history_bubble(
@@ -91,7 +89,8 @@ fn history_bubble(
     scale: &HistoryFeedScale,
     language: crate::i18n::UiLanguage,
     copy_text: impl FnOnce() -> String,
-) -> egui::Response {
+    lookup_text: Option<&str>,
+) -> Option<(String, egui::Rect)> {
     let frame = history_card_frame(ui.ctx(), scale);
     let res = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -102,10 +101,36 @@ fn history_bubble(
             row.show(ui)
         });
     });
-    let response = ui.interact(res.response.rect, row.id, egui::Sense::click());
+    let card_rect = res.response.rect;
+    let lookup_badge_rect = egui::Rect::from_min_size(
+        egui::pos2(card_rect.right() - 44.0, card_rect.top() + 6.0),
+        egui::vec2(16.0, 16.0),
+    );
+    let mut lookup_request = None;
+    let pointer_in_card = ui.rect_contains_pointer(card_rect);
+    let can_lookup = lookup_text.is_some_and(|text| !text.trim().is_empty())
+        && card_rect.contains_rect(lookup_badge_rect);
+    let lookup_resp = if can_lookup && pointer_in_card {
+        let resp = ui
+            .interact(
+                lookup_badge_rect.expand(2.0),
+                row.id.with("lookup"),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(crate::i18n::tr(language, "Vocabulary"));
+        if resp.clicked() {
+            lookup_request = lookup_text.map(|text| (text.trim().to_owned(), lookup_badge_rect));
+        }
+        Some(resp)
+    } else {
+        None
+    };
+
+    let response = ui.interact(card_rect, row.id, egui::Sense::click());
     let now = ui.input(|input| input.time);
     let copied_id = row.id.with("copied");
-    if response.clicked() {
+    if response.clicked() && lookup_request.is_none() {
         ui.ctx().copy_text(copy_text());
         ui.data_mut(|data| data.insert_temp(copied_id, now));
     }
@@ -122,12 +147,12 @@ fn history_bubble(
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(1200));
     }
-    if response.hovered() || copied {
+    if pointer_in_card || copied {
         let badge_rect = egui::Rect::from_min_size(
-            egui::pos2(response.rect.right() - 22.0, response.rect.top() + 6.0),
+            egui::pos2(card_rect.right() - 22.0, card_rect.top() + 6.0),
             egui::vec2(16.0, 16.0),
         );
-        if response.rect.contains_rect(badge_rect) {
+        if card_rect.contains_rect(badge_rect) {
             ui.painter().rect_filled(
                 badge_rect.expand(2.0),
                 5.0,
@@ -150,13 +175,32 @@ fn history_bubble(
                 })
                 .paint_at(ui, badge_rect.shrink(1.5));
         }
+        if let Some(ref lresp) = lookup_resp {
+            ui.painter().rect_filled(
+                lookup_badge_rect.expand(2.0),
+                5.0,
+                egui::Color32::from_white_alpha(if lresp.hovered() { 235 } else { 195 }),
+            );
+            egui::Image::new(egui::include_image!(
+                "../../../../../crates/xrtranslate-client-core/resources/icons/star.svg"
+            ))
+            .tint(if lresp.hovered() {
+                crate::ui::theme::primary()
+            } else {
+                crate::ui::theme::text_weak()
+            })
+            .paint_at(ui, lookup_badge_rect.shrink(1.5));
+        }
     }
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(crate::i18n::tr(
-            language,
-            if copied { "Copied" } else { "Copy" },
-        ))
+    if lookup_resp.as_ref().is_none_or(|r| !r.hovered()) {
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(crate::i18n::tr(
+                language,
+                if copied { "Copied" } else { "Copy" },
+            ));
+    }
+    lookup_request
 }
 
 struct HistoryRow<'a> {
@@ -469,7 +513,11 @@ fn history_activity(index: usize, row_count: usize) -> f32 {
     index as f32 / (row_count - 1) as f32
 }
 
-fn render_feed(app: &crate::XRTranslateApp, ui: &mut egui::Ui, scale: &HistoryFeedScale) {
+fn render_feed(
+    app: &crate::XRTranslateApp,
+    ui: &mut egui::Ui,
+    scale: &HistoryFeedScale,
+) -> Option<(String, egui::Rect)> {
     let turns = history_segments(app);
     let stamp = app.history_timeline.revision;
     let id = ui.make_persistent_id("history_scroll_state");
@@ -477,8 +525,9 @@ fn render_feed(app: &crate::XRTranslateApp, ui: &mut egui::Ui, scale: &HistoryFe
     let count = turns.len() + usize::from(!app.partial_text.is_empty());
     if count == 0 {
         ui.weak(crate::i18n::tr(app.ui_language, "No results yet"));
-        return;
+        return None;
     }
+    let mut lookup_request = None;
     crate::ui::virtual_list::show_variable_virtual_rows(
         ui,
         "history_scroll",
@@ -526,12 +575,39 @@ fn render_feed(app: &crate::XRTranslateApp, ui: &mut egui::Ui, scale: &HistoryFe
             } else {
                 history_activity(index, count)
             };
-            history_bubble(ui, row, activity, height, scale, app.ui_language, || {
-                turn.map_or_else(|| app.partial_text.trim().to_owned(), text::segment_text)
+            let source_for_lookup = turn.map(|turn| {
+                if !turn.recognition.is_empty() {
+                    turn.recognition
+                        .iter()
+                        .map(|entry| entry.text.trim())
+                        .filter(|text| !text.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                } else {
+                    turn.translations
+                        .iter()
+                        .map(|entry| entry.source.trim())
+                        .filter(|text| !text.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                }
             });
+            if let Some(req) = history_bubble(
+                ui,
+                row,
+                activity,
+                height,
+                scale,
+                app.ui_language,
+                || turn.map_or_else(|| app.partial_text.trim().to_owned(), text::segment_text),
+                source_for_lookup.as_deref(),
+            ) {
+                lookup_request = Some(req);
+            }
         },
     );
     ui.data_mut(|data| data.insert_temp(id, stamp));
+    lookup_request
 }
 
 fn render_header(
@@ -680,6 +756,8 @@ pub(super) fn render_history_feed(
 ) {
     let scale = HistoryFeedScale::compute(available_width, available_height);
     let mut fullscreen = false;
+    let mut bubble_lookup = None;
+    let mut text_lookup = None;
     egui::Frame::new()
         .fill(crate::ui::theme::panel_fill(
             ui.ctx(),
@@ -687,7 +765,8 @@ pub(super) fn render_history_feed(
         ))
         .corner_radius(scale.card_radius + 2)
         .inner_margin(egui::Margin::symmetric(12, 10))
-        .stroke(egui::Stroke::new(1.0, crate::ui::theme::border()))
+        .stroke(egui::Stroke::NONE)
+        .shadow(crate::ui::theme::shadow_card())
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             fullscreen = render_header(app, ui, scale.header_size, true);
@@ -703,12 +782,19 @@ pub(super) fn render_history_feed(
                     ui.set_width(ui.available_width());
                     ui.set_height(ui.available_height().max(160.0));
                     if app.history_display.mode == DisplayMode::Bubbles {
-                        render_feed(app, ui, &scale)
+                        bubble_lookup = render_feed(app, ui, &scale);
                     } else {
-                        text::render(app, ui, scale.text_size.max(14.0));
+                        text_lookup = text::render(app, ui, scale.text_size.max(14.0));
                     }
                 });
         });
+    #[cfg(any(windows, target_os = "linux"))]
+    if let Some((text, anchor)) = bubble_lookup {
+        app.begin_history_lookup(text.clone(), text, 0, anchor, ui.ctx());
+    } else if let Some((text, context, offset, anchor)) = text_lookup {
+        app.begin_history_lookup(text, context, offset, anchor, ui.ctx());
+    }
+    show_lookup(app, ui.ctx());
     if fullscreen {
         app.fullscreen_history = true;
         app.history_presentation.enter();
@@ -731,7 +817,13 @@ pub(super) fn render_fullscreen_history(app: &mut crate::XRTranslateApp, ui: &mu
             return;
         }
         ui.add_space(10.0);
-        text::render(app, ui, 16.0);
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some((text, context, offset, anchor)) = text::render(app, ui, 16.0) {
+            app.begin_history_lookup(text, context, offset, anchor, ui.ctx());
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let _ = text::render(app, ui, 16.0);
+        show_lookup(app, ui.ctx());
     });
 }
 

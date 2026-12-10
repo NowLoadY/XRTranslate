@@ -54,8 +54,7 @@ pub(super) fn render_minutes(
             for marker in &bundle.markers {
                 ui.push_id(&marker.id, |ui| {
                     components::card(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new(tr(language, "Highlight")).size(12.0));
+                        ui.horizontal(|ui| {
                             let timestamp = bundle
                                 .segments
                                 .iter()
@@ -65,6 +64,27 @@ pub(super) fn render_minutes(
                             if ui.link(timestamp).clicked() {
                                 *action = UiAction::JumpToEvidence(marker.segment_id.clone());
                             }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new("★")
+                                                    .size(14.0)
+                                                    .color(crate::ui::theme::primary()),
+                                            )
+                                            .frame(false)
+                                            .min_size(egui::vec2(22.0, 20.0)),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text(tr(language, "Remove highlight"))
+                                        .clicked()
+                                    {
+                                        *action = UiAction::RemoveMarker(marker.id.clone());
+                                    }
+                                },
+                            );
                         });
                         if let Some(segment) = bundle
                             .segments

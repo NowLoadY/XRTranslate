@@ -657,16 +657,69 @@ impl MeetingController {
         }
     }
 
+    pub fn open_meeting_folder(&mut self, meeting_id: &str) {
+        let target = self
+            .store
+            .get_meeting(meeting_id)
+            .ok()
+            .and_then(|meeting| meeting.recording_path.map(std::path::PathBuf::from))
+            .map(|path| {
+                if path.is_file() {
+                    path.parent()
+                        .map(std::path::Path::to_path_buf)
+                        .unwrap_or(path)
+                } else {
+                    path
+                }
+            })
+            .filter(|path| path.exists())
+            .unwrap_or_else(|| self.recording_root.clone());
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Err(error) = xrtranslate_client_core::file_dialog::open_directory(&target) {
+            self.set_error(error.to_string());
+        }
+    }
+
     fn remove_owned_recording_directory(&mut self, path: &Path) {
-        let Ok(relative) = path.strip_prefix(&self.recording_root) else {
-            self.error = Some("Refused to delete a recording outside meeting storage".into());
-            return;
-        };
-        if relative.components().count() != 1 {
-            self.error = Some("Refused to delete an invalid meeting recording path".into());
+        if !path.exists() {
             return;
         }
-        if let Err(error) = std::fs::remove_dir_all(path)
+        let Ok(canonical_path) = std::fs::canonicalize(path) else {
+            return;
+        };
+
+        let mut owned_roots = vec![self.recording_root.clone()];
+        // Support recordings created before the meeting plugin moved under
+        // `<runtime>/plugins/data/meeting/meeting-recordings`.
+        if let Some(legacy_root) = legacy_recording_root(&self.recording_root) {
+            owned_roots.push(legacy_root);
+        }
+
+        let is_owned = owned_roots.iter().any(|root| {
+            std::fs::canonicalize(root)
+                .ok()
+                .and_then(|canonical_root| {
+                    canonical_path
+                        .strip_prefix(&canonical_root)
+                        .ok()
+                        .map(|relative| {
+                            let mut components = relative.components();
+                            matches!(components.next(), Some(std::path::Component::Normal(_)))
+                                && components.next().is_none()
+                        })
+                })
+                .unwrap_or(false)
+        });
+
+        if !is_owned {
+            log::warn!(
+                "Skipping deletion of recording path outside meeting storage: {}",
+                path.display()
+            );
+            return;
+        }
+
+        if let Err(error) = std::fs::remove_dir_all(&canonical_path)
             && error.kind() != std::io::ErrorKind::NotFound
         {
             self.error = Some(format!(
@@ -774,6 +827,22 @@ impl Drop for MeetingController {
 /// Publish durable WAV files left as `.pcm.part` by an abnormal exit. Each
 /// recognition run is isolated in its own directory, so recovery never
 /// overwrites a newer continuation of the same meeting.
+fn legacy_recording_root(current_root: &Path) -> Option<std::path::PathBuf> {
+    let plugin_dir = current_root.parent()?;
+    if plugin_dir.file_name()? != "meeting" {
+        return None;
+    }
+    let data_dir = plugin_dir.parent()?;
+    if data_dir.file_name()? != "data" {
+        return None;
+    }
+    let plugins_dir = data_dir.parent()?;
+    if plugins_dir.file_name()? != "plugins" {
+        return None;
+    }
+    Some(plugins_dir.parent()?.join("meeting-recordings"))
+}
+
 fn recover_interrupted_recordings(meetings: &[Meeting]) {
     for meeting in meetings {
         let Some(root) = meeting.recording_path.as_deref() else {

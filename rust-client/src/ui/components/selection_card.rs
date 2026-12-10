@@ -45,22 +45,20 @@ pub fn show(
     let rect = space
         .shrink2(Vec2::new(0.0, 8.0))
         .translate(Vec2::new(0.0, -4.0 * hover));
-    let stroke_color = Color32::from_gray(207)
-        .lerp_to_gamma(theme::primary().gamma_multiply(0.45), hover * 0.6)
-        .lerp_to_gamma(theme::primary(), chosen);
+    let base_fill = Color32::from_rgba_unmultiplied(255, 254, 252, 224)
+        .lerp_to_gamma(Color32::from_rgba_unmultiplied(255, 255, 255, 246), hover * 0.7)
+        .lerp_to_gamma(Color32::from_rgba_unmultiplied(255, 244, 240, 246), chosen);
+    let shadow_alpha = (20.0 + hover * 10.0 + chosen * 6.0).round() as u8;
     ui.painter().add(
         egui::Frame::new()
-            .fill(
-                Color32::from_rgba_unmultiplied(244, 245, 246, 228)
-                    .lerp_to_gamma(Color32::from_rgba_unmultiplied(248, 250, 255, 242), chosen),
-            )
-            .stroke(Stroke::new(1.0 + 0.5 * chosen, stroke_color))
+            .fill(base_fill)
+            .stroke(Stroke::NONE)
             .corner_radius(CornerRadius::same(22))
             .shadow(egui::Shadow {
-                offset: [0, 7 + (hover * 2.0) as i8],
-                blur: 24,
+                offset: [0, 1 + (hover * 1.0).round() as i8],
+                blur: 6 + (hover * 3.0 + chosen * 1.5).round() as u8,
                 spread: 0,
-                color: Color32::from_black_alpha(18 + (hover * 6.0) as u8),
+                color: Color32::from_black_alpha(shadow_alpha),
             })
             .paint(rect),
     );
