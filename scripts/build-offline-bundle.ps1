@@ -22,7 +22,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $utf8NoBom = [Text.UTF8Encoding]::new($false)
-$projectRoot = $PSScriptRoot
+$projectRoot = Split-Path $PSScriptRoot -Parent
 if (-not $BundleConfig) {
     $BundleConfig = Join-Path $projectRoot 'packaging\windows\offline-bundle.json'
 }
@@ -162,7 +162,7 @@ if ($missingItems.Count -gt 0) {
     throw "Offline bundle validation failed with $($missingItems.Count) issue(s)."
 }
 
-# 3. Resolve or build the base staged release directory via build_release.ps1.
+# 3. Resolve or build the base staged release directory via scripts/build-windows-release.ps1.
 if (-not $Package) {
     $cargoToml = [IO.File]::ReadAllText((Join-Path $projectRoot 'Cargo.toml'), $utf8NoBom)
     if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
@@ -182,8 +182,8 @@ if (-not $SkipBaseBuild) {
     if ($TargetDirectory) { $baseArgs['TargetDirectory'] = $TargetDirectory }
     if ($OnnxRuntimeCpu) { $baseArgs['OnnxRuntimeCpu'] = $OnnxRuntimeCpu }
     if ($VcRuntimeDirectory) { $baseArgs['VcRuntimeDirectory'] = $VcRuntimeDirectory }
-    Write-Host 'Step 1/2: Preparing base Windows release package via build_release.ps1...'
-    & (Join-Path $projectRoot 'build_release.ps1') @baseArgs
+    Write-Host 'Step 1/2: Preparing base Windows release package via scripts\build-windows-release.ps1...'
+    & (Join-Path $PSScriptRoot 'build-windows-release.ps1') @baseArgs
     if ($LASTEXITCODE -ne 0) {
         exit $LASTEXITCODE
     }

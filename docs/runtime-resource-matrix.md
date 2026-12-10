@@ -189,7 +189,7 @@ runtime/cudnn/
   清单时，后端使用随包 CPU 核心；启用 CUDA TTS 后消费安装器生成的完整清单。
 - 更新器保留可变 `runtime` 数据，但单独更新随包的 CPU 核心；该文件参与备份与
   失败回滚。用户自定义运行时目录由运行时规划器管理，更新器不覆盖外部目录。
-- `build_release.ps1 -ValidateOnly` 只检查已存在的发布输入，不构建二进制、不下载
+- `scripts\build-windows-release.ps1 -ValidateOnly` 只检查已存在的发布输入，不构建二进制、不下载
   资源，也不写入发布目录。开发阶段可直接用 debug packager 的 `--check` 做相同预检。
 
 ## 生命周期与诊断

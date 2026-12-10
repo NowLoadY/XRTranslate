@@ -14,6 +14,7 @@ data-directory.txt
 target/
 **/target/
 *-target/
+target-*/
 dist/
 backups/
 # Optional large runtime bundles used only for offline installers.

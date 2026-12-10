@@ -142,10 +142,10 @@ $total = ($candidates | Measure-Object Bytes -Sum).Sum
 Write-Host ('Total: {0:N2} GiB in {1} locations.' -f ($total / 1GB), $candidates.Count)
 if (-not $Apply) {
     if ($Scope -eq 'All') {
-        Write-Host 'Preview only. To remove these files: clean.cmd -Apply'
-        Write-Host 'Smaller cleanup, keeping Release caches: clean.cmd -Scope Common'
+        Write-Host 'Preview only. To remove these files: scripts\clean.cmd -Apply'
+        Write-Host 'Smaller cleanup, keeping Release caches: scripts\clean.cmd -Scope Common'
     } else {
-        Write-Host "Preview only. To remove these files: clean.cmd -Scope $Scope -Apply"
+        Write-Host "Preview only. To remove these files: scripts\clean.cmd -Scope $Scope -Apply"
     }
     return
 }

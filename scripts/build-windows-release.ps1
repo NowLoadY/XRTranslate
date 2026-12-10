@@ -19,7 +19,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$projectRoot = $PSScriptRoot
+$projectRoot = Split-Path $PSScriptRoot -Parent
 if (-not $TargetDirectory) { $TargetDirectory = Join-Path $projectRoot 'target' }
 $TargetDirectory = [IO.Path]::GetFullPath($TargetDirectory)
 $releaseBin = Join-Path $TargetDirectory 'release'

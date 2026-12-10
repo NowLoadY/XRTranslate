@@ -9,7 +9,7 @@ Create and push a tag such as `v0.3.5`, matching `workspace.package.version` in
 Run the workflow from `main` and enter that existing tag. Leave `source_commit`
 empty to build the tag, or enter a full commit SHA to replace an existing
 Release's Windows package with that source revision. The source must match the
-Release's version and include `build_release.ps1`; its recorded XR-Corpus
+Release's version and include `scripts/build-windows-release.ps1`; its recorded XR-Corpus
 submodule commit must also be available on GitHub. The workflow checks out
 the selected source and its exact submodule revisions.
 
@@ -17,7 +17,7 @@ The Windows Server 2025 runner uses Visual Studio 2026 and Rust 1.99.1. It invok
 same default build as a local Windows release:
 
 ```powershell
-.\build_release.ps1 -Output dist\XRTranslate-v0.3.5-win-x64
+.\scripts\build-windows-release.ps1 -Output dist\XRTranslate-v0.3.5-win-x64
 ```
 
 Release builds require Python 3.12+. The script builds the application and
@@ -58,7 +58,7 @@ Build the release directory once, then choose a distribution format:
 
 ```powershell
 $package = 'dist\XRTranslate-v0.4.5-win-x64'
-.\build_release.ps1 -Output $package
+.\scripts\build-windows-release.ps1 -Output $package
 .\scripts\build-windows-distribution.ps1 -Package $package -Format Setup -CompatibilityZip
 ```
 
@@ -105,18 +105,18 @@ publication. Building an installer alone does not remove SmartScreen warnings.
 
 ## Running from source
 
-`start_rust_client.cmd` and `start_rust_client.ps1` build and run Release by default,
+`scripts\run-windows.cmd` and `scripts\run-windows.ps1` build and run Release by default,
 including the backend and plugins, matching the Linux source launcher. For an
-explicit development build, use `.\start_rust_client.ps1 -Release:$false`.
+explicit development build, use `.\scripts\run-windows.ps1 -Release:$false`.
 Launchers always build current bundled plugin sources before starting, and stop
 if a build fails. They do not download or update independently installed plugins.
 
 ## Cleanup
 
-Run `clean.cmd` to preview the files selected for removal. Add `-Apply` to
+Run `scripts\clean.cmd` to preview the files selected for removal. Add `-Apply` to
 confirm deletion. Review the preview and close programs using those paths first.
 
 ```bat
-clean.cmd
-clean.cmd -Apply
+scripts\clean.cmd
+scripts\clean.cmd -Apply
 ```

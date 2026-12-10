@@ -115,14 +115,14 @@ jobs:
         with:
           path: target/release
           # Source suffix saves new outputs while the prefix reuses compatible dependencies.
-          key: windows-build-v1-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ steps.toolchain.outputs.native-image }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', 'XR-Corpus/Cargo.lock', 'build_release.ps1') }}-${{ steps.source.outputs.commit }}
+          key: windows-build-v1-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ steps.toolchain.outputs.native-image }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', 'XR-Corpus/Cargo.lock', 'scripts/build-windows-release.ps1') }}-${{ steps.source.outputs.commit }}
           restore-keys: |
-            windows-build-v1-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ steps.toolchain.outputs.native-image }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', 'XR-Corpus/Cargo.lock', 'build_release.ps1') }}-
+            windows-build-v1-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ steps.toolchain.outputs.native-image }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', 'XR-Corpus/Cargo.lock', 'scripts/build-windows-release.ps1') }}-
             windows-build-v1-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ steps.toolchain.outputs.native-image }}-
 
       - name: Build the standard Windows package
         run: |
-          & .\build_release.ps1 -Output "dist\$env:PACKAGE_NAME"
+          & .\scripts\build-windows-release.ps1 -Output "dist\$env:PACKAGE_NAME"
           if ($LASTEXITCODE -ne 0) { throw 'Windows release build failed.' }
 
       - name: Smoke test the packaged executables and corpus service

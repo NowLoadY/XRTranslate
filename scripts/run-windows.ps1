@@ -5,7 +5,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$projectRoot = $PSScriptRoot
+$projectRoot = Split-Path $PSScriptRoot -Parent
 $manifestPath = Join-Path $projectRoot 'rust-client\Cargo.toml'
 $workspaceManifestPath = Join-Path $projectRoot 'Cargo.toml'
 $corpusManifestPath = Join-Path $projectRoot 'XR-Corpus\Cargo.toml'
