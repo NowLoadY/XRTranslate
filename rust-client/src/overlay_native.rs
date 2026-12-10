@@ -1056,6 +1056,7 @@ impl eframe::App for OverlayWindow {
                 full_work,
                 self.language,
                 ocr_busy,
+                self.controls.ocr_always_show,
                 ocr_blocks,
             ) {
                 send_event(OverlayEvent::Failed(error));

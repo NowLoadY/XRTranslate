@@ -98,6 +98,8 @@ pub struct ClientSettings {
     pub floating_subtitles_max_count: usize,
     #[serde(default = "default_floating_font_size")]
     pub floating_subtitles_font_size: f64,
+    #[serde(default)]
+    pub ocr_always_show: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_gpu: Option<String>,
     #[serde(skip)]
@@ -174,6 +176,7 @@ impl Default for ClientSettings {
             floating_opacity: Default::default(),
             floating_subtitles_max_count: default_floating_max_count(),
             floating_subtitles_font_size: default_floating_font_size(),
+            ocr_always_show: false,
             preferred_gpu: None,
             prompt_library: PromptTemplateLibrary::default(),
         }

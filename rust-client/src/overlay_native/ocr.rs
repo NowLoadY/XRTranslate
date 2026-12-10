@@ -14,6 +14,7 @@ pub(super) struct OcrWindow {
     pub geometry: Option<Rect>,
     saved_region_geometry: Option<Rect>,
     fullscreen: bool,
+    passthrough: bool,
     expanded_anchor: Option<Rect>,
     input: Option<platform::InputRegion>,
     shown: bool,
@@ -25,6 +26,7 @@ pub(super) struct OcrWindow {
 enum FrameAction {
     None,
     ToggleFullscreen,
+    ToggleAlwaysShow,
     Close,
 }
 
@@ -39,11 +41,13 @@ impl OcrWindow {
     pub fn hide(&mut self) {
         self.invalidate();
         self.expanded_anchor = None;
+        self.passthrough = false;
         self.input = None;
         self.shown = false;
         self.stacking = WindowStacking::default();
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -51,6 +55,7 @@ impl OcrWindow {
         work_area: Rect,
         language: UiLanguage,
         busy: bool,
+        always_show: bool,
         blocks: &[ScreenTextBlock],
     ) -> Result<(), String> {
         let desired = self.geometry.unwrap_or(initial);
@@ -61,7 +66,7 @@ impl OcrWindow {
             egui::ViewportBuilder::default()
                 .with_title(TITLE)
                 .with_inner_size([440.0, 220.0])
-                .with_min_inner_size([120.0, 76.0])
+                .with_min_inner_size([136.0, 76.0])
                 .with_decorations(false)
                 .with_transparent(true)
                 .with_resizable(true)
@@ -76,12 +81,13 @@ impl OcrWindow {
                     initial,
                     work_area,
                     language,
+                    always_show,
                     blocks,
                     &mut pointer_active,
                 );
             },
         );
-        let interval = if pointer_active && !blocks.is_empty() {
+        let interval = if pointer_active && (!blocks.is_empty() || always_show) {
             33
         } else if busy {
             80
@@ -100,6 +106,7 @@ impl OcrWindow {
         initial: Rect,
         work_area: Rect,
         language: UiLanguage,
+        always_show: bool,
         blocks: &[ScreenTextBlock],
         pointer_active: &mut bool,
     ) -> Result<(), String> {
@@ -126,21 +133,45 @@ impl OcrWindow {
         });
 
         let mut regions = Vec::new();
-        let (selection, moving, action) =
-            recognition_area(ui, &mut regions, language, self.fullscreen);
+        let mut chrome_rects = Vec::new();
+        let (selection, moving, action) = recognition_area(
+            ui,
+            &mut regions,
+            &mut chrome_rects,
+            language,
+            self.fullscreen,
+            always_show,
+        );
 
-        *pointer_active = pointer.is_some_and(|p| selection.expand(24.0).contains(p));
+        let over_chrome = pointer
+            .is_some_and(|p| chrome_rects.iter().any(|r| r.expand(6.0).contains(p)));
+        *pointer_active = over_chrome || pointer.is_some_and(|p| selection.expand(24.0).contains(p));
+
         if self.shown && !moving && !blocks.is_empty() {
-            render_spatial_translations(
-                ui,
-                selection,
-                blocks,
-                pointer,
-                &mut self.expanded_anchor,
-                &mut regions,
-            );
+            if always_show {
+                self.expanded_anchor = None;
+                render_pinned_translations(ui, selection, blocks, &mut regions);
+            } else {
+                render_hover_translations(
+                    ui,
+                    selection,
+                    blocks,
+                    pointer,
+                    &mut self.expanded_anchor,
+                    &mut regions,
+                );
+            }
         } else {
             self.expanded_anchor = None;
+        }
+
+        // When translations are pinned open, keep cards click-through unless the
+        // cursor is on the top control capsule or resize border.
+        let want_passthrough = always_show && !moving && !over_chrome;
+        if self.passthrough != want_passthrough {
+            self.passthrough = want_passthrough;
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::MousePassthrough(want_passthrough));
         }
 
         match action {
@@ -160,8 +191,6 @@ impl OcrWindow {
                         .unwrap_or(work_area)
                 };
                 self.geometry = Some(target);
-                // On Windows, snap directly in physical pixels to avoid DPI-rounding
-                // stalls or work-area clamping in winit's async viewport commands.
                 if self
                     .input
                     .as_ref()
@@ -172,6 +201,10 @@ impl OcrWindow {
                     self.shown = false;
                 }
                 ui.ctx().request_repaint();
+            }
+            FrameAction::ToggleAlwaysShow => {
+                self.expanded_anchor = None;
+                send_event(OverlayEvent::OcrAlwaysShow(!always_show));
             }
             FrameAction::Close => {
                 self.hide();
@@ -235,12 +268,14 @@ fn capture_region(rect: Rect) -> OverlayRegion {
 }
 
 // Monochrome hairline viewfinder: crisp on both light and dark screens,
-// with a quiet 2-action capsule (Fullscreen/Region + Close).
+// with a quiet 3-action capsule (Fullscreen/Region + Pin Always-Show + Close).
 fn recognition_area(
     ui: &mut egui::Ui,
     regions: &mut Vec<(Rect, f32)>,
+    chrome_rects: &mut Vec<Rect>,
     language: UiLanguage,
     fullscreen: bool,
+    always_show: bool,
 ) -> (Rect, bool, FrameAction) {
     let rect = frame_rect(ui.max_rect(), fullscreen);
     let mut moving = false;
@@ -311,6 +346,7 @@ fn recognition_area(
         ] {
             moving |= resize(ui, edge, direction);
             regions.push((edge, 0.0));
+            chrome_rects.push(edge);
         }
     } else {
         let edge_w = 3.0;
@@ -335,8 +371,8 @@ fn recognition_area(
         ));
     }
 
-    // Minimal monochrome top capsule: drag bar (region mode) + Fullscreen/Region + Close.
-    let bar_w = if fullscreen { 54.0 } else { 84.0 };
+    // Minimal monochrome top capsule: drag bar (region mode) + Fullscreen/Region + Pin + Close.
+    let bar_w = if fullscreen { 76.0 } else { 106.0 };
     let bar_h = 22.0;
     let bar_y = if fullscreen {
         rect.top() + bar_h * 0.5 + 4.0
@@ -359,7 +395,7 @@ fn recognition_area(
     let btn_sz = egui::vec2(20.0, 18.0);
     let btn_gap = 2.0;
     if !fullscreen {
-        let controls_w = btn_sz.x * 2.0 + btn_gap + 6.0;
+        let controls_w = btn_sz.x * 3.0 + btn_gap * 2.0 + 6.0;
         let drag_rect = Rect::from_min_max(
             bar.min + egui::vec2(4.0, 1.0),
             egui::pos2((bar.right() - controls_w).max(bar.left() + 20.0), bar.bottom() - 1.0),
@@ -390,12 +426,15 @@ fn recognition_area(
     let mut x = bar.right() - 4.0 - btn_sz.x;
     let close_rect = Rect::from_min_size(egui::pos2(x, bar.center().y - btn_sz.y * 0.5), btn_sz);
     x -= btn_sz.x + btn_gap;
+    let pin_rect = Rect::from_min_size(egui::pos2(x, bar.center().y - btn_sz.y * 0.5), btn_sz);
+    x -= btn_sz.x + btn_gap;
     let fs_rect = Rect::from_min_size(egui::pos2(x, bar.center().y - btn_sz.y * 0.5), btn_sz);
 
     let fs_resp = frame_capsule_button(
         ui,
         fs_rect,
         "ocr_fullscreen",
+        false,
         if fullscreen {
             tr(language, "Region translation")
         } else {
@@ -415,10 +454,27 @@ fn recognition_area(
         action = FrameAction::ToggleFullscreen;
     }
 
+    let pin_resp = frame_capsule_button(
+        ui,
+        pin_rect,
+        "ocr_always_show",
+        always_show,
+        if always_show {
+            tr(language, "Hover to show translations")
+        } else {
+            tr(language, "Pin translations")
+        },
+        egui::include_image!("../../../crates/xrtranslate-client-core/resources/icons/pin.svg"),
+    );
+    if pin_resp.clicked() {
+        action = FrameAction::ToggleAlwaysShow;
+    }
+
     let close_resp = frame_capsule_button(
         ui,
         close_rect,
         "ocr_close",
+        false,
         tr(language, "Close"),
         egui::include_image!("../../../crates/xrtranslate-client-core/resources/icons/x.svg"),
     );
@@ -427,17 +483,123 @@ fn recognition_area(
     }
 
     regions.push((bar, 11.0));
+    chrome_rects.push(bar);
     let capture_inset = if fullscreen { 3.0 } else { 10.0 };
     (rect.shrink(capture_inset), moving, action)
 }
 
-/// Draw ultra-thin monochrome hairline frames on all translated text blocks:
-/// - Interiors remain 100% click-through so underlying apps are never hijacked.
-/// - Hovering thickens the frame and automatically expands a selectable
-///   translation card beside the block.
-/// - Moving the mouse out retracts the card (keeping it open if the same spot
-///   re-translates with minor box changes).
-fn render_spatial_translations(
+/// Pinned display: show compact, non-overlapping translation cards beside every
+/// translated block without intercepting clicks underneath.
+fn render_pinned_translations(
+    ui: &mut egui::Ui,
+    selection: Rect,
+    blocks: &[ScreenTextBlock],
+    regions: &mut Vec<(Rect, f32)>,
+) {
+    let bounds = selection.shrink(2.0);
+    if !bounds.is_positive() {
+        return;
+    }
+    let screen_rects: Vec<Rect> = blocks
+        .iter()
+        .map(|b| {
+            Rect::from_min_size(
+                egui::pos2(
+                    selection.left() + b.x * selection.width(),
+                    selection.top() + b.y * selection.height(),
+                ),
+                egui::vec2(
+                    (b.width * selection.width()).max(10.0),
+                    (b.height * selection.height()).max(10.0),
+                ),
+            )
+        })
+        .collect();
+
+    let ink = Color32::from_rgb(24, 28, 36);
+    let mut placed_cards: Vec<Rect> = Vec::new();
+
+    for (idx, block) in blocks.iter().enumerate() {
+        let text = block.translated.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let src_rect = screen_rects[idx];
+        let font_sz = (src_rect.height() * 0.62).clamp(11.5, 14.0);
+        let max_w = src_rect.width().clamp(120.0, 360.0).min(bounds.width() * 0.6);
+        let galley = ui.painter().layout(
+            text.to_owned(),
+            egui::FontId::proportional(font_sz),
+            ink,
+            max_w,
+        );
+        let pad = egui::vec2(8.0, 4.5);
+        let card_sz = galley.size() + pad * 2.0;
+        let gap = 4.0;
+
+        let candidates = [
+            egui::pos2(src_rect.left(), src_rect.bottom() + gap),
+            egui::pos2(src_rect.left(), src_rect.top() - gap - card_sz.y),
+            egui::pos2(src_rect.right() + gap, src_rect.top()),
+            egui::pos2(src_rect.left() - gap - card_sz.x, src_rect.top()),
+        ];
+
+        // Pick the candidate with zero overlap against already-placed cards and
+        // minimal overlap against other source text blocks.
+        let mut best_rect = None;
+        let mut best_penalty = f32::INFINITY;
+        for raw_min in candidates {
+            let clamped = egui::pos2(
+                raw_min
+                    .x
+                    .clamp(bounds.left(), (bounds.right() - card_sz.x).max(bounds.left())),
+                raw_min
+                    .y
+                    .clamp(bounds.top(), (bounds.bottom() - card_sz.y).max(bounds.top())),
+            );
+            let cand = Rect::from_min_size(clamped, card_sz);
+            if placed_cards.iter().any(|r| r.expand(2.0).intersects(cand)) {
+                continue;
+            }
+            let src_overlap: f32 = screen_rects
+                .iter()
+                .map(|sr| {
+                    let inter = sr.intersect(cand);
+                    if inter.is_positive() { inter.area() } else { 0.0 }
+                })
+                .sum();
+            let shift_penalty = (clamped - raw_min).length() * 0.5;
+            let penalty = src_overlap + shift_penalty;
+            if penalty < best_penalty {
+                best_penalty = penalty;
+                best_rect = Some(cand);
+            }
+        }
+
+        let Some(card_rect) = best_rect else {
+            continue;
+        };
+        ui.painter().rect_filled(
+            card_rect,
+            6.5,
+            Color32::from_rgba_unmultiplied(252, 250, 247, 236),
+        );
+        ui.painter().rect_stroke(
+            card_rect,
+            6.5,
+            Stroke::new(0.8, Color32::from_rgba_unmultiplied(24, 28, 36, 48)),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().galley(card_rect.min + pad, galley, ink);
+        regions.push((card_rect, 6.5));
+        placed_cards.push(card_rect);
+    }
+}
+
+/// Hover display: draw ultra-thin monochrome hairline frames on all translated
+/// blocks. Hovering thickens the frame and expands a selectable translation
+/// card; moving out retracts it.
+fn render_hover_translations(
     ui: &mut egui::Ui,
     selection: Rect,
     blocks: &[ScreenTextBlock],
@@ -692,6 +854,7 @@ fn frame_capsule_button(
     ui: &mut egui::Ui,
     rect: Rect,
     id: &str,
+    active: bool,
     label: &str,
     icon: egui::ImageSource<'static>,
 ) -> egui::Response {
@@ -699,11 +862,14 @@ fn frame_capsule_button(
         .interact(rect, ui.make_persistent_id(id), egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    if response.hovered() {
+    if active {
+        ui.painter()
+            .rect_filled(rect, 7, theme::text_strong().gamma_multiply(0.14));
+    } else if response.hovered() {
         ui.painter()
             .rect_filled(rect, 7, theme::text_strong().gamma_multiply(0.08));
     }
-    let tint = if response.hovered() {
+    let tint = if active || response.hovered() {
         theme::text_strong()
     } else {
         theme::text_weak()

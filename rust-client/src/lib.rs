@@ -976,7 +976,11 @@ impl Default for XRTranslateApp {
         let quick_translate =
             quick_translate::QuickTranslate::new(settings.quick_translation.clone());
         #[cfg(any(windows, target_os = "linux"))]
-        let screen_text = screen_text_host::ScreenTextHost::default();
+        let mut screen_text = screen_text_host::ScreenTextHost::default();
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            screen_text.always_show = settings.ocr_always_show;
+        }
         let mut model_task_manager = model_install::NativeModelTaskManager::default();
         model_task_manager.set_proxy_url(&settings.download_proxy_url);
         let mut runtime_installer = runtime_install::RuntimeInstaller::default();
@@ -3192,6 +3196,10 @@ impl XRTranslateApp {
             floating_opacity: self.floating_opacity,
             floating_subtitles_max_count: self.floating_subtitles_max_count,
             floating_subtitles_font_size: self.floating_subtitles_font_size,
+            #[cfg(any(windows, target_os = "linux"))]
+            ocr_always_show: self.screen_text.always_show,
+            #[cfg(not(any(windows, target_os = "linux")))]
+            ocr_always_show: false,
             preferred_gpu: self.preferred_gpu.clone(),
             prompt_library: self.prompt_library.clone(),
         };
@@ -5151,6 +5159,10 @@ impl XRTranslateApp {
             ocr_paused: self.screen_text.paused,
             #[cfg(not(any(windows, target_os = "linux")))]
             ocr_paused: false,
+            #[cfg(any(windows, target_os = "linux"))]
+            ocr_always_show: self.screen_text.always_show,
+            #[cfg(not(any(windows, target_os = "linux")))]
+            ocr_always_show: false,
         };
         let overlay_state = self
             .floating_subtitles_enabled

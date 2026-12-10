@@ -11,6 +11,7 @@ pub(crate) struct ScreenTextHost {
     owner: Option<String>,
     pub enabled: bool,
     pub paused: bool,
+    pub always_show: bool,
     pub focus_onboarding_ocr: bool,
     pub pending_focus_main: bool,
     pub resource_deletion: Option<PendingResourceDeletion>,
@@ -188,6 +189,12 @@ impl XRTranslateApp {
         match event {
             OverlayEvent::OcrEnabled(enabled) => self.set_ocr_enabled(enabled),
             OverlayEvent::OcrPaused(paused) => self.set_ocr_paused(paused),
+            OverlayEvent::OcrAlwaysShow(always_show) => {
+                if self.screen_text.always_show != always_show {
+                    self.screen_text.always_show = always_show;
+                    self.save_settings();
+                }
+            }
             OverlayEvent::RegionChanged(region) => {
                 self.screen_text.region = Some(region);
                 self.request_ocr_capture(!self.screen_text.paused);

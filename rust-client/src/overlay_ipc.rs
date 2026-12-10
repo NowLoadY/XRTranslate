@@ -75,6 +75,8 @@ pub struct OverlayControls {
     #[serde(default)]
     pub ocr_paused: bool,
     #[serde(default)]
+    pub ocr_always_show: bool,
+    #[serde(default)]
     pub auto_input_available: bool,
     #[serde(default)]
     pub auto_input_enabled: bool,
@@ -122,6 +124,7 @@ pub enum OverlayEvent {
     Failed(String),
     OcrEnabled(bool),
     OcrPaused(bool),
+    OcrAlwaysShow(bool),
     RegionChanging,
     RegionChanged(OverlayRegion),
     ResultChanging,

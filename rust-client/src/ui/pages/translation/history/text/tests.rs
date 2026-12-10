@@ -307,12 +307,19 @@ fn clicking_bubble_text_or_padding_copies_only_that_bubbles_body() {
                 let scale = HistoryFeedScale::compute(ui.available_width(), ui.available_height());
                 for (index, segment) in segments.iter().enumerate() {
                     let (height, row) = prepare_turn(ui, segment, &scale, egui::Id::unique(index));
-                    rects.push(
-                        history_bubble(ui, &row, 1.0, height, &scale, UiLanguage::English, || {
-                            segment_text(segment)
-                        })
-                        .rect,
-                    );
+                    let resp = ui.scope(|ui| {
+                        history_bubble(
+                            ui,
+                            &row,
+                            1.0,
+                            height,
+                            &scale,
+                            UiLanguage::English,
+                            || segment_text(segment),
+                            None,
+                        );
+                    });
+                    rects.push(resp.response.rect);
                 }
             },
         );

@@ -193,7 +193,7 @@ fn group_spatial_blocks(mut blocks: Vec<TextBlock>) -> Vec<RawTextBlock> {
     }
 
     // Step 2: Within each row, split across large horizontal gaps so separate
-    // UI labels/buttons remain independent blocks, while adjacent words join cleanly.
+    // UI labels/buttons/columns remain independent blocks, while adjacent words join cleanly.
     let mut line_blocks: Vec<RawTextBlock> = Vec::new();
     for mut row in rows {
         row.sort_by(|a, b| a.x_min.total_cmp(&b.x_min));
@@ -201,13 +201,13 @@ fn group_spatial_blocks(mut blocks: Vec<TextBlock>) -> Vec<RawTextBlock> {
         let mut current: Option<RawTextBlock> = None;
         for seg in row {
             match &mut current {
-                Some(cur) if (seg.x_min - cur.x_max) <= avg_h * 2.2 => {
+                Some(cur) if (seg.x_min - cur.x_max) <= avg_h * 1.8 => {
                     let gap = (seg.x_min - cur.x_max).max(0.0);
                     let last_ch = cur.text.chars().last();
                     let next_ch = seg.text.chars().next();
                     let needs_space = match (last_ch, next_ch) {
                         (Some(a), Some(b)) if is_cjk_or_fullwidth(a) && is_cjk_or_fullwidth(b) => {
-                            gap > avg_h * 1.4
+                            gap > avg_h * 1.2
                         }
                         (Some(a), _) if matches!(a, '-' | '/' | '(' | '[') => false,
                         (_, Some(b))
@@ -244,30 +244,48 @@ fn group_spatial_blocks(mut blocks: Vec<TextBlock>) -> Vec<RawTextBlock> {
         }
     }
 
-    // Step 3: Merge vertically adjacent lines that clearly belong to the same
-    // paragraph (similar line height, small vertical gap, horizontal overlap).
+    // Step 3: Suppress native OS/browser hover tooltips that duplicate or expand
+    // a spatially adjacent label/title (preventing double text & cross-column boxes).
+    let line_blocks = suppress_adjacent_duplicate_tooltips(line_blocks);
+
+    // Step 4: Merge vertically adjacent lines that clearly belong to the same
+    // wrapped paragraph (tight line spacing, similar height, genuine left or
+    // center alignment, and real wrapped line width — never merging stacked
+    // short UI labels/buttons or offset floating tooltips).
     let mut paragraphs: Vec<RawTextBlock> = Vec::new();
     for line in line_blocks {
         let lh = (line.y_max - line.y_min).max(1.0);
+        let line_cx = (line.x_min + line.x_max) * 0.5;
         let target = paragraphs.iter_mut().rev().find(|prev| {
             let ph = (prev.y_max - prev.y_min).max(1.0);
+            let max_h = lh.max(ph);
             let v_gap = line.y_min - prev.y_max;
-            if v_gap < -lh * 0.3 || v_gap > lh.max(ph) * 0.85 {
+            if v_gap < -max_h * 0.25 || v_gap > max_h * 0.52 {
                 return false;
             }
+            let height_similar = (lh / ph) >= 0.72 && (ph / lh) >= 0.72;
+            if !height_similar {
+                return false;
+            }
+            // Stacked short UI labels/buttons (e.g. checkbox + button below it)
+            // are not wrapped paragraphs unless their spacing is extremely tight.
+            let prev_w = (prev.x_max - prev.x_min).max(1.0);
+            if prev_w < ph * 8.0 && v_gap > max_h * 0.32 {
+                return false;
+            }
+            let prev_cx = (prev.x_min + prev.x_max) * 0.5;
+            let left_aligned = (line.x_min - prev.x_min).abs() <= max_h * 1.4
+                && line.x_max <= prev.x_max + max_h * 3.0;
+            let center_aligned = (line_cx - prev_cx).abs() <= max_h * 1.4;
             let h_overlap = (line.x_max.min(prev.x_max) - line.x_min.max(prev.x_min)).max(0.0);
-            let min_w = (line.x_max - line.x_min).min(prev.x_max - prev.x_min).max(1.0);
-            let left_aligned = (line.x_min - prev.x_min).abs() <= lh * 2.0;
-            let height_similar = (lh / ph).clamp(0.0, 10.0) >= 0.65 && (ph / lh) >= 0.65;
-            height_similar && (h_overlap >= min_w * 0.35 || left_aligned)
+            let min_w = (line.x_max - line.x_min).min(prev_w).max(1.0);
+            (left_aligned || center_aligned) && h_overlap >= min_w * 0.35
         });
         if let Some(prev) = target {
             let last_ch = prev.text.chars().last();
             let next_ch = line.text.chars().next();
             if let (Some(a), Some(b)) = (last_ch, next_ch) {
-                if is_cjk_or_fullwidth(a) && is_cjk_or_fullwidth(b) {
-                    // CJK wrapped lines join directly without breaking sentences.
-                } else {
+                if !(is_cjk_or_fullwidth(a) && is_cjk_or_fullwidth(b)) {
                     prev.text.push(' ');
                 }
             }
@@ -282,6 +300,125 @@ fn group_spatial_blocks(mut blocks: Vec<TextBlock>) -> Vec<RawTextBlock> {
     }
 
     paragraphs
+}
+
+fn normalize_for_dup_check(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '.' | '…' | ':' | '：' | ',' | '，' | '·'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Remove redundant nearby hover-tooltip lines whose text is identical to (or a
+/// direct superset/subset of) an immediately adjacent label/title.
+fn suppress_adjacent_duplicate_tooltips(mut lines: Vec<RawTextBlock>) -> Vec<RawTextBlock> {
+    if lines.len() <= 1 {
+        return lines;
+    }
+    let norms: Vec<String> = lines
+        .iter()
+        .map(|b| normalize_for_dup_check(&b.text))
+        .collect();
+    let mut keep = vec![true; lines.len()];
+
+    for i in 0..lines.len() {
+        if !keep[i] || norms[i].chars().count() < 4 {
+            continue;
+        }
+        for j in (i + 1)..lines.len() {
+            if !keep[j] || norms[j].chars().count() < 4 {
+                continue;
+            }
+            let a = &lines[i];
+            let b = &lines[j];
+            let max_h = (a.y_max - a.y_min).max(b.y_max - b.y_min).max(1.0);
+            let v_gap = if b.y_min >= a.y_max {
+                b.y_min - a.y_max
+            } else if a.y_min >= b.y_max {
+                a.y_min - b.y_max
+            } else {
+                0.0
+            };
+            let h_overlap = (a.x_max.min(b.x_max) - a.x_min.max(b.x_min)).max(0.0);
+            if v_gap > max_h * 2.5 || h_overlap <= 0.0 {
+                continue;
+            }
+            if norms[i] == norms[j] {
+                // Identical nearby text (typical browser tooltip right below title):
+                // keep the primary (higher/earlier) label and drop the tooltip copy.
+                keep[j] = false;
+            } else if norms[j].starts_with(&norms[i]) && norms[i].len() >= 6 {
+                // Nearby tooltip expands a truncated title: upgrade the primary
+                // block's text to the full text and drop the offset tooltip box.
+                lines[i].text = lines[j].text.clone();
+                keep[j] = false;
+            } else if norms[i].starts_with(&norms[j]) && norms[j].len() >= 6 {
+                keep[j] = false;
+            }
+        }
+    }
+
+    lines
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(block, k)| k.then_some(block))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tb(x0: f32, y0: f32, x1: f32, y1: f32, text: &str) -> TextBlock {
+        TextBlock {
+            text: text.to_owned(),
+            x_min: x0,
+            y_min: y0,
+            x_max: x1,
+            y_max: y1,
+        }
+    }
+
+    #[test]
+    fn suppresses_offset_browser_tooltip_duplicating_title() {
+        let blocks = vec![
+            tb(40.0, 110.0, 420.0, 134.0, "Ora：全球首个下一代决策式实时视觉交互模型"),
+            // Browser hover tooltip shifted right below the title:
+            tb(240.0, 140.0, 560.0, 162.0, "Ora: 全球首个下一代决策式实时视觉交互模型"),
+            // Adjacent right column title:
+            tb(490.0, 110.0, 620.0, 134.0, "svg平替live2d"),
+        ];
+        let grouped = group_spatial_blocks(blocks);
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(grouped[0].text, "Ora：全球首个下一代决策式实时视觉交互模型");
+        assert!(grouped[0].x_max < 430.0);
+        assert_eq!(grouped[1].text, "svg平替live2d");
+    }
+
+    #[test]
+    fn merges_centered_two_line_subtitle_and_left_aligned_paragraph() {
+        let centered = vec![
+            tb(200.0, 400.0, 600.0, 424.0, "Welcome to the new world"),
+            tb(260.0, 430.0, 540.0, 454.0, "enjoy your stay"),
+        ];
+        let grouped = group_spatial_blocks(centered);
+        assert_eq!(grouped.len(), 1);
+        assert_eq!(grouped[0].text, "Welcome to the new world enjoy your stay");
+    }
+
+    #[test]
+    fn keeps_stacked_short_ui_controls_separate() {
+        let ui_controls = vec![
+            tb(60.0, 78.0, 165.0, 96.0, "固定第三语种"),
+            tb(58.0, 110.0, 128.0, 128.0, "停止翻译"),
+            tb(80.0, 146.0, 116.0, 164.0, "字幕"),
+        ];
+        let grouped = group_spatial_blocks(ui_controls);
+        assert_eq!(grouped.len(), 3);
+        assert_eq!(grouped[0].text, "固定第三语种");
+        assert_eq!(grouped[1].text, "停止翻译");
+        assert_eq!(grouped[2].text, "字幕");
+    }
 }
 
 #[derive(Deserialize)]
