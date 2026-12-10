@@ -1,8 +1,9 @@
 //! Owns capture and recognition lifetimes; plugins receive only recognized text.
 use crate::{ocr_runtime::OcrRuntime, overlay_ipc::OverlayRegion, screen_capture::ScreenCapture};
 use crossbeam_channel::{Receiver, Sender, bounded};
+use image::RgbImage;
 use std::{
-    hash::{Hash, Hasher},
+    collections::VecDeque,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -10,12 +11,14 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use xrtranslate_client_core::screen_text::ScreenTextBlock;
 
 #[derive(Clone, Copy)]
 struct Request {
     revision: u64,
     region: Option<OverlayRegion>,
     excluded: [Option<OverlayRegion>; 2],
+    paused: bool,
 }
 
 pub use xrtranslate_client_core::screen_text::CaptureEvent;
@@ -30,7 +33,7 @@ struct Mailbox {
 
 impl Mailbox {
     fn publish(&mut self, event: CaptureEvent) {
-        if matches!(event, CaptureEvent::Text(..)) {
+        if matches!(event, CaptureEvent::Text(..) | CaptureEvent::Blocks(..)) {
             self.status = Some(CaptureEvent::Idle(event.revision()));
             self.text = Some(event);
         } else {
@@ -53,11 +56,13 @@ impl OcrCapture {
         region: OverlayRegion,
         revision: u64,
         excluded: [Option<OverlayRegion>; 2],
+        paused: bool,
     ) -> Result<Self, String> {
         let request = Arc::new(Mutex::new(Request {
             revision,
             region: Some(region),
             excluded,
+            paused,
         }));
         let cancelled = Arc::new(AtomicBool::new(false));
         let events = Arc::new(Mutex::new(Mailbox::default()));
@@ -104,11 +109,13 @@ impl OcrCapture {
         region: Option<OverlayRegion>,
         revision: u64,
         excluded: [Option<OverlayRegion>; 2],
+        paused: bool,
     ) {
         *self.request.lock().unwrap_or_else(|e| e.into_inner()) = Request {
             revision,
             region,
             excluded,
+            paused,
         };
         let _ = self.wake.try_send(());
     }
@@ -149,6 +156,105 @@ fn publish(events: &Mutex<Mailbox>, event: CaptureEvent) {
         .publish(event);
 }
 
+const SIG_W: usize = 48;
+const SIG_H: usize = 24;
+
+#[derive(Clone)]
+struct FrameSignature {
+    dimensions: (u32, u32),
+    luma: [u8; SIG_W * SIG_H],
+    uniform: bool,
+}
+
+impl FrameSignature {
+    fn from_image(image: &RgbImage) -> Self {
+        let (w, h) = image.dimensions();
+        let raw = image.as_raw();
+        let mut luma = [0u8; SIG_W * SIG_H];
+        if w == 0 || h == 0 {
+            return Self {
+                dimensions: (w, h),
+                luma,
+                uniform: true,
+            };
+        }
+        let w_us = w as usize;
+        let h_us = h as usize;
+        let mut min_v = 255u8;
+        let mut max_v = 0u8;
+        for gy in 0..SIG_H {
+            let y0 = gy * h_us / SIG_H;
+            let y1 = ((gy + 1) * h_us / SIG_H).max(y0 + 1).min(h_us);
+            // Sample up to 2 rows per cell for speed while catching thin text strokes.
+            let y_mid = (y0 + y1) / 2;
+            for gx in 0..SIG_W {
+                let x0 = gx * w_us / SIG_W;
+                let x1 = ((gx + 1) * w_us / SIG_W).max(x0 + 1).min(w_us);
+                let x_mid = (x0 + x1) / 2;
+                let mut sum = 0u32;
+                let mut count = 0u32;
+                for &y in &[y0, y_mid] {
+                    if y < h_us {
+                        for &x in &[x0, x_mid] {
+                            if x < w_us {
+                                let idx = (y * w_us + x) * 3;
+                                let r = raw[idx] as u32;
+                                let g = raw[idx + 1] as u32;
+                                let b = raw[idx + 2] as u32;
+                                sum += (r * 77 + g * 150 + b * 29) >> 8;
+                                count += 1;
+                            }
+                        }
+                    }
+                }
+                let val = if count > 0 { (sum / count) as u8 } else { 0 };
+                min_v = min_v.min(val);
+                max_v = max_v.max(val);
+                luma[gy * SIG_W + gx] = val;
+            }
+        }
+        let uniform = max_v.saturating_sub(min_v) < 6;
+        Self {
+            dimensions: (w, h),
+            luma,
+            uniform,
+        }
+    }
+
+    /// Returns true if two frames are visually similar enough that OCR does not
+    /// need to re-run (filters out video compression noise & subtle cursor/glow flicker).
+    fn similar_to(&self, other: &Self) -> bool {
+        if self.dimensions != other.dimensions {
+            return false;
+        }
+        let mut changed_cells = 0usize;
+        let mut max_diff = 0u8;
+        for (a, b) in self.luma.iter().zip(other.luma.iter()) {
+            let diff = a.abs_diff(*b);
+            if diff >= 10 {
+                changed_cells += 1;
+            }
+            if diff > max_diff {
+                max_diff = diff;
+            }
+        }
+        changed_cells < 4 && max_diff < 28
+    }
+}
+
+const VISUAL_CACHE_CAPACITY: usize = 8;
+
+fn blocks_equivalent(a: &[ScreenTextBlock], b: &[ScreenTextBlock]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b.iter()).all(|(lhs, rhs)| {
+        lhs.source.split_whitespace().eq(rhs.source.split_whitespace())
+            && (lhs.x - rhs.x).abs() < 0.02
+            && (lhs.y - rhs.y).abs() < 0.02
+    })
+}
+
 fn run(
     root: PathBuf,
     request: &Mutex<Request>,
@@ -161,8 +267,13 @@ fn run(
             .map_err(|e| e.to_string())?;
     let mut capture = ScreenCapture::new(cancelled)?;
     let mut runtime = OcrRuntime::load(&root, &config, cancelled)?;
-    let mut previous_image: Option<(((u32, u32), u64), String)> = None;
-    let mut previous_text: Option<(u64, String)> = None;
+    // Multi-frame visual LRU cache: returning to a recently seen screen/tab
+    // hits the cache immediately with zero OCR inference.
+    let mut visual_cache: VecDeque<(FrameSignature, Vec<ScreenTextBlock>)> =
+        VecDeque::with_capacity(VISUAL_CACHE_CAPACITY);
+    let mut last_seen_signature: Option<FrameSignature> = None;
+    let mut pending_motion: Option<(FrameSignature, Instant)> = None;
+    let mut previous_blocks: Option<(u64, Vec<ScreenTextBlock>)> = None;
     let mut empty_since: Option<(u64, Instant)> = None;
     let mut recognition_failures = 0;
     while !cancelled.load(Ordering::Acquire) {
@@ -171,17 +282,24 @@ fn run(
             empty_since = None;
         }
         let Some(region) = current.region else {
-            // Pauses retain model/image results, but cannot confirm an empty
-            // observation across a period when no pixels were sampled.
             empty_since = None;
+            pending_motion = None;
             let _ = changes.recv();
             continue;
         };
+        if current.paused {
+            empty_since = None;
+            pending_motion = None;
+            publish(events, CaptureEvent::Idle(current.revision));
+            let _ = changes.recv();
+            continue;
+        }
         let started = Instant::now();
         let mut retry = false;
         match capture.region(region, cancelled) {
             Err(error) => {
                 empty_since = None;
+                pending_motion = None;
                 if error.fatal {
                     return Err(error.message);
                 }
@@ -204,39 +322,74 @@ fn run(
                     occluded |= frame.mask(area);
                 }
                 let image = frame.image;
-                let mut hash = std::collections::hash_map::DefaultHasher::new();
-                image.as_raw().hash(&mut hash);
-                let fingerprint = (image.dimensions(), hash.finish());
-                let result = match &previous_image {
-                    Some((previous, text)) if *previous == fingerprint => Ok(text.clone()),
-                    _ if image
-                        .pixels()
-                        .next()
-                        .is_none_or(|first| image.pixels().all(|pixel| pixel == first)) =>
-                    {
-                        Ok(String::new())
+                let signature = FrameSignature::from_image(&image);
+
+                // 1. Check multi-frame visual LRU cache first.
+                let cache_hit = visual_cache
+                    .iter()
+                    .position(|(prev, _)| prev.similar_to(&signature))
+                    .map(|idx| {
+                        let entry = visual_cache.remove(idx).unwrap();
+                        let blocks = entry.1.clone();
+                        visual_cache.push_back(entry);
+                        blocks
+                    });
+
+                let result = if let Some(blocks) = cache_hit {
+                    pending_motion = None;
+                    last_seen_signature = Some(signature);
+                    Ok(blocks)
+                } else if signature.uniform {
+                    pending_motion = None;
+                    last_seen_signature = Some(signature);
+                    Ok(Vec::new())
+                } else {
+                    // 2. Motion stabilization: if the screen just started moving
+                    // (scrolling, fading, dragging), wait briefly for a crisp settled frame.
+                    let should_wait_settle = if let Some((pending_sig, since)) = &pending_motion {
+                        if pending_sig.similar_to(&signature)
+                            || since.elapsed() >= Duration::from_millis(550)
+                        {
+                            false
+                        } else {
+                            pending_motion = Some((signature.clone(), *since));
+                            true
+                        }
+                    } else if last_seen_signature.is_some() {
+                        pending_motion = Some((signature.clone(), Instant::now()));
+                        true
+                    } else {
+                        false
+                    };
+
+                    if should_wait_settle {
+                        let _ = changes.recv_timeout(Duration::from_millis(180));
+                        continue;
                     }
-                    _ => {
-                        publish(events, CaptureEvent::Busy(current.revision));
-                        runtime.recognize(image, cancelled)
+
+                    pending_motion = None;
+                    publish(events, CaptureEvent::Busy(current.revision));
+                    let res = runtime.recognize(image, cancelled);
+                    if let Ok(blocks) = &res {
+                        if visual_cache.len() >= VISUAL_CACHE_CAPACITY {
+                            visual_cache.pop_front();
+                        }
+                        visual_cache.push_back((signature.clone(), blocks.clone()));
+                        last_seen_signature = Some(signature);
                     }
+                    res
                 };
+
                 if cancelled.load(Ordering::Acquire) {
                     break;
-                }
-                // Cache successful pixels independently of UI revisions. A
-                // pause/resume or moved window must not rerun identical input.
-                if let Ok(text) = &result {
-                    previous_image = Some((fingerprint, text.clone()));
                 }
                 if request.lock().unwrap_or_else(|e| e.into_inner()).revision != current.revision {
                     continue;
                 }
                 match result {
-                    Ok(text) => {
+                    Ok(blocks) => {
                         recognition_failures = 0;
-                        let text = text.trim();
-                        let ready = if text.is_empty() {
+                        let ready = if blocks.is_empty() {
                             if occluded {
                                 empty_since = None;
                                 false
@@ -250,16 +403,12 @@ fn run(
                             true
                         };
                         let unchanged =
-                            previous_text.as_ref().is_some_and(|(revision, previous)| {
-                                *revision == current.revision
-                                    && previous.split_whitespace().eq(text.split_whitespace())
+                            previous_blocks.as_ref().is_some_and(|(revision, previous)| {
+                                *revision == current.revision && blocks_equivalent(previous, &blocks)
                             });
                         if ready && !unchanged {
-                            previous_text = Some((current.revision, text.to_owned()));
-                            publish(
-                                events,
-                                CaptureEvent::Text(current.revision, text.to_owned()),
-                            );
+                            previous_blocks = Some((current.revision, blocks.clone()));
+                            publish(events, CaptureEvent::Blocks(current.revision, blocks));
                         } else {
                             publish(events, CaptureEvent::Idle(current.revision));
                         }
@@ -286,7 +435,7 @@ fn run(
         let delay = if retry {
             Duration::from_secs(2)
         } else {
-            Duration::from_millis(700)
+            Duration::from_millis(650)
                 .saturating_sub(started.elapsed())
                 .max(Duration::from_millis(200))
         };

@@ -48,6 +48,7 @@ pub enum ModalAction {
     RestartApplication,
     MoveUserData,
     ConfirmResourceDeletion,
+    ConfigureOcr,
 }
 
 impl Default for ModalDialog {
@@ -157,6 +158,24 @@ impl ModalDialog {
             cancel_label: crate::i18n::tr(language, "Cancel").into(),
             ok_action: Some(ModalAction::ConfirmResourceDeletion),
             destructive_ok: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn configure_ocr(language: crate::i18n::UiLanguage) -> Self {
+        Self {
+            open: true,
+            pages: vec![ModalPage::new(
+                crate::i18n::tr(language, "Screen Translation"),
+                crate::i18n::tr(
+                    language,
+                    "OCR model is not configured yet. Go to the Welcome page to configure an OCR model?",
+                ),
+            )],
+            ok_label: crate::i18n::tr(language, "Go to setup").into(),
+            show_cancel_button: true,
+            cancel_label: crate::i18n::tr(language, "Cancel").into(),
+            ok_action: Some(ModalAction::ConfigureOcr),
             ..Self::default()
         }
     }

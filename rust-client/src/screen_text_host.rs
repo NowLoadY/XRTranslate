@@ -10,6 +10,9 @@ pub(crate) struct ScreenTextHost {
     pub state: xrtranslate_client_core::screen_text::ScreenTextState,
     owner: Option<String>,
     pub enabled: bool,
+    pub paused: bool,
+    pub focus_onboarding_ocr: bool,
+    pub pending_focus_main: bool,
     pub resource_deletion: Option<PendingResourceDeletion>,
     capture: Option<OcrCapture>,
     stopping: bool,
@@ -26,6 +29,7 @@ pub(crate) struct ScreenTextHost {
 impl ScreenTextHost {
     pub fn reset_window(&mut self) {
         self.enabled = false;
+        self.paused = false;
         self.region = None;
         self.result_region = None;
         self.controller_region = None;
@@ -48,13 +52,44 @@ impl XRTranslateApp {
             && self.plugin_host.state_owner("screen_text").is_some()
     }
     pub(crate) fn set_ocr_enabled(&mut self, enabled: bool) {
+        if enabled && !self.screen_text_available() {
+            self.screen_text.enabled = false;
+            self.modal_dialog = crate::ui::modal::ModalDialog::configure_ocr(self.ui_language);
+            self.screen_text.pending_focus_main = true;
+            return;
+        }
         self.screen_text.enabled = enabled && self.screen_text_available();
         if self.screen_text.enabled {
-            // Opening the region only selects the OCR input. Capture starts
-            // when the independently controlled translation service is active.
+            self.screen_text.paused = false;
+            // Automatically activate translation processing and the floating window
+            // so turning on OCR immediately works without extra manual toggles.
+            self.enable_translation_processing();
+            if !self.floating_subtitles_enabled {
+                self.set_floating_subtitles_enabled(true);
+            }
             self.refresh_ocr();
         } else {
+            self.screen_text.paused = false;
             self.stop_ocr();
+        }
+    }
+
+    pub(crate) fn set_ocr_paused(&mut self, paused: bool) {
+        if !self.screen_text.enabled {
+            return;
+        }
+        self.screen_text.paused = paused;
+        self.screen_text.state.paused = paused;
+        if let Some(region) = self.screen_text.region
+            && !self.screen_text.stopping
+            && let Some(capture) = &self.screen_text.capture
+        {
+            capture.update(
+                self.screen_text.requested.then_some(region),
+                self.screen_text.revision,
+                self.screen_text.exclusions(),
+                self.screen_text.paused,
+            );
         }
     }
 
@@ -141,6 +176,7 @@ impl XRTranslateApp {
                 self.screen_text.requested.then_some(region),
                 self.screen_text.revision,
                 self.screen_text.exclusions(),
+                self.screen_text.paused,
             );
         }
     }
@@ -151,17 +187,25 @@ impl XRTranslateApp {
         }
         match event {
             OverlayEvent::OcrEnabled(enabled) => self.set_ocr_enabled(enabled),
+            OverlayEvent::OcrPaused(paused) => self.set_ocr_paused(paused),
             OverlayEvent::RegionChanged(region) => {
                 self.screen_text.region = Some(region);
-                self.refresh_ocr();
+                self.request_ocr_capture(!self.screen_text.paused);
             }
             OverlayEvent::RegionChanging => {
                 self.screen_text.region = None;
                 self.screen_text.requested = false;
                 self.screen_text.revision = self.screen_text.revision.wrapping_add(1);
-                self.cancel_ocr_translation();
+                if !self.screen_text.paused {
+                    self.cancel_ocr_translation();
+                }
                 if let Some(capture) = &self.screen_text.capture {
-                    capture.update(None, self.screen_text.revision, [None; 2]);
+                    capture.update(
+                        None,
+                        self.screen_text.revision,
+                        [None; 2],
+                        self.screen_text.paused,
+                    );
                 }
             }
             OverlayEvent::ResultChanging => {
@@ -171,7 +215,12 @@ impl XRTranslateApp {
                 // Presentation moved, but accepted text is still valid. Keep
                 // its translation running while new pixels are unavailable.
                 if let Some(capture) = &self.screen_text.capture {
-                    capture.update(None, self.screen_text.revision, [None; 2]);
+                    capture.update(
+                        None,
+                        self.screen_text.revision,
+                        [None; 2],
+                        self.screen_text.paused,
+                    );
                 }
             }
             OverlayEvent::ResultRegionChanged(region) => {
@@ -237,6 +286,7 @@ impl XRTranslateApp {
                 region,
                 self.screen_text.revision,
                 self.screen_text.exclusions(),
+                self.screen_text.paused,
             ) {
                 Ok(capture) => self.screen_text.capture = Some(capture),
                 Err(error) => {
@@ -277,13 +327,16 @@ impl XRTranslateApp {
                     .send_event(owner, "screen.text", serde_json::json!(event));
             }
         }
-        if let Some(state) = self.screen_text.owner.as_ref().and_then(|owner| {
+        if let Some(mut state) = self.screen_text.owner.as_ref().and_then(|owner| {
             let state = &self.plugin_host.state(owner)["screen_text"];
             (state["revision"].as_u64() == Some(self.screen_text.revision))
-                .then(|| serde_json::from_value(state["view"].clone()).ok())
+                .then(|| serde_json::from_value::<xrtranslate_client_core::screen_text::ScreenTextState>(state["view"].clone()).ok())
                 .flatten()
         }) {
+            state.paused = self.screen_text.paused;
             self.screen_text.state = state;
+        } else {
+            self.screen_text.state.paused = self.screen_text.paused;
         }
         if let Ok(mut manager) = self.overlay_manager.lock() {
             manager.send_ocr(available.then(|| self.screen_text.state.clone()));

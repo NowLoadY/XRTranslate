@@ -120,6 +120,34 @@ impl InputRegion {
         })
     }
 
+    pub fn exclude_from_capture(&self) {
+        #[cfg(windows)]
+        self.platform.exclude_from_capture();
+    }
+
+    pub fn monitor_rect(&self) -> Option<Rect> {
+        #[cfg(windows)]
+        {
+            self.platform.monitor_rect()
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    pub fn set_window_rect(&self, rect: Rect) -> bool {
+        #[cfg(windows)]
+        {
+            self.platform.set_window_rect(rect)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = rect;
+            false
+        }
+    }
+
     pub fn update(&mut self, regions: &[(Rect, f32)], scale: f32) -> Result<(), String> {
         let mut rectangles = Vec::new();
         for &(rect, radius) in regions {
@@ -428,6 +456,15 @@ impl Platform {
         }
     }
 
+    fn exclude_from_capture(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+        };
+        unsafe {
+            let _ = SetWindowDisplayAffinity(self.0, WDA_EXCLUDEFROMCAPTURE);
+        }
+    }
+
     fn pointer_position(&self) -> Option<egui::Pos2> {
         use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
         let mut point = POINT::default();
@@ -481,6 +518,47 @@ impl Platform {
             }
         }
         Ok(())
+    }
+
+    fn monitor_rect(&self) -> Option<Rect> {
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        };
+        unsafe {
+            let monitor = MonitorFromWindow(self.0, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            GetMonitorInfoW(monitor, &mut info).ok().ok()?;
+            let rect = info.rcMonitor;
+            Some(Rect::from_min_max(
+                egui::pos2(rect.left as f32, rect.top as f32),
+                egui::pos2(rect.right as f32, rect.bottom as f32),
+            ))
+        }
+    }
+
+    fn set_window_rect(&self, rect: Rect) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos,
+        };
+        let x = rect.left().round() as i32;
+        let y = rect.top().round() as i32;
+        let w = rect.width().round().max(1.0) as i32;
+        let h = rect.height().round().max(1.0) as i32;
+        unsafe {
+            SetWindowPos(
+                self.0,
+                Some(HWND_TOPMOST),
+                x,
+                y,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+            .is_ok()
+        }
     }
 
     fn work_area(&self) -> Option<Rect> {

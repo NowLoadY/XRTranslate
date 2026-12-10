@@ -2061,6 +2061,11 @@ impl XRTranslateApp {
         {
             self.last_error = None;
         }
+        #[cfg(any(windows, target_os = "linux"))]
+        if std::mem::take(&mut self.screen_text.pending_focus_main) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         self.modal_dialog.render(ctx, self.ui_language);
         let modal_action = self.modal_dialog.take_action();
         match modal_action {
@@ -2080,6 +2085,14 @@ impl XRTranslateApp {
             }
             Some(ui::modal::ModalAction::ConfirmResourceDeletion) => {
                 self.confirm_pending_resource_deletion()
+            }
+            Some(ui::modal::ModalAction::ConfigureOcr) => {
+                #[cfg(any(windows, target_os = "linux"))]
+                {
+                    self.screen_text.focus_onboarding_ocr = true;
+                }
+                self.onboarding_page = crate::onboarding::STEP_OPTIONAL;
+                self.first_run = true;
             }
             None => {}
         }
@@ -5131,11 +5144,13 @@ impl XRTranslateApp {
                 .input_control_visible(CaptureSource::SystemAudio, false)
                 .then_some(self.system_audio_enabled),
             #[cfg(any(windows, target_os = "linux"))]
-            ocr_enabled: self
-                .screen_text_available()
-                .then_some(self.screen_text.enabled),
+            ocr_enabled: Some(self.screen_text.enabled),
             #[cfg(not(any(windows, target_os = "linux")))]
             ocr_enabled: None,
+            #[cfg(any(windows, target_os = "linux"))]
+            ocr_paused: self.screen_text.paused,
+            #[cfg(not(any(windows, target_os = "linux")))]
+            ocr_paused: false,
         };
         let overlay_state = self
             .floating_subtitles_enabled

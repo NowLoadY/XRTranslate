@@ -307,6 +307,31 @@ fn render_translation_controls(app: &mut crate::XRTranslateApp, ui: &mut egui::U
                     render_capture_control(app, ui, CaptureSource::SystemAudio);
                 });
             }
+            #[cfg(any(windows, target_os = "linux"))]
+            if crate::feature_access::is_available(
+                crate::feature_access::Feature::FloatingSubtitles,
+            ) {
+                let ocr_enabled = app.screen_text_available() && app.screen_text.enabled;
+                let label = crate::i18n::tr(
+                    app.ui_language,
+                    if ocr_enabled {
+                        "Turn off screen text translation"
+                    } else {
+                        "Turn on screen text translation"
+                    },
+                );
+                let resp = components::input_toggle_with_accent(
+                    ui,
+                    "screen_text_input_main",
+                    ocr_enabled,
+                    components::InputIcon::Text,
+                    label,
+                    None,
+                );
+                if resp.clicked() {
+                    app.set_ocr_enabled(!ocr_enabled);
+                }
+            }
         });
         let mic_silence_age = app.microphone_silence.alert_age(Instant::now());
         if !details.is_open() && mic_silence_age.is_some() {

@@ -1,3 +1,4 @@
+mod layout;
 mod onnx;
 mod vlm;
 
@@ -10,6 +11,7 @@ use image::RgbImage;
 use xrtranslate_assets::{
     ModelAssetId, ModelAssetsConfig, ModelCapability, ModelFileRole, ModelRuntime,
 };
+use xrtranslate_client_core::screen_text::ScreenTextBlock;
 use xrtranslate_config::{AppConfig, NativeRuntimeBackend, NativeRuntimeSelection, RuntimeLayout};
 use xrtranslate_supervisor::{FlashAttention, GpuLayers, LlamaServerRole, LlamaServerSpec};
 
@@ -95,7 +97,7 @@ impl OcrRuntime {
         &mut self,
         image: RgbImage,
         cancelled: &AtomicBool,
-    ) -> Result<String, String> {
+    ) -> Result<Vec<ScreenTextBlock>, String> {
         check_cancelled(cancelled)?;
         if image.width() == 0
             || image.height() == 0
@@ -103,12 +105,12 @@ impl OcrRuntime {
         {
             return Err("The OCR capture area is empty or too large.".into());
         }
-        let text = match &mut self.0 {
+        let blocks = match &mut self.0 {
             Engine::Onnx(model) => model.recognize(image),
             Engine::Vision(model) => model.recognize(image, cancelled),
         }?;
         check_cancelled(cancelled)?;
-        Ok(text)
+        Ok(blocks)
     }
 }
 

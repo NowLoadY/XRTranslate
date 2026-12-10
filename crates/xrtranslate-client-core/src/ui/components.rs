@@ -3666,19 +3666,9 @@ pub fn input_toggle_with_accent(
         }
         #[cfg(any(target_os = "linux", windows))]
         InputIcon::Text => {
-            painter.rect_stroke(
-                egui::Rect::from_center_size(center, egui::vec2(23.0, 22.0)),
-                CornerRadius::same(4),
-                stroke,
-                egui::StrokeKind::Middle,
-            );
-            painter.text(
-                center,
-                egui::Align2::CENTER_CENTER,
-                "文",
-                egui::FontId::proportional(15.0),
-                color,
-            );
+            egui::Image::new(egui::include_image!("../../resources/icons/eye.svg"))
+                .tint(color)
+                .paint_at(ui, egui::Rect::from_center_size(center, egui::vec2(22.0, 22.0)));
         }
     }
     if !active {

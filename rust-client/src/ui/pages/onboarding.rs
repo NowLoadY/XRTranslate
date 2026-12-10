@@ -2722,7 +2722,7 @@ fn render_onboarding_ocr(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
     let mut selected_provider = None;
     let mut delete_model = None;
     let color = Color32::from_rgb(155, 125, 239);
-    onboarding_surface(ui, color).show(ui, |ui| {
+    let card = onboarding_surface(ui, color).show(ui, |ui| {
         ui.set_width(ui.available_width());
         onboarding_feature(
             ui,
@@ -2730,7 +2730,7 @@ fn render_onboarding_ocr(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
             "Translate text on your screen.",
             color,
             egui::include_image!(
-                "../../../../crates/xrtranslate-client-core/resources/icons/image.svg"
+                "../../../../crates/xrtranslate-client-core/resources/icons/eye.svg"
             ),
             language,
         );
@@ -2768,6 +2768,10 @@ fn render_onboarding_ocr(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
             }
         }
     });
+    #[cfg(any(windows, target_os = "linux"))]
+    if std::mem::take(&mut app.screen_text.focus_onboarding_ocr) {
+        card.response.scroll_to_me(Some(Align::Center));
+    }
     if let Some(asset) = delete_model {
         app.request_model_resource_deletion(asset);
     }

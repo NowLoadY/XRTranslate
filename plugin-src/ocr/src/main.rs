@@ -16,12 +16,20 @@ struct App {
     published: Value,
 }
 impl App {
+    fn lang_key(&self) -> String {
+        self.services
+            .as_ref()
+            .map(|s| format!("{}->{}", s.source_language, s.target_language))
+            .unwrap_or_else(|| "auto->auto".into())
+    }
+
     fn stop(&mut self, context: &mut Context) {
         if let Some(owner) = self.owner.take() {
             context.call("translation.stop", json!(owner));
         }
         self.start = None;
     }
+
     fn publish(&mut self, context: &mut Context) {
         let state = json!({"screen_text":{"revision":self.revision,"view":self.translation.state}});
         if state != self.published {
@@ -29,14 +37,13 @@ impl App {
             context.event("state", state);
         }
     }
-    fn recognized(&mut self, text: String, context: &mut Context) -> Result<(), String> {
-        let binding = self.translation.recognized(text.clone());
-        let Some(binding) = binding else {
-            if self.translation.state.source.is_empty() {
-                self.stop(context);
-            }
-            return Ok(());
-        };
+
+    fn start_job(
+        &mut self,
+        text: String,
+        binding: session_coordinator::PluginSessionBinding,
+        context: &mut Context,
+    ) -> Result<(), String> {
         self.stop(context);
         let services = self
             .services
@@ -55,6 +62,19 @@ impl App {
             "translation.start",
             json!(TranslationTask::text(text, languages, Some(binding))),
         ));
+        Ok(())
+    }
+
+    fn sync_active_job(
+        &mut self,
+        next: Option<(String, session_coordinator::PluginSessionBinding)>,
+        context: &mut Context,
+    ) -> Result<(), String> {
+        if let Some((text, binding)) = next {
+            self.start_job(text, binding, context)?;
+        } else if self.translation.active_owner().is_none() {
+            self.stop(context);
+        }
         Ok(())
     }
 }
@@ -84,10 +104,18 @@ impl Plugin for App {
                         return Ok(());
                     }
                     self.revision = event.revision();
+                    let lang_key = self.lang_key();
                     match event {
                         CaptureEvent::Busy(_) => self.translation.set_recognizing(true),
                         CaptureEvent::Idle(_) => self.translation.set_recognizing(false),
-                        CaptureEvent::Text(_, text) => self.recognized(text, context)?,
+                        CaptureEvent::Text(_, text) => {
+                            let next = self.translation.recognized_text(text, &lang_key);
+                            self.sync_active_job(next, context)?;
+                        }
+                        CaptureEvent::Blocks(_, blocks) => {
+                            let next = self.translation.recognized_blocks(blocks, &lang_key);
+                            self.sync_active_job(next, context)?;
+                        }
                         CaptureEvent::Failed { error, fatal, .. } => {
                             if fatal {
                                 self.stop(context);
@@ -104,9 +132,31 @@ impl Plugin for App {
                             .map_err(|e| e.to_string())?;
                     let event: TranslationEvent = serde_json::from_value(value["event"].clone())
                         .map_err(|e| e.to_string())?;
-                    if let TranslationEvent::Finished { outcome, .. } = event {
-                        if let Some(operation) = owner.operation_id() {
-                            self.translation.finished(operation, outcome);
+                    if let Some(operation) = owner.operation_id() {
+                        match event {
+                            TranslationEvent::Segment(seg) => {
+                                if let Some(translated) = seg.translated.as_deref() {
+                                    self.translation.segment_translated(operation, translated);
+                                }
+                            }
+                            TranslationEvent::ReplaceSegments(segs) => {
+                                let joined = segs
+                                    .iter()
+                                    .filter_map(|s| s.translated.as_deref())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                if !joined.is_empty() {
+                                    self.translation.segment_translated(operation, &joined);
+                                }
+                            }
+                            TranslationEvent::Finished { outcome, .. } => {
+                                let lang_key = self.lang_key();
+                                let next = self.translation.finished(operation, outcome, &lang_key);
+                                self.sync_active_job(next, context)?;
+                            }
+                            _ => {}
                         }
                     }
                 }

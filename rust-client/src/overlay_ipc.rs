@@ -73,6 +73,8 @@ pub struct OverlayControls {
     pub system_audio_enabled: Option<bool>,
     pub ocr_enabled: Option<bool>,
     #[serde(default)]
+    pub ocr_paused: bool,
+    #[serde(default)]
     pub auto_input_available: bool,
     #[serde(default)]
     pub auto_input_enabled: bool,
@@ -119,6 +121,7 @@ pub enum OverlayEvent {
     CloseRequested,
     Failed(String),
     OcrEnabled(bool),
+    OcrPaused(bool),
     RegionChanging,
     RegionChanged(OverlayRegion),
     ResultChanging,

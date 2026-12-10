@@ -1037,13 +1037,27 @@ impl eframe::App for OverlayWindow {
             send_event(OverlayEvent::ControllerRegionChanged(region));
         }
         if self.controls.ocr_enabled == Some(true) {
-            let work = self.input.work_area(window).shrink(8.0 * scale);
+            let full_work = self.input.work_area(window);
+            let work = full_work.shrink(8.0 * scale);
             let size = egui::vec2(440.0, 220.0) * scale;
             let center = anchor.center_bottom() * scale
                 + origin
                 + egui::vec2(0.0, size.y * 0.5 + 8.0 * scale);
             let initial = fit_rect(size.min(work.size()), center, work);
-            if let Err(error) = self.recognition.show(ui.ctx(), initial) {
+            let ocr_busy = self.ocr.as_ref().is_some_and(|ocr| ocr.busy);
+            let ocr_blocks = self
+                .ocr
+                .as_ref()
+                .map(|ocr| ocr.blocks.as_slice())
+                .unwrap_or(&[]);
+            if let Err(error) = self.recognition.show(
+                ui.ctx(),
+                initial,
+                full_work,
+                self.language,
+                ocr_busy,
+                ocr_blocks,
+            ) {
                 send_event(OverlayEvent::Failed(error));
                 self.close(ui.ctx());
                 return;
@@ -1077,9 +1091,17 @@ fn result_contents(
         ui.label(RichText::new(status).color(theme::text_weak()));
         ui.add_space(GAP);
     }
+    if ocr.is_some_and(|ocr| ocr.paused) {
+        ui.label(
+            RichText::new(tr(language, "OCR paused"))
+                .size((size * 0.78).max(11.0))
+                .color(Color32::from_rgb(217, 119, 6)),
+        );
+        ui.add_space(GAP * 0.5);
+    }
     for (index, entry) in subtitles.visible_entries.iter().enumerate() {
         let just_copied = copied.is_some_and(|(idx, _)| idx == index);
-        if card(
+        match card(
             ui,
             index,
             language,
@@ -1091,9 +1113,17 @@ fn result_contents(
             !entry.translated.trim().is_empty(),
             just_copied,
         ) {
-            ui.ctx().copy_text(entry.translated.clone());
-            send_event(OverlayEvent::CopyText(entry.translated.clone()));
-            *copied = Some((index, Instant::now()));
+            CardCopy::None => {}
+            CardCopy::Translated => {
+                ui.ctx().copy_text(entry.translated.clone());
+                send_event(OverlayEvent::CopyText(entry.translated.clone()));
+                *copied = Some((index, Instant::now()));
+            }
+            CardCopy::Source => {
+                ui.ctx().copy_text(entry.source.clone());
+                send_event(OverlayEvent::CopyText(entry.source.clone()));
+                *copied = Some((index, Instant::now()));
+            }
         }
         ui.add_space(GAP);
     }
@@ -1110,19 +1140,78 @@ fn result_contents(
             false,
             false,
         );
-    } else if waiting && subtitles.visible_entries.is_empty() {
-        card(
-            ui,
-            usize::MAX,
-            language,
-            "",
-            tr(language, "Waiting for speech"),
-            size,
-            subtitles.vad_active,
-            false,
-            false,
-            false,
-        );
+    } else if subtitles.visible_entries.is_empty() {
+        if let Some(ocr) = ocr {
+            let translated_blocks: Vec<_> = ocr
+                .blocks
+                .iter()
+                .filter(|b| !b.translated.trim().is_empty())
+                .collect();
+            if !translated_blocks.is_empty() {
+                for (idx, block) in translated_blocks.iter().enumerate() {
+                    let card_id = 10_000 + idx;
+                    let just_copied = copied.is_some_and(|(c, _)| c == card_id);
+                    match card(
+                        ui,
+                        card_id,
+                        language,
+                        &block.source,
+                        &block.translated,
+                        size,
+                        false,
+                        false,
+                        true,
+                        just_copied,
+                    ) {
+                        CardCopy::None => {}
+                        CardCopy::Translated => {
+                            ui.ctx().copy_text(block.translated.clone());
+                            send_event(OverlayEvent::CopyText(block.translated.clone()));
+                            *copied = Some((card_id, Instant::now()));
+                        }
+                        CardCopy::Source => {
+                            ui.ctx().copy_text(block.source.clone());
+                            send_event(OverlayEvent::CopyText(block.source.clone()));
+                            *copied = Some((card_id, Instant::now()));
+                        }
+                    }
+                    ui.add_space(GAP);
+                }
+            } else if ocr.status.is_none() {
+                let hint = if ocr.busy {
+                    tr(language, "Recognizing screen text…")
+                } else if ocr.paused {
+                    tr(language, "OCR paused")
+                } else {
+                    tr(language, "Place the frame over text to translate")
+                };
+                card(
+                    ui,
+                    usize::MAX,
+                    language,
+                    "",
+                    hint,
+                    size,
+                    false,
+                    ocr.busy,
+                    false,
+                    false,
+                );
+            }
+        } else if waiting {
+            card(
+                ui,
+                usize::MAX,
+                language,
+                "",
+                tr(language, "Waiting for speech"),
+                size,
+                subtitles.vad_active,
+                false,
+                false,
+                false,
+            );
+        }
     }
 }
 
@@ -1212,6 +1301,12 @@ fn paint_wave_pen(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
     ));
 }
 
+enum CardCopy {
+    None,
+    Translated,
+    Source,
+}
+
 fn card(
     ui: &mut egui::Ui,
     index: usize,
@@ -1223,7 +1318,7 @@ fn card(
     live: bool,
     copyable: bool,
     just_copied: bool,
-) -> bool {
+) -> CardCopy {
     let border = if just_copied {
         theme::primary()
     } else if active {
@@ -1257,9 +1352,45 @@ fn card(
             }
         });
     if !copyable {
-        return false;
+        return CardCopy::None;
     }
     let rect = inner.response.rect.intersect(ui.clip_rect());
+    let has_source = !source.trim().is_empty();
+    let src_btn_rect = Rect::from_center_size(
+        egui::pos2(inner.response.rect.right() - 16.0, inner.response.rect.top() + 14.0),
+        Vec2::splat(20.0),
+    );
+    let mut copy_source_clicked = false;
+    let pointer_in_card = ui.rect_contains_pointer(rect);
+    if has_source && !just_copied && pointer_in_card {
+        let src_resp = ui
+            .interact(
+                src_btn_rect,
+                ui.make_persistent_id(("floating_card_copy_src", index)),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tr(language, "Copy source"));
+        ui.painter().rect_filled(
+            src_btn_rect,
+            6,
+            if src_resp.hovered() {
+                theme::text_strong().gamma_multiply(0.14)
+            } else {
+                theme::control_backing(ui.ctx())
+            },
+        );
+        egui::Image::new(egui::include_image!(
+            "../../crates/xrtranslate-client-core/resources/icons/copy.svg"
+        ))
+        .tint(if src_resp.hovered() {
+            theme::text_strong()
+        } else {
+            theme::text_weak()
+        })
+        .paint_at(ui, src_btn_rect.shrink(4.0));
+        copy_source_clicked = src_resp.clicked();
+    }
     let response = ui
         .interact(
             rect,
@@ -1294,7 +1425,13 @@ fn card(
         .tint(theme::primary())
         .paint_at(ui, badge);
     }
-    response.clicked()
+    if copy_source_clicked {
+        CardCopy::Source
+    } else if response.clicked() {
+        CardCopy::Translated
+    } else {
+        CardCopy::None
+    }
 }
 
 fn resize(ui: &mut egui::Ui, rect: Rect, direction: egui::viewport::ResizeDirection) -> bool {
