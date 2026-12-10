@@ -90,7 +90,7 @@ fn export(root: &Path, destination: &Path) -> Result<()> {
         "LICENSE",
         "assets",
         "third_party/winit",
-        "examples/plugin-window",
+        "crates/xrtranslate-plugin/examples/plugin-window",
     ] {
         let target = destination.join(name);
         fs::create_dir_all(target.parent().unwrap())?;

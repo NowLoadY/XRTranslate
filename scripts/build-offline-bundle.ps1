@@ -24,7 +24,7 @@ $ErrorActionPreference = 'Stop'
 $utf8NoBom = [Text.UTF8Encoding]::new($false)
 $projectRoot = Split-Path $PSScriptRoot -Parent
 if (-not $BundleConfig) {
-    $BundleConfig = Join-Path $projectRoot 'packaging\windows\offline-bundle.json'
+    $BundleConfig = Join-Path $projectRoot 'scripts\packaging\windows\offline-bundle.json'
 }
 $BundleConfig = [IO.Path]::GetFullPath($BundleConfig)
 if (-not (Test-Path -LiteralPath $BundleConfig -PathType Leaf)) {

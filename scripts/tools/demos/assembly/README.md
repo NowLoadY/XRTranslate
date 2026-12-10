@@ -1,11 +1,11 @@
 # Video assembly
 
-`tools/demos/assemble.py` combines video clips, title transitions, audio,
+`scripts/tools/demos/assemble.py` combines video clips, title transitions, audio,
 subtitles and chapters. It requires Python, NumPy, Pillow and FFmpeg;
 `--ffmpeg` selects the executable, otherwise imageio-ffmpeg supplies it.
 
 ```powershell
-python tools/demos/assemble.py --help
+python scripts/tools/demos/assemble.py --help
 ```
 
 The JSON input contains:

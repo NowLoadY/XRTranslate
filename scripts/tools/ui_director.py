@@ -5,9 +5,9 @@ Zero-dependency, pure Python standard library automation client.
 
 Supports:
 1. Python Scripting API (`UIDirector` class)
-2. Command-line execution (`python tools/ui_director.py click "Settings"`)
-3. Interactive Director REPL console (`python tools/ui_director.py repl`)
-4. Script playback for automated demo recording (`python tools/ui_director.py run <script.txt>`)
+2. Command-line execution (`python scripts/tools/ui_director.py click "Settings"`)
+3. Interactive Director REPL console (`python scripts/tools/ui_director.py repl`)
+4. Script playback for automated demo recording (`python scripts/tools/ui_director.py run <script.txt>`)
 """
 
 from __future__ import annotations

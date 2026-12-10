@@ -32,6 +32,6 @@ its executable, and optional `--director-port` exposes the player's own controls
 and frame capture on a **different** port. No automation settings appear in the UI.
 
 Planning is shared with [the bundled guide](../../plugin-src/guide/README.md).
-The existing [video workflow](../../tools/demos/README.md) still reads those same
+The existing [video workflow](../../scripts/tools/demos/README.md) still reads those same
 lessons through the bundled plugin; it retains ownership of timing and encoding.
 The standalone player does not add a second recorder or a second lesson catalogue.

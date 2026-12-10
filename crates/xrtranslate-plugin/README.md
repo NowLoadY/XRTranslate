@@ -137,7 +137,7 @@ is offered; older hosts retain the JSON frame encoding. Messages are bounded at
 32 MiB and decoded textures at 128 MiB per frame.
 
 For a game or another intensive custom renderer, a plugin may own its window and
-GPU instead. The [window example](../../examples/plugin-window) reuses SDK controls
+GPU instead. The [window example](examples/plugin-window) reuses SDK controls
 while drawing directly with its own shader. Only actions and state use the host
 connection. A plugin does not have to send its window's frames to the host.
 

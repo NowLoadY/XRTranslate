@@ -61,7 +61,7 @@ if ($Offline) {
         throw 'Offline resources require Setup without CompatibilityZip.'
     }
     $modelsRoot = if ($OfflineModelsRoot) { [IO.Path]::GetFullPath($OfflineModelsRoot) } else { $sourceRoot }
-    $defaultBundlePath = Join-Path $sourceRoot 'packaging\windows\offline-bundle.json'
+    $defaultBundlePath = Join-Path $sourceRoot 'scripts\packaging\windows\offline-bundle.json'
     $useBundleManifest = $OfflineBundleConfig -or ((-not $PSBoundParameters.ContainsKey('OfflineRuntime')) -and (Test-Path -LiteralPath $defaultBundlePath -PathType Leaf))
 
     $config = [IO.File]::ReadAllText((Join-Path $packageRoot 'config.json'), $utf8NoBom) | ConvertFrom-Json
@@ -294,7 +294,7 @@ New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
             $variant = if ($Offline) {
                 if ($offlineOutputSuffix) { $offlineOutputSuffix } else { "-offline-$($OfflineRuntime.ToLowerInvariant())" }
             } else { '' }
-            & $Iscc "/I$work" "/DInventoryFile=$(Join-Path $work 'portable-files.txt')" "/DPackageDir=$packageRoot" "/DAppVersion=$version" "/DOutputDir=$outputRoot" "/DOutputName=XRTranslate-v$version-win-x64$variant-setup" (Join-Path $sourceRoot 'packaging\windows\setup.iss')
+            & $Iscc "/I$work" "/DInventoryFile=$(Join-Path $work 'portable-files.txt')" "/DPackageDir=$packageRoot" "/DAppVersion=$version" "/DOutputDir=$outputRoot" "/DOutputName=XRTranslate-v$version-win-x64$variant-setup" (Join-Path $sourceRoot 'scripts\packaging\windows\setup.iss')
             if ($LASTEXITCODE -ne 0) { throw 'Windows setup compilation failed.' }
             if ($CompatibilityZip) {
                 # Old clients already understand these two entrypoints. Their
@@ -326,7 +326,7 @@ New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
                 $MakeAppx = $sdk.FullName
             }
             if (-not $MakeAppx) { throw 'Install the Windows SDK, or pass -MakeAppx <makeappx.exe>.' }
-            [xml]$xml = Get-Content -LiteralPath (Join-Path $sourceRoot 'packaging\windows\AppxManifest.xml') -Raw
+            [xml]$xml = Get-Content -LiteralPath (Join-Path $sourceRoot 'scripts\packaging\windows\AppxManifest.xml') -Raw
             $xml.Package.Identity.SetAttribute('Name', $IdentityName)
             $xml.Package.Identity.SetAttribute('Publisher', $Publisher)
             $xml.Package.Identity.SetAttribute('Version', "$version.0")

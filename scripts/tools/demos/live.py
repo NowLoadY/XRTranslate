@@ -12,7 +12,7 @@ from pathlib import Path
 from film import FFMPEG, load, presenter
 from windows_capture import Frame, InternalCaptureControl, WindowsCapture
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tools"))
 from ui_director import UIDirector
 

@@ -70,7 +70,7 @@ presents its plan using the floating controller, Director's live geometry and th
 inbox's replaceable priority message. Pages register ordinary controls and
 outputs. Opening a disclosure or scrolling uses cancellable Director view actions.
 Ordinary mail waits until exit. The recorder uses the same guide operations and
-waits for view readiness; video timing and encoding stay in `tools/demos`.
+waits for view readiness; video timing and encoding stay in `scripts/tools/demos`.
 The guide bundles prerecorded audio beside its localized lessons. Its shared
 narrator starts the selected clip while the preceding voice fades over 180 ms;
 exit stops both voices. The native plugin and standalone player embed the same

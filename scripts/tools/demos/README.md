@@ -14,11 +14,11 @@ Recording requires Windows, Python, Pillow and imageio-ffmpeg. Live capture
 also requires windows-capture, NumPy and OpenCV.
 
 ```powershell
-python tools/demos/session.py --help
-python tools/demos/record.py --help
-python tools/demos/live.py --help
-python tools/demos/finish.py --help
-python tools/demos/assemble.py --help
+python scripts/tools/demos/session.py --help
+python scripts/tools/demos/record.py --help
+python scripts/tools/demos/live.py --help
+python scripts/tools/demos/finish.py --help
+python scripts/tools/demos/assemble.py --help
 ```
 
 Use a fresh portable package for `session.py --bundle`. Recording uses the

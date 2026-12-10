@@ -67,7 +67,7 @@ deepthink/
 /plugins/
 
 # Local demo files
-/tools/demos/local/
+/scripts/tools/demos/local/
 
 # Android local configuration and generated output
 /android/.gradle/

@@ -80,7 +80,7 @@ versions in this SDK help reproduce builds; they are not installation requiremen
   directly there. The SDK still provides controls and access to host services;
   the host does not receive or render that window's frames.
 
-The `examples/plugin-window` directory contains a complete GPU canvas example
+The `crates/xrtranslate-plugin/examples/plugin-window` directory contains a complete GPU canvas example
 with shared controls. Build it with the same command as any other plugin.
 
 Embedded pages use named callbacks supplied by the shared UI components; callback

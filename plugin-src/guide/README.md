@@ -65,7 +65,7 @@ The floating controller and external Director clients use the same operations:
 | `guide.status` | Current selection, revision and view readiness |
 | `guide.stop` | Exit |
 
-Recording remains in [tools/demos](../../tools/demos/README.md). It reads the
+Recording remains in [scripts/tools/demos](../../scripts/tools/demos/README.md). It reads the
 catalogue, selects each topic, waits for that revision's `ready`, and captures
 the existing host rendering. Captions and chapter text come from the same lesson.
 Video timing, framing and encoding remain in the recorder. There is no automatic
