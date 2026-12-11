@@ -202,9 +202,9 @@ mod tests {
             live_vad_defaults: Arc::new(
                 tokio::sync::watch::channel(xrtranslate_protocol::HostVadDefaultsUpdate {
                     microphone_vad_threshold: 0.3,
-                    microphone_vad_silence_ms: 240,
+                    microphone_vad_silence_ms: 300,
                     system_audio_vad_threshold: 0.3,
-                    system_audio_vad_silence_ms: 240,
+                    system_audio_vad_silence_ms: 300,
                 })
                 .0,
             ),

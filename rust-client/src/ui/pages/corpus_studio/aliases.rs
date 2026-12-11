@@ -28,7 +28,7 @@ impl Draft {
             .show(ui, |ui| {
                 ui.weak(tr(
                     language,
-                    "Applied when this term is active. Hotwords use the correct spelling.",
+                    "Enter multiple spellings separated by line breaks or commas. Hotwords use the correct spelling.",
                 ));
                 let available: Vec<_> = (0..LANGUAGE_CODES.len())
                     .filter(|&index| {
@@ -84,15 +84,17 @@ impl Draft {
                         egui::TextEdit::multiline(value)
                             .id_salt(("aliases", code))
                             .desired_width(ui.available_width())
-                            .desired_rows(2)
-                            .hint_text(tr(language, "One spelling per line")),
+                            .desired_rows(3)
+                            .hint_text(tr(language, "Separate multiple spellings by line break or comma")),
                     )
                     .changed()
                 {
+                    let mut seen = HashSet::new();
                     let aliases: Vec<_> = value
-                        .lines()
+                        .split(['\n', '\r', ',', '，', '、', ';', '；'])
                         .map(str::trim)
                         .filter(|value| !value.is_empty())
+                        .filter(|value| seen.insert(value.to_lowercase()))
                         .map(str::to_owned)
                         .collect();
                     if aliases.is_empty() {

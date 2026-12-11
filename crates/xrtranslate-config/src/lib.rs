@@ -1841,7 +1841,7 @@ const fn default_vad_threshold() -> f64 {
     0.6
 }
 const fn default_vad_silence_ms() -> u32 {
-    320
+    300
 }
 const fn default_vad_adaptive_after_ms() -> u32 {
     4_000

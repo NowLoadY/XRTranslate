@@ -405,7 +405,7 @@ impl OscSettings {
         if source == OscInputSource::Microphone
             && let Some(suffix) = self.microphone_suffix_for(text, explicit_language)
         {
-            text.push_str(suffix);
+            insert_suffix_before_trailing_punctuation(text, suffix);
         }
     }
 
@@ -420,6 +420,47 @@ impl OscSettings {
             OscInputSource::Unknown => self.audio_source_filter.allows(CaptureSource::Both, false),
             OscInputSource::Typing => true,
         }
+    }
+}
+
+fn is_trailing_sentence_punctuation(ch: char) -> bool {
+    matches!(
+        ch,
+        '.' | '。'
+            | '!'
+            | '！'
+            | '?'
+            | '？'
+            | '…'
+            | '~'
+            | '～'
+            | '♪'
+            | '♫'
+            | '"'
+            | '\''
+            | '”'
+            | '’'
+            | '」'
+            | '』'
+            | '》'
+            | '）'
+            | ')'
+    )
+}
+
+fn insert_suffix_before_trailing_punctuation(text: &mut String, suffix: &str) {
+    let mut insert_pos = text.len();
+    for (idx, ch) in text.char_indices().rev() {
+        if is_trailing_sentence_punctuation(ch) {
+            insert_pos = idx;
+        } else {
+            break;
+        }
+    }
+    if insert_pos < text.len() && !text[..insert_pos].trim().is_empty() {
+        text.insert_str(insert_pos, suffix);
+    } else {
+        text.push_str(suffix);
     }
 }
 

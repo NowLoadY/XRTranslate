@@ -1507,6 +1507,7 @@ impl NativeInference {
                 delivery,
                 context_free_delivery,
                 echo_candidates,
+                &prompt_context.vocabulary,
                 max_tokens,
                 streamed,
             )
@@ -1592,6 +1593,7 @@ impl NativeInference {
                             forced_delivery,
                             forced_context_free_delivery,
                             echo_candidates,
+                            &prompt_context.vocabulary,
                             max_tokens,
                             None,
                         )
@@ -1622,6 +1624,7 @@ impl NativeInference {
                                 alternate_delivery,
                                 alternate_context_free_delivery,
                                 echo_candidates,
+                                &prompt_context.vocabulary,
                                 max_tokens,
                                 None,
                             )
@@ -1674,6 +1677,7 @@ impl NativeInference {
         delivery: AsrPromptDelivery,
         context_free_delivery: AsrPromptDelivery,
         echo_candidates: &[String],
+        hotwords: &[String],
         mut max_tokens: u32,
         mut completed: Option<AsrTranscript>,
     ) -> Result<Option<AsrAttemptResult>, InferenceFailure> {
@@ -1739,6 +1743,7 @@ impl NativeInference {
                 SAMPLE_RATE_HZ,
                 quality_context.as_deref(),
                 if retried { &[] } else { echo_candidates },
+                if retried { &[] } else { hotwords },
             ) {
                 return Ok(Some(AsrAttemptResult {
                     transcript,

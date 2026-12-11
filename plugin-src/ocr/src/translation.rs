@@ -3,12 +3,16 @@
 use crate::{
     screen_text::{ScreenTextBlock, ScreenTextState as OcrOverlayState},
     session_coordinator::{
-        PluginSessionBinding, PluginSessionOwner, SessionOutputPolicy, TranslationOutcome,
+        ContextFacts, PluginSessionBinding, PluginSessionOwner, PromptTurn, SessionOutputPolicy,
+        SurroundingSource, TaskContext, TranslationOutcome,
     },
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 
 const RECENT_CACHE_CAPACITY: usize = 512;
+const RECENT_CONTEXT_TURNS: usize = 6;
+const MAX_SURROUNDING_NEIGHBORS: usize = 2;
+const MAX_SURROUNDING_CHARS: usize = 240;
 const MAX_PENDING_BLOCKS_PER_FRAME: usize = 24;
 
 #[derive(Default)]
@@ -52,6 +56,7 @@ struct ActiveJob {
     owner: PluginSessionOwner,
     lang_key: String,
     norm_key: String,
+    source: String,
     translated: String,
 }
 
@@ -59,6 +64,8 @@ struct ActiveJob {
 pub struct OcrPlugin {
     pub state: OcrOverlayState,
     cache: RecentCache,
+    context_lang_key: String,
+    recent_turns: VecDeque<PromptTurn>,
     active: Option<ActiveJob>,
     pending: VecDeque<(String, String)>, // (norm_key, raw_source)
     recognizing: bool,
@@ -223,6 +230,7 @@ impl OcrPlugin {
                 if !job.translated.trim().is_empty() {
                     self.cache
                         .insert(&job.lang_key, &job.norm_key, job.translated.clone());
+                    self.record_turn(&job.lang_key, &job.source, &job.translated);
                     for block in &mut self.state.blocks {
                         if normalize_ocr_key(&block.source) == job.norm_key {
                             block.translated = job.translated.clone();
@@ -242,6 +250,119 @@ impl OcrPlugin {
 
     pub fn active_owner(&self) -> Option<PluginSessionOwner> {
         self.active.as_ref().map(|job| job.owner.clone())
+    }
+
+    /// Builds a reusable `TaskContext::Snapshot` for the active OCR block,
+    /// combining recent cross-frame OCR translations with immediate spatial
+    /// neighbors on the current screen so the shared backend prompt & corpus
+    /// pipeline can resolve terminology, pronouns, and phrasing consistently.
+    pub fn context_for_active(&self, source_language: &str, target_language: &str) -> TaskContext {
+        let Some(active) = &self.active else {
+            return TaskContext::default();
+        };
+        let recent_turns: Vec<PromptTurn> = if self.context_lang_key == active.lang_key {
+            self.recent_turns
+                .iter()
+                .filter(|turn| normalize_ocr_key(&turn.source_text) != active.norm_key)
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let recent_keys: HashSet<String> = recent_turns
+            .iter()
+            .map(|turn| normalize_ocr_key(&turn.source_text))
+            .collect();
+
+        let surrounding_source = self
+            .state
+            .blocks
+            .iter()
+            .position(|block| normalize_ocr_key(&block.source) == active.norm_key)
+            .and_then(|idx| {
+                let collect_neighbors = |slice: &[ScreenTextBlock], reverse: bool| -> String {
+                    let mut parts: Vec<&str> = Vec::new();
+                    let mut chars = 0usize;
+                    let iter: Box<dyn Iterator<Item = &ScreenTextBlock>> = if reverse {
+                        Box::new(slice.iter().rev())
+                    } else {
+                        Box::new(slice.iter())
+                    };
+                    for block in iter {
+                        let key = normalize_ocr_key(&block.source);
+                        if key.is_empty() || key == active.norm_key || recent_keys.contains(&key) {
+                            continue;
+                        }
+                        let len = block.source.chars().count();
+                        if !parts.is_empty() && chars + len + 1 > MAX_SURROUNDING_CHARS {
+                            break;
+                        }
+                        parts.push(block.source.as_str());
+                        chars += len + 1;
+                        if parts.len() >= MAX_SURROUNDING_NEIGHBORS {
+                            break;
+                        }
+                    }
+                    if reverse {
+                        parts.reverse();
+                    }
+                    parts.join("\n")
+                };
+                let before = collect_neighbors(&self.state.blocks[..idx], true);
+                let after = collect_neighbors(&self.state.blocks[idx + 1..], false);
+                (!before.is_empty() || !after.is_empty()).then(|| SurroundingSource {
+                    speaker_id: String::new(),
+                    source_language: source_language.to_owned(),
+                    before,
+                    after,
+                })
+            });
+
+        let recent_turns = recent_turns
+            .into_iter()
+            .map(|mut turn| {
+                if turn.source_language.is_empty() {
+                    turn.source_language = source_language.to_owned();
+                }
+                if turn.target_language.is_empty() {
+                    turn.target_language = target_language.to_owned();
+                }
+                turn
+            })
+            .collect();
+
+        TaskContext::snapshot(ContextFacts {
+            current_speaker_id: String::new(),
+            recent_turns,
+            surrounding_source,
+        })
+    }
+
+    fn record_turn(&mut self, lang_key: &str, source: &str, translated: &str) {
+        let source = source.trim();
+        let translated = translated.trim();
+        if source.is_empty() || translated.is_empty() {
+            return;
+        }
+        if self.context_lang_key != lang_key {
+            self.context_lang_key = lang_key.to_owned();
+            self.recent_turns.clear();
+        }
+        let norm = normalize_ocr_key(source);
+        self.recent_turns
+            .retain(|turn| normalize_ocr_key(&turn.source_text) != norm);
+        let (src_lang, dst_lang) = lang_key.split_once("->").unwrap_or(("auto", ""));
+        self.recent_turns.push_back(PromptTurn {
+            turn_id: None,
+            speaker_id: String::new(),
+            source_language: src_lang.to_owned(),
+            target_language: dst_lang.to_owned(),
+            source_text: source.to_owned(),
+            translated_text: translated.to_owned(),
+        });
+        while self.recent_turns.len() > RECENT_CONTEXT_TURNS {
+            self.recent_turns.pop_front();
+        }
     }
 
     fn start_next_pending(&mut self, lang_key: &str) -> Option<(String, PluginSessionBinding)> {
@@ -265,6 +386,7 @@ impl OcrPlugin {
                 owner: owner.clone(),
                 lang_key: lang_key.to_owned(),
                 norm_key,
+                source: raw_source.clone(),
                 translated: String::new(),
             });
             return Some((

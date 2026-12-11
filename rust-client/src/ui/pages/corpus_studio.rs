@@ -186,7 +186,6 @@ pub(crate) struct CorpusStudioController {
     import: Option<import::Draft>,
     new_node: bool,
     draft_dirty: bool,
-    domain_search: String,
     node_search: String,
     new_domain_title: String,
     domain_title_edit: String,
@@ -237,7 +236,6 @@ impl Default for CorpusStudioController {
             import: None,
             new_node: false,
             draft_dirty: false,
-            domain_search: String::new(),
             node_search: String::new(),
             new_domain_title: String::new(),
             domain_title_edit: String::new(),
@@ -552,22 +550,13 @@ impl CorpusStudioController {
             title: String::new(),
             enabled: true,
             promptable: true,
-            activation: CorpusActivation::Always,
+            activation: CorpusActivation::OnEvidence,
             inherit_domain: true,
             recognition_aliases: Default::default(),
             priority: 20,
             values: vec![String::new(); LANGUAGE_CODES.len()],
         });
         self.draft_dirty = true;
-    }
-
-    fn create_missing_node(&mut self, id: &str, domain_id: Option<&str>) {
-        self.create_node(domain_id);
-        if self.new_node
-            && let Some(draft) = &mut self.node_draft
-        {
-            draft.id = id.to_owned();
-        }
     }
 
     fn set_node_enabled(&mut self, node: &GraphNode, enabled: bool) {
@@ -605,36 +594,28 @@ pub(crate) fn render(
     ui.scope(|ui| {
         ui.horizontal_wrapped(|ui| {
             ui.heading(tr(language, "Terminology library"));
-            ui.label(format!(
-                "{} · {}",
-                controller.snapshot.as_ref().map_or(0, |s| s
-                    .nodes
-                    .iter()
-                    .filter(|node| node.promptable)
-                    .count()),
-                tr(language, "terms")
-            ));
+            ui.label(
+                RichText::new(format!(
+                    "{} · {}",
+                    controller.snapshot.as_ref().map_or(0, |s| s
+                        .nodes
+                        .iter()
+                        .filter(|node| node.promptable)
+                        .count()),
+                    tr(language, "terms")
+                ))
+                .color(crate::ui::theme::text_weak()),
+            );
             if controller.pending {
                 ui.spinner();
             }
-            if let Some(snapshot) = controller.snapshot.clone()
-                && let Some(root) = snapshot.domains.iter().find(|d| d.id == WORDBOOK_DOMAIN_ID)
-                && components::secondary_button_enabled(
-                    ui,
-                    tr(language, "Vocabulary"),
-                    !controller.draft_dirty,
-                )
-                .clicked()
-            {
-                controller.select_domain(Some(root));
-                controller.node_search.clear();
-            }
-            if ui
-                .add_enabled_ui(!controller.pending, |ui| {
-                    components::refresh_button(ui, tr(language, "Refresh"))
-                })
-                .inner
-                .clicked()
+            if controller.service_error.is_some()
+                && ui
+                    .add_enabled_ui(!controller.pending, |ui| {
+                        components::refresh_button(ui, tr(language, "Refresh"))
+                    })
+                    .inner
+                    .clicked()
             {
                 controller.service_ready = false;
                 controller.service_error = None;
@@ -749,389 +730,6 @@ pub(crate) fn render(
         } else {
             controller.confirm_delete = false;
         }
-    }
-}
-
-type DomainChildren<'a> = HashMap<Option<&'a str>, Vec<&'a GraphDomain>>;
-
-fn domain_children(snapshot: &GraphSnapshot) -> DomainChildren<'_> {
-    let mut children: DomainChildren<'_> = HashMap::new();
-    for domain in &snapshot.domains {
-        children
-            .entry(domain.parent_id.as_deref())
-            .or_default()
-            .push(domain);
-    }
-    for siblings in children.values_mut() {
-        siblings.sort_by(|a, b| {
-            (a.id != VRCX_DOMAIN_ID, a.title.as_str())
-                .cmp(&(b.id != VRCX_DOMAIN_ID, b.title.as_str()))
-        });
-    }
-    children
-}
-
-fn render_domain_branch(
-    controller: &mut CorpusStudioController,
-    snapshot: &GraphSnapshot,
-    ui: &mut egui::Ui,
-    language: UiLanguage,
-    domain: &GraphDomain,
-    index: &DomainChildren<'_>,
-    depth: usize,
-    visible: Option<&HashSet<String>>,
-) {
-    if visible.is_some_and(|visible| !visible.contains(&domain.id)) {
-        return;
-    }
-    let children = index
-        .get(&Some(domain.id.as_str()))
-        .map_or(&[][..], Vec::as_slice);
-    let expanded = visible.is_some() || controller.expanded_domains.contains(&domain.id);
-    ui.push_id(&domain.id, |ui| {
-        ui.horizontal(|ui| {
-            ui.add_space(depth as f32 * 14.0);
-            if children.is_empty() {
-                ui.add_space(18.0);
-            } else if ui
-                .add(egui::Button::new(if expanded { "▾" } else { "▸" }).frame(false))
-                .clicked()
-            {
-                if !controller.expanded_domains.insert(domain.id.clone()) {
-                    controller.expanded_domains.remove(&domain.id);
-                }
-            }
-            let mut enabled = controller.displayed_domain_enabled(domain);
-            if ui
-                .add_enabled_ui(!controller.pending, |ui| {
-                    components::pill_toggle(ui, &mut enabled)
-                })
-                .inner
-                .on_hover_text(tr(language, "Enabled"))
-                .changed()
-            {
-                controller.send(Command::PutDomain(GraphDomain {
-                    enabled,
-                    ..domain.clone()
-                }));
-            }
-            if ui
-                .add_enabled_ui(!controller.draft_dirty, |ui| {
-                    components::selectable_label(
-                        ui,
-                        controller.selected_domain.as_deref() == Some(&domain.id),
-                        RichText::new(domain_label(domain, language).into_owned()).color(
-                            if domain_effective_enabled(controller, snapshot, &domain.id) {
-                                ui.visuals().text_color()
-                            } else {
-                                graph_style::MUTED
-                            },
-                        ),
-                    )
-                })
-                .inner
-                .on_hover_text(domain_path_label(snapshot, &domain.id, language))
-                .clicked()
-            {
-                controller.select_domain(Some(domain));
-                ui.close();
-            }
-            if domain.id != VRCX_DOMAIN_ID
-                && !is_wordbook_id(&domain.id)
-                && controller.selected_domain.as_deref() == Some(&domain.id)
-                && !controller.draft_dirty
-            {
-                ui.menu_button("⋯", |ui| {
-                    if components::button(ui, tr(language, "Rename")).clicked() {
-                        controller.editing_domain = true;
-                        controller.confirm_delete_domain = false;
-                    }
-                    if children.is_empty()
-                        && !snapshot
-                            .nodes
-                            .iter()
-                            .any(|node| node.domain_id == domain.id)
-                        && components::button(ui, tr(language, "Delete empty domain")).clicked()
-                    {
-                        controller.confirm_delete_domain = true;
-                        controller.editing_domain = false;
-                        ui.close();
-                    }
-                });
-            }
-        });
-    });
-    if expanded {
-        for &child in children {
-            render_domain_branch(
-                controller,
-                snapshot,
-                ui,
-                language,
-                child,
-                index,
-                depth + 1,
-                visible,
-            );
-        }
-    }
-}
-
-fn render_browser(
-    controller: &mut CorpusStudioController,
-    snapshot: &GraphSnapshot,
-    ui: &mut egui::Ui,
-    language: UiLanguage,
-    height: f32,
-) {
-    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-    let index = domain_children(snapshot);
-    components::section_heading(ui, tr(language, "Domains"));
-    ui.add(
-        egui::TextEdit::singleline(&mut controller.domain_search)
-            .hint_text(tr(language, "Search domains")),
-    );
-    let search = controller.domain_search.trim();
-    let visible = (!search.is_empty()).then(|| {
-        let mut visible = HashSet::new();
-        let mut expanded = HashSet::new();
-        for domain in snapshot.domains.iter().filter(|domain| {
-            contains(&domain.id, search)
-                || contains(&domain.title, search)
-                || contains(domain_label(domain, language).as_ref(), search)
-        }) {
-            visible.extend(
-                domain_path(snapshot, &domain.id)
-                    .iter()
-                    .map(|ancestor| ancestor.id.clone()),
-            );
-            let mut stack = vec![domain.id.as_str()];
-            while let Some(id) = stack.pop() {
-                if expanded.insert(id) {
-                    visible.insert(id.to_owned());
-                    stack.extend(
-                        index
-                            .get(&Some(id))
-                            .into_iter()
-                            .flatten()
-                            .map(|child| child.id.as_str()),
-                    );
-                }
-            }
-        }
-        visible
-    });
-    egui::ScrollArea::vertical()
-        .id_salt("corpus_domains")
-        .max_height((height - 180.0).clamp(160.0, 380.0))
-        .show(ui, |ui| {
-            if ui
-                .add_enabled_ui(!controller.draft_dirty, |ui| {
-                    components::selectable_label(
-                        ui,
-                        controller.selected_domain.is_none(),
-                        tr(language, "All domains"),
-                    )
-                })
-                .inner
-                .clicked()
-            {
-                controller.select_domain(None);
-                ui.close();
-            }
-            for &domain in index.get(&None).map_or(&[][..], Vec::as_slice) {
-                render_domain_branch(
-                    controller,
-                    snapshot,
-                    ui,
-                    language,
-                    domain,
-                    &index,
-                    0,
-                    visible.as_ref(),
-                );
-            }
-        });
-    let adding_child = controller.selected_domain.is_some();
-    if components::secondary_button(
-        ui,
-        tr(language, if adding_child { "+ Group" } else { "+ Domain" }),
-    )
-    .clicked()
-    {
-        controller.adding_domain = !controller.adding_domain;
-    }
-    if controller.adding_domain {
-        ui.add(
-            egui::TextEdit::singleline(&mut controller.new_domain_title)
-                .hint_text(tr(
-                    language,
-                    if adding_child {
-                        "Group name"
-                    } else {
-                        "Domain name"
-                    },
-                ))
-                .char_limit(256),
-        );
-        if components::primary_button_enabled(
-            ui,
-            tr(language, "Create"),
-            !controller.pending
-                && !controller.draft_dirty
-                && !controller.new_domain_title.trim().is_empty()
-                && controller.new_domain_title.chars().count() <= 256,
-        )
-        .clicked()
-        {
-            let base = controller
-                .new_domain_title
-                .split(|character: char| !character.is_alphanumeric())
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join("-")
-                .to_lowercase()
-                .chars()
-                .take(220)
-                .collect::<String>();
-            let id = if base.is_empty() {
-                format!("domain-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
-            } else if snapshot.domains.iter().any(|domain| domain.id == base) {
-                format!("{base}-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
-            } else {
-                base
-            };
-            let domain = GraphDomain {
-                id,
-                parent_id: controller.selected_domain.clone(),
-                cue_words: None,
-                title: controller.new_domain_title.trim().to_owned(),
-                enabled: true,
-            };
-            controller.select_domain(Some(&domain));
-            controller.send(Command::PutDomain(domain));
-            controller.new_domain_title.clear();
-            controller.adding_domain = false;
-        }
-    }
-    if let Some(domain) = controller
-        .selected_domain
-        .as_ref()
-        .and_then(|id| snapshot.domains.iter().find(|domain| &domain.id == id))
-    {
-        if controller.editing_domain {
-            ui.add(
-                egui::TextEdit::singleline(&mut controller.domain_title_edit)
-                    .hint_text(tr(language, "Name"))
-                    .char_limit(256),
-            );
-            ui.horizontal(|ui| {
-                if components::primary_button_enabled(
-                    ui,
-                    tr(language, "Rename"),
-                    !controller.pending
-                        && !controller.domain_title_edit.trim().is_empty()
-                        && controller.domain_title_edit.chars().count() <= 256
-                        && controller.domain_title_edit.trim() != domain.title,
-                )
-                .clicked()
-                {
-                    controller.send(Command::PutDomain(GraphDomain {
-                        title: controller.domain_title_edit.trim().to_owned(),
-                        ..domain.clone()
-                    }));
-                    controller.editing_domain = false;
-                }
-                if components::secondary_button(ui, tr(language, "Cancel")).clicked() {
-                    controller.editing_domain = false;
-                    controller.domain_title_edit = domain.title.clone();
-                }
-            });
-        }
-    }
-    let node_ids = snapshot
-        .nodes
-        .iter()
-        .map(|node| node.id.as_str())
-        .collect::<HashSet<_>>();
-    let selected_domain = controller.selected_domain.as_deref();
-    let idle_edges = snapshot
-        .edges
-        .iter()
-        .filter(|edge| {
-            (!node_ids.contains(edge.source_id.as_str())
-                || !node_ids.contains(edge.target_id.as_str()))
-                && selected_domain.is_none_or(|domain_id| {
-                    snapshot.nodes.iter().any(|node| {
-                        domain_contains(snapshot, domain_id, &node.domain_id)
-                            && (node.id == edge.source_id || node.id == edge.target_id)
-                    })
-                })
-                && (controller.node_search.trim().is_empty()
-                    || contains(&edge.source_id, &controller.node_search)
-                    || contains(&edge.target_id, &controller.node_search)
-                    || snapshot.nodes.iter().any(|node| {
-                        (node.id == edge.source_id || node.id == edge.target_id)
-                            && matches_node(node, &controller.node_search)
-                    }))
-        })
-        .collect::<Vec<_>>();
-    if !idle_edges.is_empty() {
-        egui::CollapsingHeader::new(format!(
-            "{} ({})",
-            tr(language, "Idle connections"),
-            idle_edges.len()
-        ))
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("corpus_idle_edges")
-                .max_height(150.0)
-                .show(ui, |ui| {
-                    for edge in idle_edges {
-                        ui.push_id(
-                            ("idle", &edge.source_id, &edge.target_id, &edge.kind),
-                            |ui| {
-                                ui.label(format!(
-                                    "{} → {}",
-                                    endpoint_label(snapshot, &edge.source_id, language),
-                                    endpoint_label(snapshot, &edge.target_id, language)
-                                ));
-                                let source =
-                                    snapshot.nodes.iter().find(|node| node.id == edge.source_id);
-                                let target =
-                                    snapshot.nodes.iter().find(|node| node.id == edge.target_id);
-                                if source.is_none()
-                                    && components::secondary_button_enabled(
-                                        ui,
-                                        tr(language, "Create source term"),
-                                        !controller.draft_dirty && !controller.pending,
-                                    )
-                                    .clicked()
-                                {
-                                    controller.create_missing_node(
-                                        &edge.source_id,
-                                        target.map(|node| node.domain_id.as_str()),
-                                    );
-                                }
-                                if target.is_none()
-                                    && components::secondary_button_enabled(
-                                        ui,
-                                        tr(language, "Create target term"),
-                                        !controller.draft_dirty && !controller.pending,
-                                    )
-                                    .clicked()
-                                {
-                                    controller.create_missing_node(
-                                        &edge.target_id,
-                                        source.map(|node| node.domain_id.as_str()),
-                                    );
-                                }
-                                edge_controls(controller, edge, snapshot, ui, language);
-                            },
-                        );
-                    }
-                });
-        });
     }
 }
 
@@ -1519,7 +1117,7 @@ fn render_workspace(
         return;
     }
     let top = ui.cursor().top();
-    let mut zoom_step = 0.0;
+    let zoom_step = 0.0f32;
     ui.horizontal_wrapped(|ui| {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         let path = controller
@@ -1527,10 +1125,17 @@ fn render_workspace(
             .as_ref()
             .map_or_else(Vec::new, |id| domain_path(snapshot, id));
         if !path.is_empty() {
-            if ui.small_button(tr(language, "All domains")).clicked() {
+            if components::secondary_button_enabled(
+                ui,
+                tr(language, "All domains"),
+                !controller.draft_dirty,
+            )
+            .clicked()
+            {
                 controller.select_domain(None);
+                controller.adding_domain = false;
             }
-            ui.label("›");
+            ui.weak("›");
             for ancestor in path.iter().take(path.len() - 1) {
                 if ui
                     .small_button(domain_label(ancestor, language).into_owned())
@@ -1538,26 +1143,45 @@ fn render_workspace(
                 {
                     controller.select_domain(Some(ancestor));
                 }
-                ui.label("›");
+                ui.weak("›");
             }
+            if let Some(domain) = path.last() {
+                ui.strong(domain_label(domain, language).into_owned());
+                let mut enabled = controller.displayed_domain_enabled(domain);
+                if ui
+                    .add_enabled_ui(!controller.pending, |ui| {
+                        components::pill_toggle(ui, &mut enabled)
+                    })
+                    .inner
+                    .on_hover_text(tr(
+                        language,
+                        if enabled { "Enabled" } else { "Disabled" },
+                    ))
+                    .changed()
+                {
+                    controller.send(Command::PutDomain(GraphDomain {
+                        enabled,
+                        ..(*domain).clone()
+                    }));
+                }
+                if graph_style::toolbar_button(
+                    ui,
+                    &domain_rules::compact_label(snapshot, &domain.id, language),
+                    !controller.pending && !controller.draft_dirty,
+                )
+                .on_hover_text(domain_rules::summary(snapshot, &domain.id, language))
+                .clicked()
+                {
+                    controller.domain_rules = Some(domain_rules::Draft::new(domain));
+                }
+            }
+            ui.add_space(4.0);
         }
-        let current = path.last().map_or_else(
-            || tr(language, "All domains").to_owned(),
-            |domain| domain_label(domain, language).into_owned(),
-        );
-        egui::menu::MenuButton::new(current)
-            .config(
-                egui::menu::MenuConfig::new()
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
-            )
-            .ui(ui, |ui| {
-                ui.set_min_width(280.0);
-                render_browser(controller, snapshot, ui, language, 560.0);
-            });
+
         if ui
             .add(
                 egui::TextEdit::singleline(&mut controller.node_search)
-                    .desired_width(180.0)
+                    .desired_width(200.0)
                     .hint_text(tr(language, "Search terms")),
             )
             .changed()
@@ -1565,44 +1189,8 @@ fn render_workspace(
             controller.focus_connections = false;
             controller.row_selection.clear();
         }
-        if ui
-            .add_enabled(
-                !controller.draft_dirty && !controller.pending,
-                egui::Button::new(tr(language, "Add term")),
-            )
-            .on_hover_text(tr(language, "New term"))
-            .clicked()
-        {
-            controller.create_node(None);
-        }
-        if graph_style::toolbar_button(
-            ui,
-            tr(language, "Paste terms"),
-            !controller.pending && !controller.draft_dirty,
-        )
-        .clicked()
-        {
-            controller.import = Some(import::Draft::new(
-                controller.selected_domain.clone(),
-                language,
-            ));
-        }
-        if let Some(domain) = controller
-            .selected_domain
-            .as_ref()
-            .and_then(|id| snapshot.domains.iter().find(|d| &d.id == id))
-        {
-            if graph_style::toolbar_button(
-                ui,
-                tr(language, "Domain rules"),
-                !controller.pending && !controller.draft_dirty,
-            )
-            .clicked()
-            {
-                controller.domain_rules = Some(domain_rules::Draft::new(domain));
-            }
-        }
-        ui.add_space(8.0);
+
+        ui.add_space(6.0);
         let mut graph = controller.view != CorpusView::List;
         if components::segmented_switch(
             ui,
@@ -1618,62 +1206,127 @@ fn render_workspace(
             };
             controller.editor.cancel_wire();
         }
-        if matches!(controller.view, CorpusView::Graph | CorpusView::Layered) {
-            if components::button(ui, "−")
-                .on_hover_text(tr(language, "Zoom out"))
-                .clicked()
-            {
-                zoom_step = -180.0;
-            }
-            if components::button(ui, "+")
-                .on_hover_text(tr(language, "Zoom in"))
-                .clicked()
-            {
-                zoom_step = 180.0;
-            }
-            if components::button(ui, tr(language, "Fit graph")).clicked() {
-                controller.editor.canvas.fit_pending = true;
-                controller.fit_layout = true;
-            }
-            if controller.selected_node.is_some()
-                && components::selectable_label(
-                    ui,
-                    controller.focus_connections,
-                    tr(language, "Connections only"),
-                )
-                .clicked()
-            {
-                controller.focus_connections = !controller.focus_connections;
-            }
-        }
-        if controller.view != CorpusView::List {
-            ui.menu_button("⋯", |ui| {
-                for (view, label) in [
-                    (CorpusView::Network, "Domain network"),
-                    (CorpusView::Graph, "Individual connections"),
-                    (CorpusView::Layered, "Hierarchy"),
-                ] {
-                    if components::selectable_label(
-                        ui,
-                        controller.view == view,
-                        tr(language, label),
+
+        if controller.view == CorpusView::List {
+            let add_label = path.last().map_or_else(
+                || tr(language, "Add term").to_owned(),
+                |domain| {
+                    format!(
+                        "{} · {}",
+                        tr(language, "Add term"),
+                        domain_label(domain, language)
                     )
-                    .clicked()
-                    {
-                        controller.view = view;
-                        controller.layout_signature = None;
-                        controller.editor.cancel_wire();
-                        ui.close();
-                    }
-                }
-            });
+                },
+            );
+            if components::secondary_button_enabled(
+                ui,
+                &add_label,
+                !controller.draft_dirty && !controller.pending,
+            )
+            .clicked()
+            {
+                controller.create_node(None);
+            }
+            if components::secondary_button_enabled(
+                ui,
+                tr(language, "Paste terms"),
+                !controller.pending && !controller.draft_dirty,
+            )
+            .clicked()
+            {
+                controller.import = Some(import::Draft::new(
+                    controller.selected_domain.clone(),
+                    language,
+                ));
+            }
         }
     });
+
+    if controller.adding_domain {
+        ui.add_space(6.0);
+        Frame::new()
+            .fill(crate::ui::theme::surface_card())
+            .stroke(Stroke::new(
+                1.0,
+                crate::ui::theme::border().gamma_multiply(0.5),
+            ))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(tr(
+                        language,
+                        if controller.selected_domain.is_some() {
+                            "New group"
+                        } else {
+                            "New domain"
+                        },
+                    ));
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut controller.new_domain_title)
+                            .id_salt("inline_new_domain_name")
+                            .desired_width(200.0)
+                            .hint_text(tr(language, "Domain name"))
+                            .char_limit(256),
+                    );
+                    let can_create = !controller.pending
+                        && !controller.draft_dirty
+                        && !controller.new_domain_title.trim().is_empty()
+                        && controller.new_domain_title.chars().count() <= 256;
+                    let submit = components::primary_button_enabled(
+                        ui,
+                        tr(language, "Create"),
+                        can_create,
+                    )
+                    .clicked()
+                        || (can_create
+                            && resp.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                    if submit {
+                        let base = controller
+                            .new_domain_title
+                            .split(|character: char| !character.is_alphanumeric())
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("-")
+                            .to_lowercase()
+                            .chars()
+                            .take(220)
+                            .collect::<String>();
+                        let id = if base.is_empty() {
+                            format!(
+                                "domain-{}",
+                                &uuid::Uuid::new_v4().simple().to_string()[..8]
+                            )
+                        } else if snapshot.domains.iter().any(|domain| domain.id == base) {
+                            format!(
+                                "{base}-{}",
+                                &uuid::Uuid::new_v4().simple().to_string()[..8]
+                            )
+                        } else {
+                            base
+                        };
+                        let domain = GraphDomain {
+                            id,
+                            parent_id: controller.selected_domain.clone(),
+                            cue_words: None,
+                            title: controller.new_domain_title.trim().to_owned(),
+                            enabled: true,
+                        };
+                        controller.select_domain(Some(&domain));
+                        controller.send(Command::PutDomain(domain));
+                        controller.new_domain_title.clear();
+                        controller.adding_domain = false;
+                    }
+                    if components::secondary_button(ui, tr(language, "Cancel")).clicked() {
+                        controller.new_domain_title.clear();
+                        controller.adding_domain = false;
+                    }
+                });
+            });
+    }
     ui.add_space(6.0);
     if controller.view == CorpusView::List {
-        if let Some(domain) = &controller.selected_domain {
-            ui.weak(domain_rules::summary(snapshot, domain, language));
-        }
         render_list(
             controller,
             snapshot,
@@ -2362,16 +2015,6 @@ fn render_list(
                     }));
                 }
             }
-            if components::secondary_button_enabled(ui, tr(language, "Follow domain"), can_edit)
-                .clicked()
-            {
-                controller.send(Command::SetNodeState(NodeState {
-                    ids: controller.row_selection.iter().cloned().collect(),
-                    enabled: None,
-                    domain_id: None,
-                    inherit_domain: Some(true),
-                }));
-            }
             ui.add_enabled_ui(can_edit, |ui| {
                 ui.menu_button(tr(language, "Move to group"), |ui| {
                     if let Some(domain) =
@@ -2447,17 +2090,10 @@ fn render_list(
                             }
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(format!(
-                                        "{} · {}",
-                                        domain_path_label(snapshot, &node.domain_id, language),
-                                        tr(
-                                            language,
-                                            if node.inherit_domain {
-                                                "Follow domain"
-                                            } else {
-                                                "Custom rules"
-                                            }
-                                        )
+                                    RichText::new(domain_path_label(
+                                        snapshot,
+                                        &node.domain_id,
+                                        language,
                                     ))
                                     .small(),
                                 )
@@ -2481,12 +2117,11 @@ fn render_list(
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                 .column(Column::exact(24.0))
                 .columns(Column::remainder().at_least(120.0), 2)
-                .column(Column::initial(180.0).at_least(140.0))
-                .column(Column::auto().at_least(60.0))
+                .column(Column::initial(200.0).at_least(140.0))
                 .column(Column::auto().at_least(60.0))
                 .max_scroll_height(height - 72.0)
                 .header(28.0, |mut header| {
-                    for label in ["", "Terms", "Translations", "Group", "Rules", "Enabled"] {
+                    for label in ["", "Terms", "Translations", "Group", "Enabled"] {
                         header.col(|ui| {
                             ui.strong(tr(language, label));
                         });
@@ -2529,20 +2164,28 @@ fn render_list(
                             ui.label(node.values.get(secondary).map_or("", String::as_str));
                         });
                         row.col(|ui| {
-                            ui.colored_label(
-                                domain_color(&node.domain_id),
-                                domain_path_label(snapshot, &node.domain_id, language),
-                            );
-                        });
-                        row.col(|ui| {
-                            ui.label(tr(
-                                language,
-                                if node.inherit_domain {
-                                    "Follow domain"
-                                } else {
-                                    "Custom rules"
-                                },
-                            ));
+                            let label = domain_path_label(snapshot, &node.domain_id, language);
+                            let color = domain_color(&node.domain_id);
+                            if controller.selected_domain.as_deref() != Some(node.domain_id.as_str())
+                                && !controller.draft_dirty
+                            {
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new(label).color(color))
+                                            .frame(false),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    if let Some(domain) =
+                                        snapshot.domains.iter().find(|d| d.id == node.domain_id)
+                                    {
+                                        controller.select_domain(Some(domain));
+                                    }
+                                }
+                            } else {
+                                ui.colored_label(color, label);
+                            }
                         });
                         row.col(|ui| {
                             let mut enabled = controller.displayed_node_enabled(node);

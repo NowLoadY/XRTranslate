@@ -10,8 +10,6 @@ pub(super) struct TermForm {
     domain_search: String,
     duplicate_query: Option<(String, Vec<String>, usize)>,
     duplicates: Vec<usize>,
-    pub cue_search: String,
-    pub context_search: String,
     pub aliases: aliases::Draft,
 }
 
@@ -65,7 +63,6 @@ enum Action {
     Discard,
     Close,
     Existing(String),
-    Related,
 }
 
 impl CorpusStudioController {
@@ -89,21 +86,6 @@ impl CorpusStudioController {
         self.node_draft.as_mut().unwrap().activation = CorpusActivation::OnEvidence;
         self.node_draft.as_mut().unwrap().inherit_domain = false;
         self.draft_dirty = true;
-    }
-
-    fn create_related(&mut self, source: &GraphNode) {
-        self.create_node(Some(&source.domain_id));
-        let Some(draft) = &mut self.node_draft else {
-            return;
-        };
-        draft.activation = CorpusActivation::OnEvidence;
-        draft.inherit_domain = false;
-        self.term_form.incoming_edges.push(GraphEdge {
-            source_id: source.id.clone(),
-            target_id: draft.id.clone(),
-            kind: GraphEdgeKind::Trigger,
-            enabled: true,
-        });
     }
 }
 
@@ -157,6 +139,19 @@ pub(super) fn render_inspector(
                 },
             ),
         );
+        if controller.new_node {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button(tr(language, "Paste terms")).clicked() {
+                    let domain = if node.domain_id.is_empty() {
+                        controller.selected_domain.clone()
+                    } else {
+                        Some(node.domain_id.clone())
+                    };
+                    close(controller);
+                    controller.import = Some(import::Draft::new(domain, language));
+                }
+            });
+        }
     });
     egui::ScrollArea::vertical().id_salt(("corpus_inspector", &node.id))
         .max_height((height - 36.0).max(80.0)).show(ui, |ui| {
@@ -250,29 +245,34 @@ pub(super) fn render_inspector(
                     }
                 }
             }
-            ui.add_space(8.0);
-            changed |= components::checkbox(ui, &mut node.inherit_domain, tr(language, "Follow domain rules")).changed();
-            if node.inherit_domain {
-                if form.new_domain.is_none() {
-                    ui.weak(domain_rules::summary(snapshot, &node.domain_id, language));
-                }
-            } else {
-                changed |= rules::render(ui, snapshot, language, &mut node, &mut form);
-            }
-            egui::CollapsingHeader::new(tr(language, "Advanced settings")).id_salt(("term_advanced", &node.id))
-                .show(ui, |ui| {
-                    changed |= components::checkbox(ui, &mut node.enabled, tr(language, "Enabled")).changed();
-                    changed |= components::checkbox(ui, &mut node.promptable, tr(language, "Include in prompts")).changed();
-                    if !node.promptable { ui.weak(tr(language, "Cue words activate other terms without being offered as translations.")); }
-                    ui.label(tr(language, "Source title / note"));
-                    changed |= ui.add(egui::TextEdit::singleline(&mut node.title)
-                        .desired_width(ui.available_width()).char_limit(256)).changed();
-                    ui.horizontal(|ui| {
-                        ui.label(tr(language, "Priority"));
-                        changed |= ui.add(egui::DragValue::new(&mut node.priority).range(-100..=100)).changed();
-                    });
-                    ui.weak(format!("{}: {}", tr(language, "Term ID"), node.id));
+            if !controller.new_node {
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr(language, "Enabled"));
+                    changed |= components::pill_toggle(ui, &mut node.enabled).changed();
+                    if node.enabled {
+                        ui.add_space(12.0);
+                        let mut always = !node.inherit_domain
+                            && node.activation == CorpusActivation::Always;
+                        if components::checkbox(ui, &mut always, tr(language, "Always active"))
+                            .on_hover_text(tr(
+                                language,
+                                "Always included in recognition and translation.",
+                            ))
+                            .changed()
+                        {
+                            changed = true;
+                            if always {
+                                node.inherit_domain = false;
+                                node.activation = CorpusActivation::Always;
+                            } else {
+                                node.inherit_domain = true;
+                                node.activation = CorpusActivation::OnEvidence;
+                            }
+                        }
+                    }
                 });
+            }
             controller.draft_dirty |= changed;
             let valid_values = node.values.iter().all(|value|
                 !value.contains(['\r', '\n']) && value.chars().count() <= 512);
@@ -312,16 +312,34 @@ pub(super) fn render_inspector(
             }
             if !controller.new_node && !controller.draft_dirty {
                 ui.add_space(8.0);
-                egui::CollapsingHeader::new(tr(language, "Connections")).id_salt(("outgoing_rules", &node.id))
-                    .show(ui, |ui| {
-                        if components::secondary_button(ui, tr(language, "Add related term")).clicked() { action = Some(Action::Related); }
-                        for edge in snapshot.edges.iter().filter(|edge| edge.source_id == node.id) {
-                            ui.label(format!("{} → {} · {}", node_label(&node, language),
-                                endpoint_label(snapshot, &edge.target_id, language),
-                                tr(language, if edge.kind == GraphEdgeKind::Trigger { "Cue word" } else { "Context condition" })));
-                            edge_controls(controller, edge, snapshot, ui, language);
-                        }
-                    });
+                // Preserve access to legacy outgoing edges only if this term already has them.
+                let has_legacy_edges = snapshot
+                    .edges
+                    .iter()
+                    .any(|edge| edge.source_id == node.id);
+                if has_legacy_edges {
+                    egui::CollapsingHeader::new(tr(language, "Connections"))
+                        .id_salt(("outgoing_rules", &node.id))
+                        .show(ui, |ui| {
+                            for edge in snapshot.edges.iter().filter(|edge| edge.source_id == node.id) {
+                                ui.label(format!(
+                                    "{} → {} · {}",
+                                    node_label(&node, language),
+                                    endpoint_label(snapshot, &edge.target_id, language),
+                                    tr(
+                                        language,
+                                        if edge.kind == GraphEdgeKind::Trigger {
+                                            "Cue word"
+                                        } else {
+                                            "Context condition"
+                                        }
+                                    )
+                                ));
+                                edge_controls(controller, edge, snapshot, ui, language);
+                            }
+                        });
+                    ui.add_space(6.0);
+                }
                 if components::danger_button_enabled(ui, tr(language, "Delete term"), !controller.pending).clicked() {
                     controller.confirm_delete = true;
                 }
@@ -369,7 +387,6 @@ pub(super) fn render_inspector(
                 controller.select_node(existing);
             }
         }
-        Some(Action::Related) => controller.create_related(&node),
         None => {}
     }
 }

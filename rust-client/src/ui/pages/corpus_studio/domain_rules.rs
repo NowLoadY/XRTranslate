@@ -33,6 +33,23 @@ impl Draft {
     }
 }
 
+pub(super) fn compact_label(snapshot: &GraphSnapshot, id: &str, language: UiLanguage) -> String {
+    let path = domain_path(snapshot, id);
+    let mode = match path.iter().rev().find(|domain| domain.cue_words.is_some()) {
+        Some(domain)
+            if domain
+                .cue_words
+                .as_ref()
+                .is_some_and(|words| !words.is_empty()) =>
+        {
+            let count = domain.cue_words.as_ref().unwrap().len();
+            format!("{} ({count})", tr(language, "Cue words"))
+        }
+        _ => tr(language, "Match directly").to_owned(),
+    };
+    format!("{} · {mode}", tr(language, "Domain rules"))
+}
+
 pub(super) fn summary(snapshot: &GraphSnapshot, id: &str, language: UiLanguage) -> String {
     let path = domain_path(snapshot, id);
     match path.iter().rev().find(|domain| domain.cue_words.is_some()) {
@@ -170,7 +187,7 @@ pub(super) fn render(
                     }
                     Mode::Direct => {}
                     Mode::Cues => {
-                        ui.strong(tr(language, "Topic words · one per line, any language"));
+                        ui.strong(tr(language, "Topic words · line break or comma separated, any language"));
                         ui.add(
                             egui::TextEdit::multiline(&mut draft.cues)
                                 .desired_width(ui.available_width())
@@ -180,11 +197,15 @@ pub(super) fn render(
                             language,
                             "Any topic word activates the domain. Matching terms keep the topic active; unrelated conversation lets it fade.",
                         ));
+                        let parsed: Vec<&str> = draft
+                            .cues
+                            .split(['\n', '\r', ',', '，', '、', ';', '；'])
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .collect();
                         valid.set(
-                            draft.cues.lines().any(|line| !line.trim().is_empty())
-                                && draft.cues.lines().all(|line| {
-                                    line.trim().chars().count() <= 512 && !line.contains(',')
-                                }),
+                            !parsed.is_empty()
+                                && parsed.iter().all(|word| word.chars().count() <= 512),
                         );
                         if !valid.get() {
                             ui.weak(tr(
@@ -227,7 +248,7 @@ pub(super) fn render(
             Mode::Cues => Some(
                 draft
                     .cues
-                    .lines()
+                    .split(['\n', '\r', ',', '，', '、', ';', '；'])
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .filter(|s| seen.insert(s.to_lowercase()))

@@ -57,10 +57,15 @@ impl App {
             services.text.additional_target.as_deref(),
             services.text.asr_only,
         )?;
+        let task_context = self
+            .translation
+            .context_for_active(&services.source_language, &services.target_language);
         self.owner = Some(TranslationSessionOwner::Plugin(binding.owner.clone()));
         self.start = Some(context.call(
             "translation.start",
-            json!(TranslationTask::text(text, languages, Some(binding))),
+            json!(
+                TranslationTask::text(text, languages, Some(binding)).with_context(task_context)
+            ),
         ));
         Ok(())
     }

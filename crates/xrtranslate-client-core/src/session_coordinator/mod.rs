@@ -15,3 +15,4 @@ pub use result::*;
 pub use subscriber::*;
 pub use text_result::*;
 pub use xrtranslate_plugin::translation::AudioSourceFilter;
+pub use xrtranslate_prompt::{ContextFacts, PromptTurn, SurroundingSource, TaskContext};
