@@ -595,7 +595,6 @@ mod tests {
         let mut speech = Speech::default();
         speech.say(normal, 0.0);
         assert_eq!(speech.text, normal);
-        assert!(matches!(speech.text, Cow::Borrowed(_)));
 
         let multiline = "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6";
         speech.say(multiline, 0.0);

@@ -636,46 +636,25 @@ fn entry_parts(
             .map(|(_, text)| format_message_segment(text, settings)),
         settings.format_mode,
     );
-    // Classify the original before decoration, so a same-language translation
-    // does not suddenly become a second bilingual line just because of a suffix.
-    let original = if !source.is_empty()
-        && !matches!(
-            settings.format_mode,
-            OscFormatMode::TargetOnly | OscFormatMode::SourceOnly
-        )
-    {
-        if target.is_empty() {
-            Some(0)
-        } else if source != target {
-            Some(
-                if settings.format_mode == OscFormatMode::BilingualTargetFirst {
-                    texts.len() - 1
-                } else {
-                    0
-                },
-            )
-        } else {
-            None
-        }
-    } else {
-        None
+    // Keep the primary segments aligned with the displayed parts before
+    // assigning the explicit language of each additional translation.
+    let original = match settings.format_mode {
+        _ if source.is_empty() => None,
+        OscFormatMode::SourceOnly => Some(0),
+        OscFormatMode::TargetOnly => None,
+        _ if target.is_empty() => Some(0),
+        _ if source == target => None,
+        OscFormatMode::BilingualTargetFirst => Some(texts.len() - 1),
+        OscFormatMode::BilingualSourceFirst | OscFormatMode::Inline => Some(0),
     };
     let mut extra_languages = entry
         .additional_translations
         .iter()
         .filter(|(_, text)| !sanitize_chatbox_segment(text).is_empty())
         .map(|(lang, _)| lang.as_str());
-    let first_target_index = match settings.format_mode {
-        OscFormatMode::SourceOnly => None,
-        OscFormatMode::TargetOnly | OscFormatMode::BilingualTargetFirst => Some(0),
-        OscFormatMode::BilingualSourceFirst | OscFormatMode::Inline => {
-            if original == Some(0) {
-                Some(1)
-            } else {
-                Some(0)
-            }
-        }
-    };
+    let first_target_index = (settings.format_mode != OscFormatMode::SourceOnly
+        && !target.is_empty())
+    .then_some(usize::from(original == Some(0)));
     for (index, text) in texts.iter_mut().enumerate() {
         let explicit_language = if Some(index) == original || first_target_index == Some(index) {
             None
@@ -970,18 +949,31 @@ mod tests {
     }
 
     #[test]
-    fn microphone_suffix_is_literal_and_only_decorates_translations_in_all_layouts() {
+    fn microphone_tails_follow_the_language_of_each_visible_segment() {
         let now = Instant::now();
         let mut message = caption(now, "Hello.");
         message.source = "你好".into();
         message.additional_translations = vec![("ja".into(), "こんにちは".into())];
+        let mut settings = OscSettings {
+            microphone_suffix_enabled: true,
+            microphone_language_suffixes: [
+                ("zh".into(), " 喵。".into()),
+                ("en".into(), " nya".into()),
+                ("ja".into(), " にゃ".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
         for separator in [OscMessageSeparator::NewLine, OscMessageSeparator::Space] {
+            settings.message_separator = separator;
             for mode in [
+                OscFormatMode::SourceOnly,
                 OscFormatMode::TargetOnly,
                 OscFormatMode::Inline,
                 OscFormatMode::BilingualSourceFirst,
                 OscFormatMode::BilingualTargetFirst,
             ] {
+                settings.format_mode = mode;
                 for source in [
                     OscInputSource::Microphone,
                     OscInputSource::SystemAudio,
@@ -989,50 +981,40 @@ mod tests {
                     OscInputSource::Unknown,
                 ] {
                     message.source_kind = source;
-                    let mut settings = OscSettings {
-                        microphone_suffix_enabled: true,
-                        microphone_suffix: " 喵。".into(),
-                        message_separator: separator,
-                        format_mode: mode,
-                        ..Default::default()
-                    };
-                    for _ in 0..2 {
-                        let text = build_chatbox_text(
-                            std::slice::from_ref(&message),
-                            &[],
-                            None,
-                            &settings,
-                            &SystemMetrics::default(),
-                            &LyricsText::default(),
-                        );
-                        if source == OscInputSource::Microphone {
-                            assert!(
-                                text.contains("Hello 喵。"),
-                                "{mode:?} / {separator:?}: {text}"
-                            );
-                            assert!(text.contains("こんにちは 喵。"));
-                            assert_eq!(text.matches(" 喵。").count(), 2);
-                            assert!(!text.contains("你好 喵。"));
-                        } else {
-                            assert!(!text.contains("喵"));
-                        }
-                    }
-                    settings.microphone_suffix_enabled = false;
-                    assert!(
-                        !build_chatbox_text(
-                            std::slice::from_ref(&message),
-                            &[],
-                            None,
-                            &settings,
-                            &SystemMetrics::default(),
-                            &LyricsText::default()
-                        )
-                        .contains("喵")
+                    let text = build_chatbox_text(
+                        std::slice::from_ref(&message),
+                        &[],
+                        None,
+                        &settings,
+                        &SystemMetrics::default(),
+                        &LyricsText::default(),
+                    );
+                    let microphone = source == OscInputSource::Microphone;
+                    assert_eq!(
+                        text.contains("你好 喵。"),
+                        microphone && mode != OscFormatMode::TargetOnly,
+                        "{mode:?} / {separator:?}: {text}"
+                    );
+                    assert_eq!(
+                        text.contains("Hello nya"),
+                        microphone && mode != OscFormatMode::SourceOnly,
+                        "{mode:?} / {separator:?}: {text}"
+                    );
+                    assert_eq!(
+                        text.contains("こんにちは にゃ"),
+                        microphone && mode != OscFormatMode::SourceOnly,
+                        "{mode:?} / {separator:?}: {text}"
                     );
                 }
             }
         }
         assert_eq!(message.translated, "Hello.");
+
+        message.source_kind = OscInputSource::Microphone;
+        message.translated.clear();
+        message.additional_translations[0].1 = "Tokyo".into();
+        settings.format_mode = OscFormatMode::TargetOnly;
+        assert!(render_entry(&message, &settings).ends_with("Tokyo にゃ"));
     }
 
     #[test]
@@ -1074,7 +1056,7 @@ mod tests {
                     &SystemMetrics::default(),
                     &LyricsText::default()
                 ),
-                "🎤 你好"
+                "🎤 你好喵"
             );
             assert!(
                 build_chatbox_text(

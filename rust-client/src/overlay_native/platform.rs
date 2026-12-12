@@ -1,7 +1,7 @@
-//! Native input regions for the shared desktop overlay.
+//! Native windows and input regions for the shared desktop overlay.
 use eframe::egui::{self, Rect};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::Window;
+use winit::{monitor::MonitorHandle, window::Window};
 
 #[cfg(target_os = "linux")]
 fn software_threads() -> &'static str {
@@ -53,18 +53,20 @@ fn software_environment() -> std::io::Result<[(&'static str, &'static str); 5]> 
     ])
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn configure_software_environment(
+pub(crate) fn configure_overlay_command(
     command: &mut std::process::Command,
 ) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
     command
         .env_remove("WAYLAND_DISPLAY")
         .envs(software_environment()?);
+    #[cfg(windows)]
+    let _ = command;
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn validate_software_environment() -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+fn validate_software_environment() -> Result<(), Box<dyn std::error::Error + Send + Sync>>
 {
     if software_environment()?
         .into_iter()
@@ -78,10 +80,94 @@ pub(super) fn validate_software_environment() -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn configure_native_options(
+    mut options: eframe::NativeOptions,
+) -> eframe::Result<eframe::NativeOptions> {
+    validate_software_environment().map_err(eframe::Error::AppCreation)?;
+    // Use XWayland for overlay positioning and stacking. The main window can
+    // keep using native Wayland.
+    use winit::platform::x11::EventLoopBuilderExtX11;
+    options.event_loop_builder = Some(Box::new(|builder| {
+        builder.with_x11();
+    }));
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+    {
+        setup.instance_descriptor.backends = eframe::wgpu::Backends::GL;
+    }
+    Ok(options)
+}
+
+#[cfg(windows)]
+pub(super) fn configure_native_options(
+    options: eframe::NativeOptions,
+) -> eframe::Result<eframe::NativeOptions> {
+    Ok(crate::configure_transparent_wgpu(
+        options,
+        crate::window_backdrop::WindowBackdrop::Transparent,
+    ))
+}
+
+pub(super) fn prepare_overlay_window(
+    context: &eframe::CreationContext<'_>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    #[cfg(target_os = "linux")]
+    {
+        let renderer = context
+            .wgpu_render_state
+            .as_ref()
+            .ok_or("Avatar rendering is unavailable.")?
+            .adapter
+            .get_info();
+        if !renderer.name.to_ascii_lowercase().contains("llvmpipe") {
+            return Err("Software rendering is unavailable.".into());
+        }
+        log::info!("Floating window software renderer: {}", renderer.name);
+    }
+    #[cfg(windows)]
+    crate::window_backdrop::apply(
+        context,
+        crate::window_backdrop::WindowBackdrop::Transparent,
+    )?;
+    Ok(())
+}
+
 #[cfg(windows)]
 pub(super) fn prepare_transparent_viewport(title: &str) -> Result<(), String> {
     Platform::for_viewport(title)?.enable_per_pixel();
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn prepare_transparent_viewport(_: &str) -> Result<(), String> {
+    Ok(())
+}
+
+fn monitor_bounds(monitor: MonitorHandle) -> Rect {
+    let position = monitor.position();
+    let size = monitor.size();
+    Rect::from_min_size(
+        egui::pos2(position.x as f32, position.y as f32),
+        egui::vec2(size.width as f32, size.height as f32),
+    )
+}
+
+pub(super) fn monitor_for_region(window: &Window, region: Rect) -> Option<Rect> {
+    let overlap = |monitor: &Rect| {
+        let intersection = monitor.intersect(region);
+        if intersection.is_positive() {
+            intersection.area()
+        } else {
+            0.0
+        }
+    };
+    let center = region.center();
+    window.available_monitors().map(monitor_bounds).max_by(|a, b| {
+        overlap(a).total_cmp(&overlap(b)).then_with(|| {
+            b.distance_sq_to_pos(center)
+                .total_cmp(&a.distance_sq_to_pos(center))
+        })
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,27 +211,11 @@ impl InputRegion {
         self.platform.exclude_from_capture();
     }
 
-    pub fn monitor_rect(&self) -> Option<Rect> {
+    pub fn set_window_rect(&self, rect: Rect) {
         #[cfg(windows)]
-        {
-            self.platform.monitor_rect()
-        }
-        #[cfg(not(windows))]
-        {
-            None
-        }
-    }
-
-    pub fn set_window_rect(&self, rect: Rect) -> bool {
-        #[cfg(windows)]
-        {
-            self.platform.set_window_rect(rect)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = rect;
-            false
-        }
+        self.platform.set_window_rect(rect);
+        #[cfg(target_os = "linux")]
+        let _ = rect;
     }
 
     pub fn update(&mut self, regions: &[(Rect, f32)], scale: f32) -> Result<(), String> {
@@ -222,14 +292,7 @@ impl InputRegion {
             .current_monitor()
             .or_else(|| window.available_monitors().next());
         let monitor = monitor
-            .map(|monitor| {
-                let position = monitor.position();
-                let size = monitor.size();
-                Rect::from_min_size(
-                    egui::pos2(position.x as f32, position.y as f32),
-                    egui::vec2(size.width as f32, size.height as f32),
-                )
-            })
+            .map(monitor_bounds)
             .unwrap_or(Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1920.0, 1080.0),
@@ -520,26 +583,7 @@ impl Platform {
         Ok(())
     }
 
-    fn monitor_rect(&self) -> Option<Rect> {
-        use windows::Win32::Graphics::Gdi::{
-            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-        };
-        unsafe {
-            let monitor = MonitorFromWindow(self.0, MONITOR_DEFAULTTONEAREST);
-            let mut info = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            GetMonitorInfoW(monitor, &mut info).ok().ok()?;
-            let rect = info.rcMonitor;
-            Some(Rect::from_min_max(
-                egui::pos2(rect.left as f32, rect.top as f32),
-                egui::pos2(rect.right as f32, rect.bottom as f32),
-            ))
-        }
-    }
-
-    fn set_window_rect(&self, rect: Rect) -> bool {
+    fn set_window_rect(&self, rect: Rect) {
         use windows::Win32::UI::WindowsAndMessaging::{
             HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos,
         };
@@ -548,7 +592,7 @@ impl Platform {
         let w = rect.width().round().max(1.0) as i32;
         let h = rect.height().round().max(1.0) as i32;
         unsafe {
-            SetWindowPos(
+            let _ = SetWindowPos(
                 self.0,
                 Some(HWND_TOPMOST),
                 x,
@@ -556,8 +600,7 @@ impl Platform {
                 w,
                 h,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            )
-            .is_ok()
+            );
         }
     }
 

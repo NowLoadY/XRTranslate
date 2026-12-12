@@ -25,13 +25,12 @@ yield to messages and selected lyrics. Their space is included in the preview bu
 The header, message area, microphone tail and footer definitions sit to the right of their
 preview regions. Their rows follow the rendered text height as it wraps or scrolls.
 Open a dropdown to choose its content and edit custom text. Under **Microphone
-tail**, choose **Custom Text** and enter a suffix such as `喵`. It is appended
-verbatim to each microphone translation, including additional target languages;
-original text, system audio and typed messages are unchanged. Select **None** to
-disable it while retaining the saved text. Empty text adds nothing.
+tail**, choose **Custom Text**, add a language and enter a suffix such as `喵`.
+Each original or translated microphone caption uses the suffix for its language.
+The suffix goes before any trailing punctuation. Select **None** to disable the
+tail while retaining the saved text.
 
-The suffix is part of its translation before layout and budgeting, so it shares
-the message's scrolling, priority and expiry. It is not a separate footer.
+The suffix shares its message's text budget, scrolling, priority and expiry.
 In microphone review mode, the prepared preview includes the tail and refreshes
 when its settings change. Explicitly reviewed text retains its existing length
 check and is sent exactly as prepared.

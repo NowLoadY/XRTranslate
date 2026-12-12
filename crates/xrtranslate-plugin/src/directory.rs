@@ -250,20 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn older_plugins_remain_compatible_with_host_updates() {
-        let manifest: Manifest = serde_json::from_value(serde_json::json!({
-            "id":"example", "version":"0.1.0", "min_host_version":"0.4.0",
-            "title":{"en":"Example"}, "executable":"example.exe"
-        }))
-        .unwrap();
-        for host in ["0.4.0", "0.4.1", "0.5.0"] {
-            assert!(require_host(&manifest, host).is_ok());
-        }
-        assert!(require_host(&manifest, "0.3.9").is_err());
-    }
-
-    #[test]
-    fn plugin_release_version_is_optional_metadata() {
+    fn plugin_compatibility_uses_minimum_host_version() {
         let mut manifest: Manifest = serde_json::from_value(serde_json::json!({
             "id":"example", "min_host_version":"0.4.0",
             "title":{"en":"Example"}, "executable":"example.exe"
@@ -276,10 +263,9 @@ mod tests {
                 .get("version")
                 .is_none()
         );
-        for version in ["", "0.1.0", "9.0.0"] {
-            manifest.version = version.into();
-            assert!(require_host(&manifest, "0.4.3").is_ok());
-            assert!(require_host(&manifest, "0.3.9").is_err());
-        }
+        assert!(require_host(&manifest, "0.4.0").is_ok());
+        manifest.version = "9.0.0".into();
+        assert!(require_host(&manifest, "0.5.0").is_ok());
+        assert!(require_host(&manifest, "0.3.9").is_err());
     }
 }

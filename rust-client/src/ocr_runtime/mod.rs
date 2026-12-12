@@ -12,7 +12,7 @@ use xrtranslate_assets::{
     ModelAssetId, ModelAssetsConfig, ModelCapability, ModelFileRole, ModelRuntime,
 };
 use xrtranslate_client_core::screen_text::ScreenTextBlock;
-use xrtranslate_config::{AppConfig, NativeRuntimeBackend, NativeRuntimeSelection, RuntimeLayout};
+use xrtranslate_config::{AppConfig, NativeRuntimeSelection, RuntimeLayout};
 use xrtranslate_supervisor::{FlashAttention, GpuLayers, LlamaServerRole, LlamaServerSpec};
 
 /// A local image-to-text engine. Capture, scheduling and translation stay with
@@ -84,7 +84,16 @@ impl OcrRuntime {
                 spec.parallel_slots = Some(1);
                 spec.flash_attention = Some(FlashAttention::Auto);
                 spec.extra_args.extend(extra_args.iter().map(Into::into));
-                apply_managed_runtime(&mut spec, &layout)?;
+                if let Some(selection) = NativeRuntimeSelection::load(&layout)? {
+                    let options = layout
+                        .resolve_native_runtime_selection(&selection)
+                        .llama_launch_options(spec.mmproj.is_some())?;
+                    if options.cpu_only {
+                        spec.gpu_layers = GpuLayers::None;
+                    }
+                    spec.extra_args.extend(options.arguments);
+                    spec.environment.extend(options.environment);
+                }
                 Engine::Vision(vlm::VisionOcr::load(spec, cancelled)?)
             }
             _ => return Err("This model does not provide a supported OCR runtime.".into()),
@@ -120,55 +129,4 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result<(), String> {
     } else {
         Ok(())
     }
-}
-
-fn apply_managed_runtime(spec: &mut LlamaServerSpec, layout: &RuntimeLayout) -> Result<(), String> {
-    let path = layout.native_runtime_selection_file();
-    if !path.is_file() {
-        return Ok(());
-    }
-    let selection: NativeRuntimeSelection =
-        serde_json::from_slice(&std::fs::read(&path).map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())?;
-    if selection.schema_version != 1 {
-        return Err("The selected OCR runtime needs to be updated in setup.".into());
-    }
-    let runtime = layout.resolve_native_runtime_selection(&selection);
-    match runtime.llama_cpp_backend {
-        Some(NativeRuntimeBackend::Cpu) => {
-            spec.gpu_layers = GpuLayers::None;
-            spec.extra_args.extend([
-                "--device".into(),
-                "none".into(),
-                "--no-mmproj-offload".into(),
-            ]);
-        }
-        Some(NativeRuntimeBackend::Vulkan) => {
-            let device = runtime
-                .vulkan_device
-                .ok_or("Select an OCR graphics device in setup first.")?;
-            spec.environment
-                .push(("GGML_VK_VISIBLE_DEVICES".into(), device.to_string().into()));
-            spec.extra_args
-                .extend(["--device".into(), "Vulkan0".into()]);
-        }
-        _ => {
-            if let Some(directory) = runtime.cuda_bin_dir {
-                let variable = if cfg!(windows) {
-                    "PATH"
-                } else {
-                    "LD_LIBRARY_PATH"
-                };
-                let mut paths = vec![directory];
-                if let Some(existing) = std::env::var_os(variable) {
-                    paths.extend(std::env::split_paths(&existing));
-                }
-                spec.environment.push((
-                    variable.into(),
-                    std::env::join_paths(paths).map_err(|error| error.to_string())?,
-                ));
-            }
-        }
-    }
-    Ok(())
 }

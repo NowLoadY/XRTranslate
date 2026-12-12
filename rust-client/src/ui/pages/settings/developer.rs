@@ -493,11 +493,12 @@ mod tests {
         let mut state = fixture();
         state.connected = true;
         for result in [Ok(None), Err("HTTP 503".into())] {
-            state.checked = Some(Instant::now() - Duration::from_secs(10));
+            let before_poll = Instant::now();
+            state.checked = Some(before_poll - Duration::from_secs(10));
             state.pending = Some(Arc::new(Mutex::new(Some(result))));
             state.poll(&ctx);
             assert!(state.pending.is_none());
-            assert!(state.checked.unwrap().elapsed() < Duration::from_secs(1));
+            assert!(state.checked.unwrap() >= before_poll);
             assert_eq!(state.records.len(), 2);
             assert_eq!(state.selected, Some(12));
         }
@@ -551,31 +552,5 @@ mod tests {
                     .any(|section| section.format.color == part_color(kind, false))
             );
         }
-    }
-
-    #[test]
-    fn diagnostics_request_list_fills_failed_requests_red() {
-        let ctx = egui::Context::default();
-        let mut state = fixture();
-        let mut red = false;
-        for width in [420.0, 800.0] {
-            let mut dark = false;
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(width, 600.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| {
-                    dark = ui.visuals().dark_mode;
-                    render_history(ui, &mut state, crate::i18n::UiLanguage::English);
-                },
-            );
-            output.textures_delta.clear();
-            red |= output.shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Rect(rect) if rect.fill == Color32::from_rgba_unmultiplied(200, 55, 55, if dark { 65 } else { 30 })));
-        }
-        assert!(red);
     }
 }

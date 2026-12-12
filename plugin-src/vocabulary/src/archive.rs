@@ -5,7 +5,7 @@ use xrtranslate_plugin::{Client, Request};
 
 pub struct Archive {
     pub revision: u64,
-    client: Option<Client>,
+    client: Client,
     pending: RefCell<
         Vec<(
             Request,
@@ -17,15 +17,7 @@ impl Archive {
     pub fn new(client: Client) -> Self {
         Self {
             revision: 0,
-            client: Some(client),
-            pending: Default::default(),
-        }
-    }
-    #[cfg(test)]
-    pub fn for_test() -> Self {
-        Self {
-            revision: 0,
-            client: None,
+            client,
             pending: Default::default(),
         }
     }
@@ -38,14 +30,11 @@ impl Archive {
         _: &eframe::egui::Context,
     ) -> vocabulary::Reply {
         let (send, reply) = crossbeam_channel::bounded(1);
-        if let Some(client) = &self.client {
-            self.pending.borrow_mut().push((
-                client.request("bookmarks.query", serde_json::to_value(action).unwrap()),
-                send,
-            ));
-        } else {
-            std::mem::forget(send);
-        }
+        self.pending.borrow_mut().push((
+            self.client
+                .request("bookmarks.query", serde_json::to_value(action).unwrap()),
+            send,
+        ));
         reply
     }
     pub fn poll(&self) {

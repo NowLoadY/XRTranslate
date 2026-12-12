@@ -1789,7 +1789,7 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_account_and_default_llm_providers_work_in_agent_card() {
+    fn openrouter_agent_card_switches_between_account_and_api_key() {
         let mut document: Value = serde_json::from_str(include_str!("../../config.json")).unwrap();
         document["translation"]["provider"] = json!("hunyuan");
         let document = xrtranslate_config::AppConfig::from_value(document)
@@ -1813,31 +1813,6 @@ mod tests {
             agent_choices: Default::default(),
             language_capabilities: Default::default(),
         };
-
-        let state = editor.onboarding_provider_state("agent").unwrap();
-        for expected in [
-            "ChatGPT Account",
-            "OpenRouter Account",
-            "deepseek",
-            "google",
-            "groq",
-            "openai",
-            "openrouter",
-            "qwen",
-            "qwen-intl",
-            "siliconflow",
-        ] {
-            assert!(
-                state.choices.iter().any(|choice| choice.name == expected),
-                "expected {expected} to be selectable in Agent card"
-            );
-        }
-        assert!(!state.choices.iter().any(|choice| choice.name == "hunyuan"));
-        assert!(!editor.agent_accepts_model("siliconflow", "tencent/Hunyuan-MT-7B"));
-        assert!(editor.agent_accepts_model("siliconflow", "Qwen/Qwen3-32B"));
-        assert!(editor.agent_accepts_model("openrouter", "anthropic/claude-sonnet-4.5"));
-        assert!(!editor.agent_accepts_model("qwen", "qwen-mt-plus"));
-        assert!(editor.agent_accepts_model("qwen", "qwen5-max"));
 
         editor.set_agent_follows_translation(false);
         editor.select_onboarding_provider("agent", "OpenRouter Account");

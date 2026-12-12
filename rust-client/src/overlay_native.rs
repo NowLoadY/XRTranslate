@@ -3,8 +3,7 @@ mod composer;
 mod ocr;
 mod platform;
 mod quick;
-#[cfg(target_os = "linux")]
-pub(crate) use platform::configure_software_environment;
+pub(crate) use platform::configure_overlay_command;
 
 use crate::i18n::{UiLanguage, tr};
 use crate::overlay_ipc::{
@@ -24,9 +23,7 @@ const GAP: f32 = 6.0;
 const CORNER: u8 = 16;
 
 pub fn run_native_overlay() -> eframe::Result<()> {
-    #[cfg(target_os = "linux")]
-    platform::validate_software_environment().map_err(eframe::Error::AppCreation)?;
-    let mut options = eframe::NativeOptions {
+    let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITLE)
             .with_inner_size([460.0, 360.0])
@@ -41,42 +38,15 @@ pub fn run_native_overlay() -> eframe::Result<()> {
         persist_window: false,
         ..Default::default()
     };
-    #[cfg(target_os = "linux")]
-    {
-        // XWayland supplies the positioning and stacking needed by a desktop
-        // overlay, while the main application can keep its native Wayland UI.
-        use winit::platform::x11::EventLoopBuilderExtX11;
-        options.event_loop_builder = Some(Box::new(|builder| {
-            builder.with_x11();
-        }));
-        if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
-        {
-            setup.instance_descriptor.backends = eframe::wgpu::Backends::GL;
-        }
-    }
-    #[cfg(windows)]
-    {
-        options = crate::configure_transparent_wgpu(
-            options,
-            crate::window_backdrop::WindowBackdrop::Transparent,
-        );
-    }
     eframe::run_native(
         "XRTranslate Floating Window",
-        options,
+        platform::configure_native_options(options)?,
         Box::new(|context| {
             let graphics = context
                 .wgpu_render_state
                 .as_ref()
                 .ok_or("Avatar rendering is unavailable.")?;
-            #[cfg(target_os = "linux")]
-            {
-                let renderer = graphics.adapter.get_info();
-                if !renderer.name.to_ascii_lowercase().contains("llvmpipe") {
-                    return Err("Software rendering is unavailable.".into());
-                }
-                log::info!("Floating window software renderer: {}", renderer.name);
-            }
+            platform::prepare_overlay_window(context)?;
             avatar::install_lightweight(
                 &graphics.device,
                 graphics.target_format,
@@ -99,11 +69,6 @@ pub fn run_native_overlay() -> eframe::Result<()> {
                 style.visuals.hyperlink_color = theme::text_strong();
             });
             egui_extras::install_image_loaders(&context.egui_ctx);
-            #[cfg(windows)]
-            crate::window_backdrop::apply(
-                context,
-                crate::window_backdrop::WindowBackdrop::Transparent,
-            )?;
             let window = context
                 .winit_window()
                 .ok_or("Unable to open the floating window.")?;
@@ -744,7 +709,6 @@ impl OverlayWindow {
                 let child_scale = ui.ctx().pixels_per_point();
                 let actual = ui.ctx().input(|input| input.viewport().inner_rect);
                 close_requested = ui.ctx().input(|input| input.viewport().close_requested());
-                #[cfg(windows)]
                 if !result.shown
                     && platform::prepare_transparent_viewport(tr(language, "Translation")).is_err()
                 {
@@ -1054,6 +1018,7 @@ impl eframe::App for OverlayWindow {
                 ui.ctx(),
                 initial,
                 full_work,
+                window,
                 self.language,
                 ocr_busy,
                 self.controls.ocr_always_show,

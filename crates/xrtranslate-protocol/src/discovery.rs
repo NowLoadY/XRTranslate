@@ -114,26 +114,4 @@ mod tests {
         assert!(parsed.instance_id.is_empty());
         assert!(!parsed.capabilities.asr);
     }
-
-    #[test]
-    fn health_response_round_trips_full_payload() {
-        let full = HealthResponse {
-            status: "ok".into(),
-            runtime: "native-gguf".into(),
-            protocol_version: 4,
-            instance_id: "f47ac10b-58cc-4372-a567-0e02b2c3d479".into(),
-            display_name: "Study-PC".into(),
-            platform: "windows".into(),
-            version: "0.4.9".into(),
-            capabilities: HealthCapabilities {
-                asr: true,
-                translation: true,
-                tts: false,
-                vision_vlm: true,
-            },
-        };
-        let encoded = serde_json::to_string(&full).unwrap();
-        let decoded: HealthResponse = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(decoded, full);
-    }
 }

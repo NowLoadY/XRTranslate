@@ -108,7 +108,7 @@ mod tests {
 
     fn row(id: u64, top: f32, height: f32) -> Row {
         Row {
-            id: egui::Id::new(id),
+            id: egui::Id::unique(id),
             top,
             height,
         }

@@ -65,7 +65,10 @@ fn music_and_selected_moods_have_distinct_animated_personalities() {
         (PetMood::Shy, Scene::Shy),
         (PetMood::Sleepy, Scene::Sleepy),
     ] {
-        let settings = PetSettings { mood };
+        let settings = PetSettings {
+            mood,
+            ..Default::default()
+        };
         let first = pet.frame(settings, activity, now, 0).full;
         let frames = (1..12)
             .map(|tick| {

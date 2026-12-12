@@ -80,8 +80,7 @@ impl OverlayManager {
 
     fn spawn(&mut self) -> std::io::Result<()> {
         let mut command = Command::new(std::env::current_exe()?);
-        #[cfg(target_os = "linux")]
-        crate::overlay_native::configure_software_environment(&mut command)?;
+        crate::overlay_native::configure_overlay_command(&mut command)?;
         let mut child = crate::child_process::hide_console(&mut command)
             .arg("--overlay")
             .stdin(Stdio::piped())

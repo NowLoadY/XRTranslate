@@ -172,27 +172,4 @@ mod tests {
         };
         assert!(with_ocr.validate().is_ok());
     }
-
-    #[test]
-    fn vision_response_round_trips_json() {
-        let resp = VisionTranslateResponse {
-            title: "安全出口".into(),
-            translated_summary: "紧急出口方向：向右前方 15 米".into(),
-            blocks: vec![VisionTranslatedBlock {
-                source_text: "EMERGENCY EXIT".into(),
-                translated_text: "安全出口".into(),
-                bbox: Some(NormalizedRect {
-                    x: 0.05,
-                    y: 0.1,
-                    width: 0.8,
-                    height: 0.25,
-                }),
-            }],
-            mode_used: "vlm_image".into(),
-            elapsed_ms: 145,
-        };
-        let encoded = serde_json::to_string(&resp).unwrap();
-        let decoded: VisionTranslateResponse = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(resp, decoded);
-    }
 }

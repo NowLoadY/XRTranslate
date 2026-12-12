@@ -53,6 +53,7 @@ impl OcrWindow {
         ctx: &egui::Context,
         initial: Rect,
         work_area: Rect,
+        window: &winit::window::Window,
         language: UiLanguage,
         busy: bool,
         always_show: bool,
@@ -80,6 +81,7 @@ impl OcrWindow {
                     desired,
                     initial,
                     work_area,
+                    window,
                     language,
                     always_show,
                     blocks,
@@ -105,6 +107,7 @@ impl OcrWindow {
         desired: Rect,
         initial: Rect,
         work_area: Rect,
+        window: &winit::window::Window,
         language: UiLanguage,
         always_show: bool,
         blocks: &[ScreenTextBlock],
@@ -183,24 +186,18 @@ impl OcrWindow {
                     self.fullscreen = false;
                     self.saved_region_geometry.take().unwrap_or(initial)
                 } else {
-                    self.saved_region_geometry = self.geometry;
+                    let region = actual.map_or(desired, |rect| rect * scale);
+                    self.saved_region_geometry = Some(region);
                     self.fullscreen = true;
-                    self.input
-                        .as_ref()
-                        .and_then(|input| input.monitor_rect())
-                        .unwrap_or(work_area)
+                    platform::monitor_for_region(window, region).unwrap_or(work_area)
                 };
                 self.geometry = Some(target);
-                if self
-                    .input
-                    .as_ref()
-                    .is_some_and(|input| input.set_window_rect(target))
-                {
-                    self.shown = true;
-                } else {
-                    self.shown = false;
-                }
+                self.shown = false;
+                self.input.as_ref().unwrap().set_window_rect(target);
+                // The next frame places or confirms the new rectangle before
+                // reporting a stable capture region.
                 ui.ctx().request_repaint();
+                return Ok(());
             }
             FrameAction::ToggleAlwaysShow => {
                 self.expanded_anchor = None;

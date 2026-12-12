@@ -312,29 +312,23 @@ mod tests {
     #[test]
     #[ignore = "requires local FireRedPunc ONNX files via FIRERED_PUNC_DIR"]
     fn firered_punc_real_onnx_fixture_smoke() {
-        let dir = PathBuf::from(
-            std::env::var_os("FIRERED_PUNC_DIR").expect("FIRERED_PUNC_DIR"),
-        );
+        let dir = PathBuf::from(std::env::var_os("FIRERED_PUNC_DIR").expect("FIRERED_PUNC_DIR"));
         let mut punc = firered_punc::FireRedPunc::load(
             &dir.join("punc.q8w.onnx"),
             &dir.join("punc_tokenizer.json"),
             &dir.join("punc_out_dict"),
         )
         .unwrap();
-        for sample in [
-            "<sil>",
-            "HELLO MY NAME IS DANNY",
-            "HOW ARE YOU",
-            "DO YOU LIKE PLAYING BASKETBALL",
-            "FEW COUNTRIES IN EUROPE THAT ALLOW DONORS TO RETAIN THEIR ANONYMITY FROM THE FIRST OF OCTOBER A NEW LAW WILL REDUCE THE NUMBER OF WOMEN WHO CAN BE IMPREGNATED USING",
-            "ONE SPERM DONOR DOWN FROM TWENTY FIVE TO TWELVE IT WILL ALSO REQUIRE SPERM BANKS AND FERTILITY CLINICS TO ACT MORE QUICKLY AND STOP THE USE OF SPERM",
-            "THAT COULD PASS ON AN INHERITABLE DISEASE AS SOON AS A SUSPICION IS RAISED",
-            "THE STRONG EMPHASIS ON EDUCATIONAL ACHIEVEMENT IN CHINA JAPAN AND OTHER PARTS OF SOUTHEAST ASIA MAY BECOMING AT A HEAVY PRICE RESEARCHERS",
-            "今天天气真好我们一起去公园散步吧好不好",
-        ] {
-            let out = punc.restore(sample).unwrap();
-            eprintln!("IN : {sample}\nOUT: {out}\n");
-        }
+        assert!(punc.restore("<sil>").unwrap().is_empty());
+
+        let english = punc.restore("<en> HOW ARE YOU <eos>").unwrap();
+        assert_eq!(english.trim_end_matches(['.', '?', '!']), "How are you");
+        assert!(english.ends_with(['.', '?', '!']), "{english}");
+
+        let chinese = punc.restore("今天天气真好我们一起去公园散步吧").unwrap();
+        let words: String = chinese.chars().filter(|ch| ch.is_alphanumeric()).collect();
+        assert_eq!(words, "今天天气真好我们一起去公园散步吧");
+        assert!(chinese.ends_with(['。', '？', '！']), "{chinese}");
     }
 
     /// Set SENSEVOICE_TEST_DIR to a models root containing SenseVoiceSmall-INT8-ONNX and test WAVs.
@@ -345,6 +339,11 @@ mod tests {
 
         let root =
             PathBuf::from(std::env::var_os("SENSEVOICE_TEST_DIR").expect("SENSEVOICE_TEST_DIR"));
+        let assets = ModelAssetsConfig::with_directory_overrides(Some(root.clone()), None, None)
+            .resolve_selected(".");
+        let adapter =
+            SherpaOfflineAsrAdapter::new(assets.asset(ModelAssetId::SenseVoiceSmallInt8Onnx))
+                .unwrap();
         for code in ["en", "zh", "ja"] {
             let wave = sherpa_onnx::Wave::read(root.join(format!("{code}.wav")).to_str().unwrap())
                 .unwrap();
@@ -354,20 +353,13 @@ mod tests {
                 .iter()
                 .flat_map(|sample| ((*sample * 32767.0) as i16).to_le_bytes())
                 .collect::<Vec<_>>();
-            let assets =
-                ModelAssetsConfig::with_directory_overrides(Some(root.clone()), None, None)
-                    .resolve_selected(".");
-            let adapter =
-                SherpaOfflineAsrAdapter::new(assets.asset(ModelAssetId::SenseVoiceSmallInt8Onnx))
-                    .unwrap();
             let language = SupportedLanguage::from_code(code).unwrap();
             let result = adapter
                 .transcribe_pcm16(&pcm, Some(language.name()))
                 .await
                 .unwrap();
-            assert!(!result.text.trim().is_empty());
+            assert!(!result.text.trim().is_empty(), "missing {code} transcript");
             assert_eq!(result.language.as_deref(), Some(code));
-            eprintln!("SenseVoice {code}: {}", result.text);
 
             let by_code = adapter.transcribe_pcm16(&pcm, Some(code)).await.unwrap();
             assert_eq!(by_code.text, result.text);

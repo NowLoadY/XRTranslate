@@ -21,11 +21,11 @@ use xrtranslate_assets::{
 };
 use xrtranslate_config::{
     AppConfig, AsrPromptMode, LocalModelRuntimeConfig, NativeModelRouteConfig,
-    NativeRuntimeBackend, NativeRuntimeSelection, ResolvedNativeRuntimeSelection, RuntimeLayout,
+    NativeRuntimeBackend, NativeRuntimeSelection, ResolvedNativeRuntimeSelection,
 };
 use xrtranslate_inference::{InferenceError, ReqwestClient, TranslationAdapter};
 use xrtranslate_supervisor::{
-    FlashAttention, LlamaServerEndpoint, LlamaServerRole, LlamaServerSpec,
+    FlashAttention, GpuLayers, LlamaServerEndpoint, LlamaServerRole, LlamaServerSpec,
 };
 
 use asr::AsrProfile;
@@ -92,7 +92,8 @@ impl NativeProviderPlan {
         let runtime_layout = config.runtime_layout(project_root);
         route.llama_server_path =
             runtime_layout.resolve_llama_server_path(&route.llama_server_path);
-        let native_runtime = load_native_runtime_selection(&runtime_layout)?;
+        let native_runtime = NativeRuntimeSelection::load(&runtime_layout)?
+            .map(|selection| runtime_layout.resolve_native_runtime_selection(&selection));
         let asr_profile = AsrProfile::registered(&route.asr)
             .ok_or_else(|| format!("unsupported ASR provider {:?}", route.asr.provider))?;
         let translation_profile =
@@ -531,75 +532,16 @@ impl NativeProviderPlan {
             spec.extra_args.push(OsString::from(arg));
         }
         apply_model_runtime(&mut spec, settings)?;
-        apply_managed_runtime_environment(&mut spec, self.native_runtime.as_ref())?;
+        if let Some(runtime) = &self.native_runtime {
+            let options = runtime.llama_launch_options(spec.mmproj.is_some())?;
+            if options.cpu_only {
+                spec.gpu_layers = GpuLayers::None;
+            }
+            spec.extra_args.extend(options.arguments);
+            spec.environment.extend(options.environment);
+        }
         Ok(spec)
     }
-}
-
-fn load_native_runtime_selection(
-    layout: &RuntimeLayout,
-) -> Result<Option<ResolvedNativeRuntimeSelection>, String> {
-    let path = layout.native_runtime_selection_file();
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let selection: NativeRuntimeSelection = serde_json::from_slice(
-        &std::fs::read(&path)
-            .map_err(|error| format!("cannot read {}: {error}", path.display()))?,
-    )
-    .map_err(|error| format!("invalid {}: {error}", path.display()))?;
-    if selection.schema_version != 1 {
-        return Err(format!(
-            "unsupported native runtime marker schema {} in {}",
-            selection.schema_version,
-            path.display()
-        ));
-    }
-    Ok(Some(layout.resolve_native_runtime_selection(&selection)))
-}
-
-fn apply_managed_runtime_environment(
-    spec: &mut LlamaServerSpec,
-    runtime: Option<&ResolvedNativeRuntimeSelection>,
-) -> Result<(), String> {
-    let Some(runtime) = runtime else {
-        return Ok(());
-    };
-    if runtime.llama_cpp_backend == Some(NativeRuntimeBackend::Cpu) {
-        spec.gpu_layers = xrtranslate_supervisor::GpuLayers::None;
-        spec.extra_args.extend(["--device".into(), "none".into()]);
-        if spec.mmproj.is_some() {
-            spec.extra_args.push("--no-mmproj-offload".into());
-        }
-        return Ok(());
-    }
-    if runtime.llama_cpp_backend == Some(NativeRuntimeBackend::Vulkan) {
-        let device = runtime
-            .vulkan_device
-            .ok_or("Managed Vulkan runtime has no selected GPU; run hardware detection again.")?;
-        spec.environment
-            .push(("GGML_VK_VISIBLE_DEVICES".into(), device.to_string().into()));
-        // A required device makes llama.cpp fail clearly if the driver changes;
-        // it must not silently run a GPU model on CPU. The visible list has one GPU.
-        spec.extra_args
-            .extend(["--device".into(), "Vulkan0".into()]);
-        return Ok(());
-    }
-    let Some(cuda_directory) = runtime.cuda_bin_dir.as_ref() else {
-        return Ok(());
-    };
-    #[cfg(windows)]
-    let variable = "PATH";
-    #[cfg(not(windows))]
-    let variable = "LD_LIBRARY_PATH";
-    let mut paths = vec![cuda_directory.clone()];
-    if let Some(existing) = std::env::var_os(variable) {
-        paths.extend(std::env::split_paths(&existing));
-    }
-    let joined = std::env::join_paths(paths)
-        .map_err(|error| format!("cannot build managed CUDA {variable}: {error}"))?;
-    spec.environment.push((OsString::from(variable), joined));
-    Ok(())
 }
 
 fn model_file(

@@ -76,6 +76,11 @@ fn attach_foreground_parent(dialog: rfd::FileDialog) -> rfd::FileDialog {
     }
 }
 
+#[cfg(not(any(windows, target_os = "android")))]
+fn attach_foreground_parent(dialog: rfd::FileDialog) -> rfd::FileDialog {
+    dialog
+}
+
 pub struct FileDialog {
     #[cfg(not(target_os = "android"))]
     native: rfd::FileDialog,
@@ -123,26 +128,29 @@ impl FileDialog {
     pub fn start_pick(self) -> FileRequest {
         #[cfg(not(target_os = "android"))]
         {
-            #[cfg(windows)]
-            let native = attach_foreground_parent(self.native);
-            #[cfg(not(windows))]
-            let native = self.native;
-            let (sender, receiver) = mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = sender.send(Ok(native.pick_file()));
-                if let Some(context) = CONTEXT.lock().unwrap().as_ref() {
-                    context.request_repaint();
-                }
-            });
-            FileRequest {
-                receiver: Arc::new(Mutex::new(receiver)),
-            }
+            self.start_desktop_pick(rfd::FileDialog::pick_file)
         }
         #[cfg(target_os = "android")]
         {
             bridge::start(self, false)
         }
     }
+
+    #[cfg(not(target_os = "android"))]
+    fn start_desktop_pick(self, pick: fn(rfd::FileDialog) -> Option<PathBuf>) -> FileRequest {
+        let native = attach_foreground_parent(self.native);
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(Ok(pick(native)));
+            if let Some(context) = CONTEXT.lock().unwrap().as_ref() {
+                context.request_repaint();
+            }
+        });
+        FileRequest {
+            receiver: Arc::new(Mutex::new(receiver)),
+        }
+    }
+
     pub fn pick_file(self, context: &egui::Context, key: &str, requested: bool) -> Option<PathBuf> {
         let id = egui::Id::unique(key);
         let mut pending = context.data(|data| data.get_temp::<FileRequest>(id));
@@ -181,10 +189,7 @@ impl FileDialog {
             let id = egui::Id::unique(key);
             if requested && !context.data(|data| data.get_temp::<bool>(id).unwrap_or(false)) {
                 context.data_mut(|data| data.insert_temp(id, true));
-                #[cfg(windows)]
                 let native = attach_foreground_parent(self.native);
-                #[cfg(not(windows))]
-                let native = self.native;
                 let context = context.clone();
                 std::thread::spawn(move || {
                     let paths = native.pick_files();
@@ -215,10 +220,8 @@ impl FileDialog {
     ) -> Result<(), String> {
         #[cfg(target_os = "android")]
         let request = bridge::start(self, true);
-        #[cfg(windows)]
+        #[cfg(not(target_os = "android"))]
         let native = attach_foreground_parent(self.native);
-        #[cfg(all(not(target_os = "android"), not(windows)))]
-        let native = self.native;
         std::thread::Builder::new()
             .name("document-export".into())
             .spawn(move || {
@@ -257,21 +260,12 @@ impl FileDialog {
     }
     #[cfg(any(windows, target_os = "linux"))]
     pub fn save_path(self) -> Option<PathBuf> {
-        self.native.save_file()
+        attach_foreground_parent(self.native).save_file()
     }
 
     #[cfg(any(windows, target_os = "linux"))]
     pub fn start_pick_folder(self) -> FileRequest {
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = sender.send(Ok(self.native.pick_folder()));
-            if let Some(context) = CONTEXT.lock().unwrap().as_ref() {
-                context.request_repaint();
-            }
-        });
-        FileRequest {
-            receiver: Arc::new(Mutex::new(receiver)),
-        }
+        self.start_desktop_pick(rfd::FileDialog::pick_folder)
     }
 }
 

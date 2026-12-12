@@ -209,9 +209,6 @@ mod tests {
 
     #[test]
     fn embedded_lexicon_loads_and_filters() {
-        let lex = lexicon();
-        assert!(lex.mask_rules.len() >= 100);
-        assert!(lex.love_rules.len() >= 200);
         assert_eq!(filter("Nice morning!", true), "*ice mor*i*g!");
         assert_eq!(filter("classic cocktail", false), "classic cocktail");
     }

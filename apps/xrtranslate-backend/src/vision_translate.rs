@@ -451,10 +451,14 @@ mod tests {
         let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
             .await
             .unwrap();
-        let parsed: VisionTranslateResponse = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(parsed.mode_used, "vlm_image");
-        assert_eq!(parsed.title, "安全出口");
-        assert_eq!(parsed.blocks.len(), 1);
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["mode_used"], "vlm_image");
+        assert_eq!(body["title"], "安全出口");
+        assert_eq!(body["translated_summary"], "紧急出口在右侧通道");
+        assert_eq!(
+            body["blocks"],
+            json!([{"source_text": "EMERGENCY EXIT", "translated_text": "安全出口"}])
+        );
         server.abort();
     }
 
@@ -495,11 +499,19 @@ mod tests {
         let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
             .await
             .unwrap();
-        let parsed: VisionTranslateResponse = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(parsed.mode_used, "ocr_text_mt");
-        assert_eq!(parsed.blocks.len(), 2);
-        assert_eq!(parsed.blocks[0].translated_text, "禁止拍照");
-        assert_eq!(parsed.blocks[0].bbox, Some(bbox));
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["mode_used"], "ocr_text_mt");
+        assert_eq!(
+            body["blocks"],
+            json!([
+                {
+                    "source_text": "NO PHOTOS",
+                    "translated_text": "禁止拍照",
+                    "bbox": {"x": 0.12, "y": 0.25, "width": 0.5, "height": 0.14}
+                },
+                {"source_text": "NO FLASH", "translated_text": "请关闭闪光灯"}
+            ])
+        );
         server.abort();
     }
 }

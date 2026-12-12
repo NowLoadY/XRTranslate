@@ -135,7 +135,7 @@ fn dropdowns_follow_rendered_rows_at_narrow_and_wide_widths() {
 }
 
 #[test]
-fn suffix_dropdown_enables_and_edits_literal_text() {
+fn suffix_dropdown_edits_the_selected_language() {
     let ctx = egui::Context::default();
     let mut settings = OscSettings::default();
     let preview = ChatboxPreview::default();
@@ -149,7 +149,9 @@ fn suffix_dropdown_enables_and_edits_literal_text() {
     let shapes = click(&ctx, &mut settings, &preview, custom);
     assert!(settings.microphone_suffix_enabled);
     assert!(egui::Popup::is_any_open(&ctx));
-    let input = bounds(&shapes, "喵").center();
+    let add_chinese = bounds(&shapes, "+ Chinese").center();
+    let shapes = click(&ctx, &mut settings, &preview, add_chinese);
+    let input = bounds(&shapes, " 喵").center();
     click(&ctx, &mut settings, &preview, input);
     assert!(egui::Popup::is_any_open(&ctx));
     frame(
@@ -159,7 +161,13 @@ fn suffix_dropdown_enables_and_edits_literal_text() {
         &preview,
         vec![egui::Event::Text(" 喵。".into())],
     );
-    assert_eq!(settings.microphone_suffix, " 喵。");
+    assert_eq!(
+        settings
+            .microphone_language_suffixes
+            .get("zh")
+            .map(String::as_str),
+        Some(" 喵。")
+    );
 }
 
 #[test]

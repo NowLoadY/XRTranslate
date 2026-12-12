@@ -773,8 +773,42 @@ mod tests {
         task::{MediaTask, SubtitleMode},
     };
 
+    fn rendered_text(
+        ctx: &egui::Context,
+        controller: &mut MediaController,
+        optimizing: bool,
+    ) -> Vec<String> {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                render_subtitles_card(
+                    controller,
+                    crate::i18n::UiLanguage::English,
+                    optimizing,
+                    false,
+                    false,
+                    ui,
+                )
+            },
+        );
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
-    fn long_rows_turn_red_and_follow_limit_and_draft_changes_without_a_model() {
+    fn subtitle_limit_warning_follows_the_displayed_draft() {
         let storage = tempfile::tempdir().unwrap();
         let mut controller = MediaController::open(storage.path().into(), None);
         controller.backend = None;
@@ -796,40 +830,15 @@ mod tests {
         )
         .unwrap();
         let ctx = egui::Context::default();
-        let render = |controller: &mut MediaController, optimizing| {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(700.0, 600.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| {
-                    render_subtitles_card(
-                        controller,
-                        crate::i18n::UiLanguage::English,
-                        optimizing,
-                        true,
-                        true,
-                        ui,
-                    )
-                },
-            );
-            output.textures_delta.clear();
-            output.shapes.iter().any(|shape| {
-                matches!(&shape.shape,
-                    egui::Shape::Rect(rect) if rect.stroke.color == crate::ui::theme::danger()
-                )
-            })
-        };
-        assert!(render(&mut controller, false));
+        let warning = "32/20".to_owned();
+        assert!(rendered_text(&ctx, &mut controller, false).contains(&warning));
         controller.store.tasks[0].subtitle_char_limit = 200;
-        assert!(!render(&mut controller, false));
+        let relaxed_limit = rendered_text(&ctx, &mut controller, false);
+        assert!(!relaxed_limit.iter().any(|text| text.starts_with("32/")));
         controller.store.tasks[0].subtitle_char_limit = 20;
         controller.begin_subtitle_edit("srt_0", SubtitleField::Original);
         controller.subtitle_edit.as_mut().unwrap().cue.original_text = "Short.".into();
-        assert!(!render(&mut controller, false));
+        assert!(rendered_text(&ctx, &mut controller, false).contains(&"6 / 20".to_owned()));
         controller.subtitle_edit = None;
         let base = controller.subtitles.clone();
         let mut draft = base.clone();
@@ -847,12 +856,11 @@ mod tests {
             records: Vec::new(),
             trials: Vec::new(),
         });
+        let preview = rendered_text(&ctx, &mut controller, true);
+        assert!(preview.contains(&"Short.".to_owned()));
+        assert!(!preview.contains(&warning));
         assert!(
-            !render(&mut controller, true),
-            "render the optimized draft during the run"
-        );
-        assert!(
-            render(&mut controller, false),
+            rendered_text(&ctx, &mut controller, false).contains(&warning),
             "return to the published document when optimization stops"
         );
         assert_eq!(
@@ -875,7 +883,7 @@ mod tests {
             .unwrap()],
         );
         controller.last_manual_scroll = Some(std::time::Instant::now());
-        render(&mut controller, true);
+        rendered_text(&ctx, &mut controller, true);
         assert_eq!(
             ui_director::egui::feedback::reveal_target(&ctx),
             None,
@@ -917,43 +925,22 @@ mod tests {
         timeline.set_translation("srt_0", "短句。".into(), "en", "zh");
         controller.subtitles = timeline;
         let ctx = egui::Context::default();
-        let has_danger_border = |controller: &mut MediaController| {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(700.0, 600.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| {
-                    render_subtitles_card(
-                        controller,
-                        crate::i18n::UiLanguage::English,
-                        false,
-                        false,
-                        false,
-                        ui,
-                    )
-                },
-            );
-            output.textures_delta.clear();
-            output.shapes.iter().any(|shape| {
-                matches!(
-                    &shape.shape,
-                    egui::Shape::Rect(rect) if rect.stroke.color == crate::ui::theme::danger()
-                )
-            })
-        };
-
-        assert!(has_danger_border(&mut controller));
+        let short = "Short line.".to_owned();
+        let long = "An intentionally overlong subtitle line for filtering.".to_owned();
+        let all = rendered_text(&ctx, &mut controller, false);
+        assert!(all.contains(&short) && all.contains(&long));
         controller.subtitle_search = "短句".into();
-        assert!(!has_danger_border(&mut controller));
+        let searched = rendered_text(&ctx, &mut controller, false);
+        assert!(searched.contains(&short));
+        assert!(!searched.contains(&long));
         controller.subtitle_search.clear();
         controller.subtitle_filter = SubtitleFilter::TooLong;
-        assert!(has_danger_border(&mut controller));
+        let filtered = rendered_text(&ctx, &mut controller, false);
+        assert!(filtered.contains(&long));
+        assert!(!filtered.contains(&short));
         controller.subtitle_search = "nonexistent phrase".into();
-        assert!(!has_danger_border(&mut controller));
+        let empty = rendered_text(&ctx, &mut controller, false);
+        assert!(empty.contains(&"No matching subtitles".to_owned()));
         assert_eq!(controller.subtitles.count(), 2);
     }
 }

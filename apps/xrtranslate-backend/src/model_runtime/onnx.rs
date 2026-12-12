@@ -23,33 +23,13 @@ pub(crate) fn initialize_managed_onnx_runtime(
     config: &AppConfig,
 ) -> Result<(), String> {
     let layout = config.runtime_layout(project_root);
-    let marker_path = layout.native_runtime_selection_file();
-    let marker = marker_path
-        .is_file()
-        .then(|| {
-            serde_json::from_slice::<NativeRuntimeSelection>(
-                &std::fs::read(&marker_path)
-                    .map_err(|error| format!("cannot read {}: {error}", marker_path.display()))?,
-            )
-            .map_err(|error| format!("invalid {}: {error}", marker_path.display()))
-        })
-        .transpose()?;
-    if marker
-        .as_ref()
-        .is_some_and(|marker| marker.schema_version != 1)
-    {
-        return Err(format!(
-            "unsupported native runtime marker schema {}",
-            marker.as_ref().map_or(0, |marker| marker.schema_version)
-        ));
-    }
+    let runtime = NativeRuntimeSelection::load(&layout)?
+        .map(|selection| layout.resolve_native_runtime_selection(&selection));
 
     let requirements = config.runtime_requirements();
     if requirements.onnx_cuda {
-        let resolved = marker
-            .as_ref()
-            .filter(|marker| marker.onnx_backend == Some(NativeRuntimeBackend::Cuda))
-            .map(|marker| layout.resolve_native_runtime_selection(marker))
+        let resolved = runtime
+            .filter(|runtime| runtime.onnx_backend == Some(NativeRuntimeBackend::Cuda))
             .ok_or(
                 "Managed ONNX models require a verified CUDA runtime marker; CPU fallback is disabled.",
             )?;
@@ -73,9 +53,7 @@ pub(crate) fn initialize_managed_onnx_runtime(
         return Ok(());
     }
 
-    let cpu_core = marker
-        .as_ref()
-        .map(|marker| layout.resolve_native_runtime_selection(marker))
+    let cpu_core = runtime
         .and_then(|runtime| runtime.onnx_core_library)
         .filter(|path| path.is_file())
         .unwrap_or_else(|| layout.onnx_cpu_core_library());
@@ -96,11 +74,9 @@ pub(crate) fn runtime_diagnostic(
     };
     let cuda_version = (device == OnnxExecutionDevice::Cuda)
         .then(|| {
-            let path = config
-                .runtime_layout(project_root)
-                .native_runtime_selection_file();
-            serde_json::from_slice::<NativeRuntimeSelection>(&std::fs::read(path).ok()?)
-                .ok()?
+            NativeRuntimeSelection::load(&config.runtime_layout(project_root))
+                .ok()
+                .flatten()?
                 .cuda_version
         })
         .flatten();

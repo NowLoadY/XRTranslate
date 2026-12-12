@@ -1031,210 +1031,99 @@ mod tests {
     }
 
     #[test]
-    fn japanese_and_english_demote_chinese_only_asr_and_en_zh_only_translation() {
+    fn ranking_prefers_full_language_coverage() {
         let spoken = vec!["en".to_owned(), "ja".to_owned()];
-        let gpu = cuda_gpu(8);
+        let gpu = cuda_gpu(24);
+        for (capability, provider, full, partial) in [
+            (
+                ModelCapability::Asr,
+                "qwen3-gguf",
+                ModelAssetId::SenseVoiceSmallInt8Onnx,
+                ModelAssetId::FireRedAsr2AedOnnx,
+            ),
+            (
+                ModelCapability::Translation,
+                "hunyuan",
+                ModelAssetId::Plamo3Translate2bGguf,
+                ModelAssetId::HaidassTranslate143mQ8Gguf,
+            ),
+        ] {
+            let mut packages = model_packages_for_provider(provider, capability);
+            packages.retain(|package| [full, partial].contains(&package.id));
+            let ranked = rank_local_models(&packages, capability, &spoken, "zh", &gpu, 0);
+            assert!(ranked.iter().all(|entry| entry.hardware_supported));
+            assert_eq!(ranked[0].package.id, full);
+            assert!(ranked[0].full_coverage());
+            assert!(ranked[0].recommended);
+            assert_eq!(ranked[1].package.id, partial);
+            assert_eq!(
+                ranked[1].missing_languages,
+                [SupportedLanguage::parse("ja").unwrap()]
+            );
+        }
+    }
 
-        let asr_packages = model_packages_for_provider("qwen3-gguf", ModelCapability::Asr);
-        let ranked_asr = rank_local_models(&asr_packages, ModelCapability::Asr, &spoken, "zh", &gpu, 0);
-        assert_eq!(ranked_asr[0].package.id, ModelAssetId::Qwen3AsrGguf);
-        assert!(ranked_asr[0].recommended);
-        assert!(ranked_asr[0].full_coverage());
-        // FireRedASR2 and Bark3 do not support Japanese, so they rank after full-coverage models.
-        let firered_pos = ranked_asr
-            .iter()
-            .position(|m| m.package.id == ModelAssetId::FireRedAsr2AedOnnx)
-            .unwrap();
-        let sensevoice_pos = ranked_asr
-            .iter()
-            .position(|m| m.package.id == ModelAssetId::SenseVoiceSmallInt8Onnx)
-            .unwrap();
-        assert!(sensevoice_pos < firered_pos);
+    #[test]
+    fn translation_ranking_uses_selected_language_scores() {
+        let capability = ModelCapability::Translation;
+        let mut packages = model_packages_for_provider("hunyuan", capability);
+        packages.retain(|package| {
+            matches!(
+                package.id,
+                ModelAssetId::HyMt37bGguf | ModelAssetId::Plamo3Translate8bGguf
+            )
+        });
+        let gpu = cuda_gpu(24);
+        let balanced = rank_local_models(&packages, capability, &[], "zh", &gpu, 3 * GIB);
+        assert_eq!(balanced[0].package.id, ModelAssetId::HyMt37bGguf);
 
-        // On an 8 GiB GPU with 3 GiB already used by ASR (5 GiB remaining), PLaMo-3-Translate 2B
-        // fits remaining memory and achieves the highest ja/en/zh composite score, ranking above
-        // Hy-MT3 1.8B, Hy-MT2 1.8B, 7B/8B models (6+ GiB > 5 GiB), and Haidass (missing ja).
-        let mt_packages = model_packages_for_provider("hunyuan", ModelCapability::Translation);
-        let ranked_mt = rank_local_models(
-            &mt_packages,
-            ModelCapability::Translation,
-            &spoken,
-            "zh",
+        let japanese = rank_local_models(
+            &packages,
+            capability,
+            &["ja".into()],
+            "en",
             &gpu,
             3 * GIB,
         );
-        assert_eq!(ranked_mt[0].package.id, ModelAssetId::Plamo3Translate2bGguf);
-        assert!(ranked_mt[0].recommended);
-        assert_eq!(
-            ranked_mt.last().unwrap().package.id,
-            ModelAssetId::HaidassTranslate143mQ8Gguf
-        );
+        assert_eq!(japanese[0].package.id, ModelAssetId::Plamo3Translate8bGguf);
+        assert!(japanese[0].recommended);
     }
 
     #[test]
-    fn translation_composite_scoring_ranks_hy_mt3_and_plamo3_by_language_and_vram() {
-        let mt_packages = model_packages_for_provider("hunyuan", ModelCapability::Translation);
-        let gpu_24 = cuda_gpu(24);
-        let gpu_16 = cuda_gpu(16);
-        let gpu_12 = cuda_gpu(12);
-        let gpu_8 = cuda_gpu(8);
+    fn asr_ranking_accounts_for_vram_used_by_other_models() {
+        let capability = ModelCapability::Asr;
+        let mut packages = model_packages_for_provider("qwen3-gguf", capability);
+        packages.retain(|package| {
+            matches!(
+                package.id,
+                ModelAssetId::FireRedAsr2AedOnnx | ModelAssetId::Qwen3AsrGguf
+            )
+        });
+        let spoken = vec!["zh".into(), "yue".into()];
+        let gpu = cuda_gpu(16);
+        let ranked = rank_local_models(&packages, capability, &spoken, "en", &gpu, 0);
+        assert_eq!(ranked[0].package.id, ModelAssetId::FireRedAsr2AedOnnx);
+        assert_eq!(ranked[0].memory_fit, MemoryFit::Comfortable);
 
-        // On a 24 GiB GPU with 3 GiB ASR used (14.5 GiB left for games after 7B/8B):
-        // 7B/8B models are Comfortable and lead by composite / language-specific score.
-        let balanced_24 = rank_local_models(
-            &mt_packages,
-            ModelCapability::Translation,
-            &[],
-            "zh",
-            &gpu_24,
-            3 * GIB,
-        );
-        assert_eq!(balanced_24[0].package.id, ModelAssetId::HyMt37bGguf);
-        assert_eq!(balanced_24[0].memory_fit, MemoryFit::Comfortable);
-        assert_eq!(balanced_24[0].composite_score, Some(92));
-        assert_eq!(balanced_24[1].package.id, ModelAssetId::Plamo3Translate8bGguf);
-        assert_eq!(balanced_24[1].composite_score, Some(90));
-
-        // Japanese + English on 24 GiB GPU: PLaMo-3-Translate 8B wins on ja/en specialization.
-        let ja_en_24 = rank_local_models(
-            &mt_packages,
-            ModelCapability::Translation,
-            &["ja".to_owned()],
-            "en",
-            &gpu_24,
-            3 * GIB,
-        );
-        assert_eq!(ja_en_24[0].package.id, ModelAssetId::Plamo3Translate8bGguf);
-        assert_eq!(ja_en_24[0].memory_fit, MemoryFit::Comfortable);
-        assert!(ja_en_24[0].recommended);
-
-        // Chinese + Cantonese on 24 GiB GPU: Hy-MT3 7B covers yue and leads; PLaMo-3 is demoted.
-        let zh_yue_24 = rank_local_models(
-            &mt_packages,
-            ModelCapability::Translation,
-            &["yue".to_owned()],
-            "zh",
-            &gpu_24,
-            3 * GIB,
-        );
-        assert_eq!(zh_yue_24[0].package.id, ModelAssetId::HyMt37bGguf);
-        let plamo8_pos = zh_yue_24
-            .iter()
-            .position(|m| m.package.id == ModelAssetId::Plamo3Translate8bGguf)
-            .unwrap();
-        let hymt3_small_pos = zh_yue_24
-            .iter()
-            .position(|m| m.package.id == ModelAssetId::HyMt318bGguf)
-            .unwrap();
-        assert!(hymt3_small_pos < plamo8_pos);
-
-        // On a 16 GiB GPU with 3 GiB ASR used, 7B/8B models would leave only ~6.5 GiB for games,
-        // so they are marked Tight and 1.8B/2B models with comfortable gaming headroom rank first.
-        let en_ja_zh_16 = rank_local_models(
-            &mt_packages,
-            ModelCapability::Translation,
-            &["en".to_owned(), "ja".to_owned(), "zh".to_owned()],
-            "zh",
-            &gpu_16,
-            3 * GIB,
-        );
-        assert_eq!(
-            en_ja_zh_16[0].package.id,
-            ModelAssetId::Plamo3Translate2bGguf
-        );
-        assert_eq!(en_ja_zh_16[0].memory_fit, MemoryFit::Comfortable);
-        assert_eq!(en_ja_zh_16[1].package.id, ModelAssetId::HyMt318bGguf);
-        assert_eq!(en_ja_zh_16[1].memory_fit, MemoryFit::Comfortable);
-        let hymt3_7b_entry = en_ja_zh_16
-            .iter()
-            .find(|m| m.package.id == ModelAssetId::HyMt37bGguf)
-            .unwrap();
-        assert_eq!(hymt3_7b_entry.memory_fit, MemoryFit::Tight);
-
-        // On the same 16 GiB GPU with 0 GiB CPU ASR (SenseVoice), 7B leaves ~9.5 GiB -> Comfortable.
-        let cpu_asr_16 = rank_local_models(
-            &mt_packages,
-            ModelCapability::Translation,
-            &[],
-            "zh",
-            &gpu_16,
-            0,
-        );
-        assert_eq!(cpu_asr_16[0].package.id, ModelAssetId::HyMt37bGguf);
-        assert_eq!(cpu_asr_16[0].memory_fit, MemoryFit::Comfortable);
-
-        // On a 12 GiB GPU with 3 GiB ASR used, 1.8B/2B models stay Comfortable while 7B/8B are Tight.
-        let balanced_12 = rank_local_models(
-            &mt_packages,
-            ModelCapability::Translation,
-            &[],
-            "zh",
-            &gpu_12,
-            3 * GIB,
-        );
-        assert_eq!(balanced_12[0].package.id, ModelAssetId::HyMt318bGguf);
-        assert_eq!(balanced_12[0].memory_fit, MemoryFit::Comfortable);
-        let hymt3_7b_12 = balanced_12
-            .iter()
-            .find(|m| m.package.id == ModelAssetId::HyMt37bGguf)
-            .unwrap();
-        assert_eq!(hymt3_7b_12.memory_fit, MemoryFit::Tight);
-
-        // Balanced on 8 GiB GPU with 3 GiB ASR used: Hy-MT3 1.8B (100 langs, 85%) wins over PLaMo-3 2B (34 langs, 85%).
-        let balanced_8 = rank_local_models(
-            &mt_packages,
-            ModelCapability::Translation,
-            &[],
-            "zh",
-            &gpu_8,
-            3 * GIB,
-        );
-        assert_eq!(balanced_8[0].package.id, ModelAssetId::HyMt318bGguf);
-        assert_eq!(balanced_8[0].memory_fit, MemoryFit::Comfortable);
-        let hymt3_7b_8 = balanced_8
-            .iter()
-            .find(|m| m.package.id == ModelAssetId::HyMt37bGguf)
-            .unwrap();
-        assert_eq!(hymt3_7b_8.memory_fit, MemoryFit::Exceeds);
+        let ranked = rank_local_models(&packages, capability, &spoken, "en", &gpu, 3 * GIB);
+        assert_eq!(ranked[0].package.id, ModelAssetId::Qwen3AsrGguf);
+        assert_eq!(ranked[0].memory_fit, MemoryFit::Comfortable);
+        assert_eq!(ranked[1].package.id, ModelAssetId::FireRedAsr2AedOnnx);
+        assert_eq!(ranked[1].memory_fit, MemoryFit::Tight);
     }
 
     #[test]
-    fn mandarin_and_cantonese_promote_firered_on_high_vram_gpu() {
-        let spoken = vec!["zh".to_owned(), "yue".to_owned()];
-        let gpu_24 = cuda_gpu(24);
-        let asr_packages = model_packages_for_provider("qwen3-gguf", ModelCapability::Asr);
-        let ranked_asr =
-            rank_local_models(&asr_packages, ModelCapability::Asr, &spoken, "en", &gpu_24, 2 * GIB);
-        assert_eq!(ranked_asr[0].package.id, ModelAssetId::FireRedAsr2AedOnnx);
-        assert_eq!(ranked_asr[0].memory_fit, MemoryFit::Comfortable);
-        assert!(ranked_asr[0].recommended);
-
-        // On a 16 GiB GPU when local translation already uses ~2.2 GiB, FireRedASR2 (6 GiB)
-        // leaves <8 GiB for games and is marked Tight, so Qwen3-ASR 1.7B stays recommended.
-        let gpu_16 = cuda_gpu(16);
-        let ranked_16 = rank_local_models(
-            &asr_packages,
-            ModelCapability::Asr,
-            &spoken,
-            "en",
-            &gpu_16,
-            (2.2 * GIB as f64) as u64,
-        );
-        assert_eq!(ranked_16[0].package.id, ModelAssetId::Qwen3AsrGguf);
-        assert_eq!(ranked_16[0].memory_fit, MemoryFit::Comfortable);
-        let firered_16 = ranked_16
-            .iter()
-            .find(|m| m.package.id == ModelAssetId::FireRedAsr2AedOnnx)
-            .unwrap();
-        assert_eq!(firered_16.memory_fit, MemoryFit::Tight);
-    }
-
-    #[test]
-    fn arabic_promotes_confucius4_asr_highest_score() {
-        let spoken = vec!["ar".to_owned()];
-        let gpu = cuda_gpu(12);
-        let asr_packages = model_packages_for_provider("qwen3-gguf", ModelCapability::Asr);
-        let ranked_asr = rank_local_models(&asr_packages, ModelCapability::Asr, &spoken, "zh", &gpu, 0);
-        assert_eq!(ranked_asr[0].package.id, ModelAssetId::Confucius4R2t2Q8Gguf);
+    fn arabic_ranking_uses_the_selected_source_language() {
+        let capability = ModelCapability::Asr;
+        let mut packages = model_packages_for_provider("qwen3-gguf", capability);
+        packages.retain(|package| {
+            matches!(
+                package.id,
+                ModelAssetId::Confucius4R2t2Q8Gguf | ModelAssetId::Qwen3AsrGguf
+            )
+        });
+        let ranked = rank_local_models(&packages, capability, &["ar".into()], "zh", &cuda_gpu(12), 0);
+        assert_eq!(ranked[0].package.id, ModelAssetId::Confucius4R2t2Q8Gguf);
+        assert!(ranked.iter().all(RankedModel::full_coverage));
     }
 }

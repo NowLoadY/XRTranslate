@@ -9,6 +9,7 @@
 mod context_window;
 mod language;
 mod models;
+mod native_runtime;
 mod remote;
 pub mod server_identity;
 pub mod storage_migration;
@@ -25,6 +26,7 @@ pub use xrtranslate_assets::distribution::{Distribution, data_location_file, dat
 pub use xrtranslate_assets::remote::AsrPromptMode;
 
 pub use models::InstalledModel;
+pub use native_runtime::LlamaLaunchOptions;
 
 use std::{
     error::Error,

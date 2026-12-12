@@ -183,7 +183,13 @@ fn scene_canvas_remains_bounded_through_long_runs_and_budget_changes() {
         PetMood::Shy,
     ] {
         let mut theater = Theater::seeded(7);
-        let cast = [Some(PetSettings { mood }), Some(PetSettings::default())];
+        let cast = [
+            Some(PetSettings {
+                mood,
+                ..Default::default()
+            }),
+            Some(PetSettings::default()),
+        ];
         for tick in 0..900 {
             let budget = [144, 119, 94, 50][tick % 4];
             if let Some(text) = frame(
