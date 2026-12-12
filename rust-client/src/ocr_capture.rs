@@ -13,8 +13,9 @@ use std::{
 };
 use xrtranslate_client_core::screen_text::ScreenTextBlock;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Request {
+    inline: Arc<[OverlayRegion]>,
     revision: u64,
     region: Option<OverlayRegion>,
     excluded: [Option<OverlayRegion>; 2],
@@ -61,6 +62,7 @@ impl OcrCapture {
         let request = Arc::new(Mutex::new(Request {
             revision,
             region: Some(region),
+            inline: Arc::default(),
             excluded,
             paused,
         }));
@@ -111,13 +113,19 @@ impl OcrCapture {
         excluded: [Option<OverlayRegion>; 2],
         paused: bool,
     ) {
-        *self.request.lock().unwrap_or_else(|e| e.into_inner()) = Request {
-            revision,
-            region,
-            excluded,
-            paused,
-        };
+        let mut request = self.request.lock().unwrap_or_else(|e| e.into_inner());
+        request.revision = revision;
+        request.region = region;
+        request.excluded = excluded;
+        request.paused = paused;
         let _ = self.wake.try_send(());
+    }
+
+    pub fn set_inline_regions(&self, regions: Vec<OverlayRegion>) {
+        self.request
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .inline = regions.into();
     }
 
     pub fn cancel(&self) {
@@ -162,15 +170,15 @@ const SIG_H: usize = 24;
 #[derive(Clone)]
 struct FrameSignature {
     dimensions: (u32, u32),
-    luma: [u8; SIG_W * SIG_H],
+    luma: [Option<u8>; SIG_W * SIG_H],
     uniform: bool,
 }
 
 impl FrameSignature {
-    fn from_image(image: &RgbImage) -> Self {
+    fn from_image(image: &RgbImage, masks: &[(usize, usize, usize, usize)]) -> Self {
         let (w, h) = image.dimensions();
         let raw = image.as_raw();
-        let mut luma = [0u8; SIG_W * SIG_H];
+        let mut luma = [None; SIG_W * SIG_H];
         if w == 0 || h == 0 {
             return Self {
                 dimensions: (w, h),
@@ -190,6 +198,14 @@ impl FrameSignature {
             for gx in 0..SIG_W {
                 let x0 = gx * w_us / SIG_W;
                 let x1 = ((gx + 1) * w_us / SIG_W).max(x0 + 1).min(w_us);
+                // Annotation pixels are unknown, not new screen content.
+                // Ignore covered cells when comparing with a previous clean frame.
+                if masks
+                    .iter()
+                    .any(|&(l, t, r, b)| l < x1 && t < y1 && r > x0 && b > y0)
+                {
+                    continue;
+                }
                 let x_mid = (x0 + x1) / 2;
                 let mut sum = 0u32;
                 let mut count = 0u32;
@@ -210,7 +226,7 @@ impl FrameSignature {
                 let val = if count > 0 { (sum / count) as u8 } else { 0 };
                 min_v = min_v.min(val);
                 max_v = max_v.max(val);
-                luma[gy * SIG_W + gx] = val;
+                luma[gy * SIG_W + gx] = Some(val);
             }
         }
         let uniform = max_v.saturating_sub(min_v) < 6;
@@ -230,6 +246,7 @@ impl FrameSignature {
         let mut changed_cells = 0usize;
         let mut max_diff = 0u8;
         for (a, b) in self.luma.iter().zip(other.luma.iter()) {
+            let (Some(a), Some(b)) = (a, b) else { continue };
             let diff = a.abs_diff(*b);
             if diff >= 10 {
                 changed_cells += 1;
@@ -277,7 +294,7 @@ fn run(
     let mut empty_since: Option<(u64, Instant)> = None;
     let mut recognition_failures = 0;
     while !cancelled.load(Ordering::Acquire) {
-        let current = *request.lock().unwrap_or_else(|e| e.into_inner());
+        let current = request.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if empty_since.is_some_and(|(revision, _)| revision != current.revision) {
             empty_since = None;
         }
@@ -314,15 +331,27 @@ fn run(
                 );
             }
             Ok(mut frame) => {
-                if request.lock().unwrap_or_else(|e| e.into_inner()).revision != current.revision {
-                    continue;
+                {
+                    let latest = request.lock().unwrap_or_else(|e| e.into_inner());
+                    if latest.revision != current.revision
+                        || !Arc::ptr_eq(&latest.inline, &current.inline)
+                    {
+                        continue;
+                    }
                 }
                 let mut occluded = false;
                 for area in current.excluded.into_iter().flatten() {
-                    occluded |= frame.mask(area);
+                    occluded |= frame.mask(area).is_some();
                 }
+                // Annotations avoid source text. Unlike an opaque results window
+                // they must not keep stale translations alive on an empty screen.
+                let masks: Vec<_> = current
+                    .inline
+                    .iter()
+                    .filter_map(|&area| frame.mask(area))
+                    .collect();
                 let image = frame.image;
-                let signature = FrameSignature::from_image(&image);
+                let signature = FrameSignature::from_image(&image, &masks);
 
                 // 1. Check multi-frame visual LRU cache first.
                 let cache_hit = visual_cache

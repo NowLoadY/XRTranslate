@@ -189,6 +189,11 @@ impl XRTranslateApp {
         match event {
             OverlayEvent::OcrEnabled(enabled) => self.set_ocr_enabled(enabled),
             OverlayEvent::OcrPaused(paused) => self.set_ocr_paused(paused),
+            OverlayEvent::InlineRegions(regions) => {
+                if let Some(capture) = &self.screen_text.capture {
+                    capture.set_inline_regions(regions);
+                }
+            }
             OverlayEvent::OcrAlwaysShow(always_show) => {
                 if self.screen_text.always_show != always_show {
                     self.screen_text.always_show = always_show;

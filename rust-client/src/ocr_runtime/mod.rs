@@ -80,7 +80,7 @@ impl OcrRuntime {
                     Some(file(ModelFileRole::MultimodalProjection)?),
                     model_alias,
                 );
-                spec.context_size = 4096;
+                spec.context_size = 8192;
                 spec.parallel_slots = Some(1);
                 spec.flash_attention = Some(FlashAttention::Auto);
                 spec.extra_args.extend(extra_args.iter().map(Into::into));

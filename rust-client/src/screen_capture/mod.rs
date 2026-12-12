@@ -41,10 +41,10 @@ impl CapturedFrame {
 
     /// Exclude a visible presentation surface, also when the desktop portal
     /// supplies scaled pixels or the requested region was clipped at a monitor.
-    pub fn mask(&mut self, excluded: OverlayRegion) -> bool {
+    pub fn mask(&mut self, excluded: OverlayRegion) -> Option<(usize, usize, usize, usize)> {
         let Ok((left, top, right, bottom)) = pixel_bounds(self.bounds, self.source_size, excluded)
         else {
-            return false;
+            return None;
         };
         // Map against the original stream, then subtract the crop offset. A
         // rounded crop cannot accurately reconstruct a fractional pixel scale.
@@ -55,14 +55,14 @@ impl CapturedFrame {
             .saturating_sub(self.offset.1)
             .min(self.image.height()) as usize;
         if left >= right || top >= bottom {
-            return false;
+            return None;
         }
         let stride = self.image.width() as usize * 3;
         let pixels: &mut [u8] = self.image.as_mut();
         for row in pixels.chunks_exact_mut(stride).take(bottom).skip(top) {
             row[left * 3..right * 3].fill(255);
         }
-        true
+        Some((left, top, right, bottom))
     }
 }
 

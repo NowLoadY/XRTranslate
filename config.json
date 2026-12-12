@@ -607,7 +607,7 @@
       },
       "paddle-ocr-vl": {
         "transport": "local",
-        "model_asset": "paddle-ocr-vl-1.6-gguf"
+        "model_asset": "paddle-ocr-vl-1.8-gguf"
       }
     }
   }

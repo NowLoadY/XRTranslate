@@ -2659,6 +2659,73 @@
   {
     "capability": "ocr",
     "tier_default": true,
+    "parameters_millions": 900,
+    "benchmark": null,
+    "voice_presets": [],
+    "audio_output": null,
+    "id": "paddle-ocr-vl-1.8-gguf",
+    "rust_variant": "PaddleOcrVl18Gguf",
+    "const_name": "PADDLE_OCR_VL_18_GGUF",
+    "label": "PaddleOCR-VL 1.8 · BF16",
+    "level": "normal",
+    "estimated_vram_bytes": 4294967296,
+    "provider": "paddle-ocr-vl",
+    "languages": [
+      "zh",
+      "en",
+      "ja"
+    ],
+    "hardware": {
+      "accelerator": "LlamaGpu",
+      "minimum_memory_bytes": 3221225472
+    },
+    "relative_directory": "paddle-ocr-vl/PaddleOCR-VL-1.8",
+    "required_files": [
+      {
+        "role": "Weights",
+        "relative_path": "PaddleOCR-VL-1.8-GGUF.gguf",
+        "purpose": "PaddleOCR-VL 1.8 BF16 model",
+        "bytes": 935768736
+      },
+      {
+        "role": "MultimodalProjection",
+        "relative_path": "PaddleOCR-VL-1.8-GGUF-mmproj.gguf",
+        "purpose": "PaddleOCR-VL 1.8 vision projection",
+        "bytes": 881770560
+      },
+      {
+        "role": "License",
+        "relative_path": "LICENSE",
+        "purpose": "PaddleOCR Apache-2.0 license",
+        "bytes": 11376
+      }
+    ],
+    "source": {
+      "repository": "PaddlePaddle/PaddleOCR-VL-1.8-GGUF",
+      "revision": "160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2",
+      "remote_directory": "",
+      "include_patterns": [
+        "*.gguf"
+      ],
+      "file_overrides": [
+        {
+          "DirectUrl": {
+            "relative_path": "LICENSE",
+            "url": "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/0006f7874c334ce9c0f497d8b6cce9cdc0b7363d/LICENSE"
+          }
+        }
+      ],
+      "archive": null
+    },
+    "runtime": {
+      "kind": "llama-vision-chat",
+      "model_alias": "ocr",
+      "extra_args": ["--special", "--image-max-tokens", "2048"]
+    }
+  },
+  {
+    "capability": "ocr",
+    "tier_default": false,
     "parameters_millions": null,
     "benchmark": null,
     "voice_presets": [],
@@ -2718,7 +2785,8 @@
     },
     "runtime": {
       "kind": "llama-vision-chat",
-      "model_alias": "ocr"
+      "model_alias": "ocr",
+      "extra_args": ["--special", "--image-max-tokens", "2048"]
     }
   },
   {

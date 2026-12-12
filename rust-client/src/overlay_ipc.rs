@@ -125,6 +125,7 @@ pub enum OverlayEvent {
     OcrEnabled(bool),
     OcrPaused(bool),
     OcrAlwaysShow(bool),
+    InlineRegions(Vec<OverlayRegion>),
     RegionChanging,
     RegionChanged(OverlayRegion),
     ResultChanging,

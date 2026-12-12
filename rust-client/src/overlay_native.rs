@@ -179,6 +179,7 @@ impl WindowStacking {
 
 #[derive(Default)]
 struct ResultWindow {
+    docked_to: Option<Rect>,
     geometry: Option<Rect>,
     shown: bool,
     pending: Option<(OverlayRegion, Instant)>,
@@ -682,11 +683,46 @@ impl OverlayWindow {
         let desired = self.result.geometry.unwrap_or_else(|| {
             let work = (self.input.work_area(window) / scale).shrink(8.0);
             let anchor = anchor.translate(egui::vec2(position.x as f32, position.y as f32) / scale);
+            if ocr_enabled {
+                let size = egui::vec2(360.0, 312.0).min(work.size());
+                return dock_ocr(anchor, size, work, None) * scale;
+            }
             beside(anchor, work, |_| 240.0).unwrap_or_else(|| {
                 let size = egui::vec2(320.0_f32.min(work.width()), 240.0_f32.min(work.height()));
                 fit_rect(size, anchor.center(), work)
             }) * scale
         });
+        // Move only after the frame settles. Recognition and translation updates
+        // never reposition the panel or override a deliberate drag.
+        let mut dock = None;
+        if !ocr_enabled {
+            self.result.docked_to = None;
+        } else if let Some(frame) = self.recognition.settled_rect()
+            && self.result.shown
+            && self.result.docked_to != Some(frame)
+        {
+            let primary = self.input.work_area(window);
+            let monitor = platform::monitor_for_region(window, frame).unwrap_or(primary);
+            let work = if primary.intersects(monitor) {
+                primary.intersect(monitor)
+            } else {
+                monitor
+            };
+            let work = (work / scale).shrink(8.0);
+            let controller = self.controller_region.map(|r| {
+                Rect::from_min_size(
+                    egui::pos2(r.x as f32, r.y as f32),
+                    egui::vec2(r.width as f32, r.height as f32),
+                ) / scale
+            });
+            let current = desired / scale;
+            if current.intersects(frame / scale)
+                || !work.intersects(current)
+            {
+                dock = Some(dock_ocr(frame / scale, current.size(), work, controller) * scale);
+            }
+            self.result.docked_to = Some(frame);
+        }
         let result = &mut self.result;
         let subtitles = &self.subtitles;
         let language = self.language;
@@ -715,6 +751,12 @@ impl OverlayWindow {
                     return;
                 }
                 place_viewport(ui.ctx(), desired, &mut result.shown);
+                if let Some(target) = dock {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::OuterPosition(
+                            target.min / child_scale,
+                        ));
+                }
                 egui::CentralPanel::default()
                     .frame(
                         panel(10)
@@ -768,7 +810,8 @@ impl OverlayWindow {
                         }
                         ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
                         egui::ScrollArea::vertical()
-                            .stick_to_bottom(true)
+                            .id_salt(("results", ocr_enabled))
+                            .stick_to_bottom(!ocr_enabled)
                             .min_scrolled_height(0.0)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
@@ -1023,6 +1066,7 @@ impl eframe::App for OverlayWindow {
                 ocr_busy,
                 self.controls.ocr_always_show,
                 ocr_blocks,
+                [self.result.geometry, Some(bounds.translate(origin))],
             ) {
                 send_event(OverlayEvent::Failed(error));
                 self.close(ui.ctx());
@@ -1053,8 +1097,12 @@ fn result_contents(
         *copied = None;
     }
     let size = subtitles.font_size.clamp(10, 32) as f32;
-    if let Some(status) = ocr.and_then(|ocr| ocr.status.as_ref()) {
-        ui.label(RichText::new(status).color(theme::text_weak()));
+    if let Some(status) = ocr
+        .filter(|ocr| ocr.blocks.iter().all(|b| !b.translated.is_empty()))
+        .and_then(|ocr| ocr.status.as_ref())
+    {
+        ui.add(egui::Label::new(RichText::new(status).color(theme::text_weak())).truncate())
+            .on_hover_text(status);
         ui.add_space(GAP);
     }
     if ocr.is_some_and(|ocr| ocr.paused) {
@@ -1064,6 +1112,87 @@ fn result_contents(
                 .color(Color32::from_rgb(217, 119, 6)),
         );
         ui.add_space(GAP * 0.5);
+    }
+    if let Some(ocr) = ocr {
+        let ordered_blocks = ocr::reading_order(&ocr.blocks);
+        if !ordered_blocks.is_empty() {
+            for (idx, block) in ordered_blocks.iter().enumerate() {
+                // Reserve each row before its translation arrives. Cached
+                // results can finish out of order, but labels stay aligned.
+                if block.translated.is_empty() {
+                    let failed = !ocr.busy && ocr.status.is_some();
+                    let label = if failed {
+                        tr(language, "Translation failed")
+                    } else {
+                        "…"
+                    };
+                    let row = panel(10).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new(&block.source)
+                                .size(size * 0.8)
+                                .color(theme::text_weak()),
+                        );
+                        ui.label(RichText::new(label).size(size).color(theme::text_weak()));
+                    });
+                    if failed && let Some(error) = &ocr.status {
+                        row.response.on_hover_text(error);
+                    }
+                    ui.add_space(GAP);
+                    continue;
+                }
+                let card_id = 10_000 + idx;
+                let just_copied = copied.is_some_and(|(c, _)| c == card_id);
+                match card(
+                    ui,
+                    card_id,
+                    language,
+                    &block.source,
+                    &block.translated,
+                    size,
+                    false,
+                    false,
+                    true,
+                    just_copied,
+                ) {
+                    CardCopy::None => {}
+                    CardCopy::Translated => {
+                        ui.ctx().copy_text(block.translated.clone());
+                        send_event(OverlayEvent::CopyText(block.translated.clone()));
+                        *copied = Some((card_id, Instant::now()));
+                    }
+                    CardCopy::Source => {
+                        ui.ctx().copy_text(block.source.clone());
+                        send_event(OverlayEvent::CopyText(block.source.clone()));
+                        *copied = Some((card_id, Instant::now()));
+                    }
+                }
+                ui.add_space(GAP);
+            }
+        } else if ocr.status.is_none()
+            && subtitles.visible_entries.is_empty()
+            && subtitles.partial_text.is_none()
+        {
+            let hint = if ocr.busy {
+                tr(language, "Recognizing screen text…")
+            } else if ocr.paused {
+                tr(language, "OCR paused")
+            } else {
+                tr(language, "Place the frame over text to translate")
+            };
+            card(
+                ui,
+                usize::MAX,
+                language,
+                "",
+                hint,
+                size,
+                false,
+                ocr.busy,
+                false,
+                false,
+            );
+        }
     }
     for (index, entry) in subtitles.visible_entries.iter().enumerate() {
         let just_copied = copied.is_some_and(|(idx, _)| idx == index);
@@ -1106,78 +1235,19 @@ fn result_contents(
             false,
             false,
         );
-    } else if subtitles.visible_entries.is_empty() {
-        if let Some(ocr) = ocr {
-            let translated_blocks: Vec<_> = ocr
-                .blocks
-                .iter()
-                .filter(|b| !b.translated.trim().is_empty())
-                .collect();
-            if !translated_blocks.is_empty() {
-                for (idx, block) in translated_blocks.iter().enumerate() {
-                    let card_id = 10_000 + idx;
-                    let just_copied = copied.is_some_and(|(c, _)| c == card_id);
-                    match card(
-                        ui,
-                        card_id,
-                        language,
-                        &block.source,
-                        &block.translated,
-                        size,
-                        false,
-                        false,
-                        true,
-                        just_copied,
-                    ) {
-                        CardCopy::None => {}
-                        CardCopy::Translated => {
-                            ui.ctx().copy_text(block.translated.clone());
-                            send_event(OverlayEvent::CopyText(block.translated.clone()));
-                            *copied = Some((card_id, Instant::now()));
-                        }
-                        CardCopy::Source => {
-                            ui.ctx().copy_text(block.source.clone());
-                            send_event(OverlayEvent::CopyText(block.source.clone()));
-                            *copied = Some((card_id, Instant::now()));
-                        }
-                    }
-                    ui.add_space(GAP);
-                }
-            } else if ocr.status.is_none() {
-                let hint = if ocr.busy {
-                    tr(language, "Recognizing screen text…")
-                } else if ocr.paused {
-                    tr(language, "OCR paused")
-                } else {
-                    tr(language, "Place the frame over text to translate")
-                };
-                card(
-                    ui,
-                    usize::MAX,
-                    language,
-                    "",
-                    hint,
-                    size,
-                    false,
-                    ocr.busy,
-                    false,
-                    false,
-                );
-            }
-        } else if waiting {
-            card(
-                ui,
-                usize::MAX,
-                language,
-                "",
-                tr(language, "Waiting for speech"),
-                size,
-                subtitles.vad_active,
-                false,
-                false,
-                false,
-            );
-        }
+    } else if subtitles.visible_entries.is_empty() && ocr.is_none() && waiting {
+        card(
+            ui,
+            usize::MAX,
+            language,
+            "",
+            tr(language, "Waiting for speech"),
+            size,
+            subtitles.vad_active,
+            false,
+            false,
+            false,
+        );
     }
 }
 
@@ -1470,6 +1540,39 @@ fn side_spaces(anchor: Rect, bounds: Rect) -> [Rect; 4] {
         Rect::from_min_max(egui::pos2(bounds.left(), anchor.bottom() + gap), bounds.max),
     ]
     .map(|space| space.intersect(bounds))
+}
+
+/// Prefer a top-aligned side column, then a strip below or above. For a
+/// full-screen selection the result window is masked out of the captured image.
+fn dock_ocr(anchor: Rect, size: Vec2, work: Rect, controller: Option<Rect>) -> Rect {
+    let gap = 8.0;
+    let candidates = [
+        egui::pos2(anchor.right() + gap, anchor.top()),
+        egui::pos2(anchor.left() - size.x - gap, anchor.top()),
+        egui::pos2(anchor.left(), anchor.bottom() + gap),
+        egui::pos2(anchor.left(), anchor.top() - size.y - gap),
+        work.right_top() - egui::vec2(size.x, 0.0),
+        work.right_bottom() - size,
+        work.left_top(),
+        work.left_bottom() - egui::vec2(0.0, size.y),
+    ];
+    let cost = |r: Rect| {
+        let overlap = r.intersect(anchor);
+        let area = if overlap.is_positive() {
+            overlap.area()
+        } else {
+            0.0
+        };
+        (
+            controller.is_some_and(|bar| bar.intersects(r)),
+            area.round() as u64,
+        )
+    };
+    candidates
+        .into_iter()
+        .map(|pos| fit_rect(size, pos + size * 0.5, work))
+        .min_by_key(|r| cost(*r))
+        .unwrap()
 }
 
 fn beside(anchor: Rect, bounds: Rect, height_for_width: impl Fn(f32) -> f32) -> Option<Rect> {

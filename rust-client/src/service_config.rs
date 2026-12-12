@@ -662,7 +662,7 @@ impl ServiceConfigEditor {
                 .is_some_and(|provider| provider != "none" && !provider.trim().is_empty())
     }
 
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn ocr_model_asset_id(&self) -> Option<xrtranslate_assets::ModelAssetId> {
         let section = self.document.get("ocr")?;
         let provider = section.get("provider")?.as_str()?;
@@ -854,7 +854,18 @@ impl ServiceConfigEditor {
         else {
             return;
         };
-        update_provider_model_selection(provider, model_asset, enabled);
+        if category_capability(category_key).is_some_and(|cap| cap.allows_multiple_assets()) {
+            update_provider_model_selection(provider, model_asset, enabled);
+        } else if enabled {
+            provider.set_string("model_asset", model_asset.to_owned());
+            if let Some(field) = provider
+                .fields
+                .iter_mut()
+                .find(|f| f.name == "model_assets")
+            {
+                field.value = serde_json::json!([model_asset]).to_string();
+            }
+        }
         self.dirty = true;
         self.message = None;
     }
@@ -922,15 +933,7 @@ impl ServiceConfigEditor {
             if (is_agent && name == "model") || (is_account && name == "api_key") {
                 continue;
             }
-            if let Some(field) = provider.fields.iter_mut().find(|field| field.name == name) {
-                field.value = value;
-            } else {
-                provider.fields.push(ConfigField {
-                    name: name.into(),
-                    value,
-                    kind: JsonFieldKind::String,
-                });
-            }
+            provider.set_string(name, value);
         }
         self.dirty = true;
         self.message = None;
@@ -1346,6 +1349,20 @@ fn validate_tts_provider_asset(tts: &xrtranslate_config::TtsConfig) -> Result<()
         }
     }
     Ok(())
+}
+
+impl ProviderCard {
+    fn set_string(&mut self, name: &str, value: String) {
+        if let Some(field) = self.fields.iter_mut().find(|field| field.name == name) {
+            field.value = value;
+        } else {
+            self.fields.push(ConfigField {
+                name: name.into(),
+                value,
+                kind: JsonFieldKind::String,
+            });
+        }
+    }
 }
 
 fn provider_model_asset(provider: &ProviderCard) -> Option<String> {

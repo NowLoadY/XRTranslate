@@ -143,6 +143,32 @@ pub(super) fn prepare_transparent_viewport(_: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn prepare_annotation_viewport(title: &str) -> Result<(), String> {
+    let platform = Platform::for_viewport(title)?;
+    #[cfg(target_os = "linux")]
+    {
+        use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt};
+        // A reparenting WM may give even an input-transparent client a
+        // full-monitor input frame. Keep this passive surface unmanaged.
+        platform
+            .connection
+            .change_window_attributes(
+                platform.window,
+                &ChangeWindowAttributesAux::new().override_redirect(1),
+            )
+            .map_err(|e| e.to_string())?
+            .check()
+            .map_err(|e| e.to_string())?;
+        platform.apply(&[])?;
+    }
+    #[cfg(windows)]
+    {
+        platform.enable_per_pixel();
+        platform.exclude_from_capture();
+    }
+    Ok(())
+}
+
 fn monitor_bounds(monitor: MonitorHandle) -> Rect {
     let position = monitor.position();
     let size = monitor.size();

@@ -43,6 +43,8 @@ impl VisionOcr {
             .map_err(|error| error.to_string())?;
         let client = reqwest::Client::builder()
             .no_proxy()
+            // Screen changes can be minutes apart, beyond llama-server's keep-alive.
+            .pool_max_idle_per_host(0)
             .connect_timeout(Duration::from_secs(2))
             .timeout(Duration::from_secs(120))
             .build()
@@ -81,11 +83,10 @@ impl VisionOcr {
                 .client
                 .get(model.process.endpoint().url("/health"))
                 .bearer_auth(&model.api_key)
-                .timeout(Duration::from_secs(1))
-                .send();
+                .timeout(Duration::from_secs(1));
             if model
                 .runtime
-                .block_on(cancellable(health, cancelled))?
+                .block_on(cancellable(async { health.send().await }, cancelled))?
                 .is_ok_and(|response| response.status().is_success())
             {
                 return Ok(model);
@@ -106,12 +107,36 @@ impl VisionOcr {
             return Err(format!("OCR model stopped ({status})."));
         }
         let (w, h) = image.dimensions();
+        // Preserve small glyphs up to the projector's 2048 visual tokens.
+        let scale = if w.max(h) < 1500 { 2.0_f64 } else { 1.0 };
+        const PATCH: u32 = 28;
+        let max_pixels = f64::from(2048 * PATCH * PATCH);
+        let scale = scale.min((max_pixels / (f64::from(w) * f64::from(h))).sqrt());
+        let scaled = |side: u32| {
+            let pixels = (f64::from(side) * scale).round().max(1.0) as u32;
+            // Align full screenshots to the vision grid without distorting narrow strips.
+            if scale < 2.0 && pixels >= PATCH {
+                pixels / PATCH * PATCH
+            } else {
+                pixels
+            }
+        };
+        let image = if scale == 1.0 {
+            image
+        } else {
+            image::imageops::resize(
+                &image,
+                scaled(w),
+                scaled(h),
+                image::imageops::FilterType::Lanczos3,
+            )
+        };
         let mut png = Vec::new();
         image::codecs::png::PngEncoder::new(&mut png)
             .write_image(
                 image.as_raw(),
-                w,
-                h,
+                image.width(),
+                image.height(),
                 image::ExtendedColorType::Rgb8,
             )
             .map_err(|error| error.to_string())?;
@@ -123,7 +148,7 @@ impl VisionOcr {
                 "model": self.process.model_alias(),
                 "messages": [{"role":"user", "content":[
                     {"type":"image_url", "image_url":{"url":format!("data:image/png;base64,{encoded}")}},
-                    {"type":"text", "text":"List every visible text block in reading order with its normalized bounding box in 0..1000 coordinates, one block per line, formatted strictly as: [x1,y1,x2,y2] text\nOutput only those lines without commentary or markdown."}
+                    {"type":"text", "text":"Spotting:"}
                 ]}],
                 "temperature": 0,
                 "max_tokens": 2048,

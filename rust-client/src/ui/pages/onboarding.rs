@@ -2719,7 +2719,8 @@ fn render_onboarding_ocr(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
     let language = app.ui_language;
     let project_root = app.project_root();
     let provider = app.service_config.onboarding_provider_state("ocr");
-    let mut selected_provider = None;
+    let selected = app.service_config.ocr_model_asset_id();
+    let mut next = selected;
     let mut delete_model = None;
     let color = Color32::from_rgb(155, 125, 239);
     let card = onboarding_surface(ui, color).show(ui, |ui| {
@@ -2736,36 +2737,60 @@ fn render_onboarding_ocr(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
         );
         ui.add_space(10.0);
         let Some(provider) = provider else { return };
-        selected_provider = optional_provider_selector(
-            ui,
-            "ocr",
-            &provider,
-            &project_root,
-            language,
-            &app.runtime_installer.local_model_availability(),
-        );
-        ui.add_space(10.0);
-        if let Some(choice) = provider
-            .choices
-            .iter()
-            .find(|choice| choice.name == provider.selected)
-        {
-            let (_, asset, installed) = provider_choice_resource(choice, &project_root, language);
-            if let Some(asset) = asset {
-                let manifest = xrtranslate_assets::manifest_for(asset);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(components::format_file_size(manifest.download_bytes()))
-                            .size(12.0)
-                            .color(theme::text_weak()),
-                    );
-                    if installed
-                        && components::resource_delete_button(ui, asset, language).clicked()
-                    {
-                        delete_model = Some(asset);
-                    }
-                });
+        let availability = app.runtime_installer.local_model_availability();
+        let skip = i18n::tr(language, "Skip");
+        let label = selected.map_or(skip, |id| xrtranslate_assets::manifest_for(id).label);
+        components::combobox_ui(ui, ("ocr", "model"), label, |ui| {
+            if components::selectable_label(ui, selected.is_none(), skip).clicked() {
+                next = None;
             }
+            for model in xrtranslate_assets::manifests_for_capability(ModelCapability::Ocr) {
+                if !provider
+                    .choices
+                    .iter()
+                    .any(|choice| choice.name == model.provider)
+                {
+                    continue;
+                }
+                let installed = model_asset_is_present(&project_root, model.id).unwrap_or(false);
+                let status = if installed {
+                    i18n::tr(language, "Installed").to_owned()
+                } else {
+                    components::format_file_size(model.download_bytes())
+                };
+                let label = format!("{} · {status}", model.label);
+                ui.add_enabled_ui(availability.supports(model.hardware), |ui| {
+                    if components::selectable_label(ui, selected == Some(model.id), label).clicked()
+                    {
+                        next = Some(model.id);
+                    }
+                })
+                .response
+                .on_disabled_hover_text(model_hardware_hint(
+                    language,
+                    model.hardware,
+                    &availability,
+                ));
+            }
+        });
+        if let Some(id) = selected {
+            let model = xrtranslate_assets::manifest_for(id);
+            let installed = model_asset_is_present(&project_root, id).unwrap_or(false);
+            ui.horizontal_wrapped(|ui| {
+                let size = components::format_file_size(model.download_bytes());
+                let status = if installed {
+                    format!("{} · {size}", i18n::tr(language, "Installed"))
+                } else {
+                    size
+                };
+                ui.weak(status);
+                if !availability.supports(model.hardware) {
+                    local_model_warning_icon(ui, language, &availability);
+                }
+                if installed && components::resource_delete_button(ui, id, language).clicked() {
+                    delete_model = Some(id);
+                }
+            });
         }
     });
     #[cfg(any(windows, target_os = "linux"))]
@@ -2775,11 +2800,14 @@ fn render_onboarding_ocr(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
     if let Some(asset) = delete_model {
         app.request_model_resource_deletion(asset);
     }
-    if let Some(selected) = selected_provider {
-        app.service_config
-            .select_onboarding_provider("ocr", &selected);
-        let result = app.service_config.save_onboarding_configuration();
-        handle_onboarding_save(app, result);
+    if next != selected {
+        if let Some(id) = next {
+            select_imported_model(app, id);
+        } else {
+            app.service_config.select_onboarding_provider("ocr", "none");
+            let result = app.service_config.save_onboarding_configuration();
+            handle_onboarding_save(app, result);
+        }
     }
 }
 
@@ -2794,8 +2822,9 @@ pub(crate) fn select_imported_model(app: &mut crate::XRTranslateApp, id: ModelAs
     };
     app.service_config
         .select_onboarding_provider(category, manifest.provider);
-    let multiple = manifest.capability.allows_multiple_assets();
-    if multiple {
+    let save_with_provider =
+        manifest.capability.allows_multiple_assets() || manifest.capability == ModelCapability::Ocr;
+    if save_with_provider {
         app.service_config.set_onboarding_model_enabled(
             category,
             manifest.provider,
@@ -2809,7 +2838,7 @@ pub(crate) fn select_imported_model(app: &mut crate::XRTranslateApp, id: ModelAs
     if !saved {
         return;
     }
-    if !multiple
+    if !save_with_provider
         && let Err(error) = set_model_asset(&app.project_root(), manifest.capability, id)
             .and_then(|()| app.service_config.reload())
     {

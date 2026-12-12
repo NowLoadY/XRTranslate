@@ -13,7 +13,6 @@ const RECENT_CACHE_CAPACITY: usize = 512;
 const RECENT_CONTEXT_TURNS: usize = 6;
 const MAX_SURROUNDING_NEIGHBORS: usize = 2;
 const MAX_SURROUNDING_CHARS: usize = 240;
-const MAX_PENDING_BLOCKS_PER_FRAME: usize = 24;
 
 #[derive(Default)]
 struct RecentCache {
@@ -78,6 +77,7 @@ impl OcrPlugin {
         // Keep `self.cache` intact across screen clears/region moves so recently
         // translated text is still reused instantaneously!
         self.active = None;
+        self.recent_turns.clear();
         self.pending.clear();
         self.recognizing = false;
         self.capture_error = None;
@@ -122,24 +122,19 @@ impl OcrPlugin {
         // Deduplicate & fill cached translations immediately (0ms, zero model calls).
         let mut seen_pending = HashSet::new();
         let mut next_pending = VecDeque::new();
-        for block in &mut blocks {
+        blocks.retain_mut(|block| {
             block.source = block.source.trim().to_owned();
-            if block.source.is_empty() {
-                continue;
-            }
             let norm = normalize_ocr_key(&block.source);
-            if norm.is_empty() {
-                continue;
+            if !norm.chars().any(char::is_alphabetic) || (norm.is_ascii() && norm.len() == 1) {
+                return false;
             }
             if let Some(cached) = self.cache.get(lang_key, &norm) {
                 block.translated = cached;
-            } else if next_pending.len() < MAX_PENDING_BLOCKS_PER_FRAME
-                && seen_pending.insert(norm.clone())
-            {
+            } else if seen_pending.insert(norm.clone()) {
                 next_pending.push_back((norm, block.source.clone()));
             }
-        }
-        blocks.retain(|b| !b.source.is_empty());
+            true
+        });
 
         self.state.source = blocks
             .iter()
@@ -200,6 +195,16 @@ impl OcrPlugin {
         if translated.is_empty() {
             return;
         }
+        let translated = if standalone_label(&active.source) {
+            [('“', '”'), ('"', '"'), ('「', '」'), ('«', '»')]
+                .into_iter()
+                .find_map(|(left, right)| translated.strip_prefix(left)?.strip_suffix(right))
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .unwrap_or(translated)
+        } else {
+            translated
+        };
         active.translated = translated.to_owned();
         let norm_key = active.norm_key.clone();
         for block in &mut self.state.blocks {
@@ -260,6 +265,17 @@ impl OcrPlugin {
         let Some(active) = &self.active else {
             return TaskContext::default();
         };
+        // A screen full of labels is not a dialogue. Only use context when
+        // the capture is a single passage, not a set of independent controls.
+        let blocks = &self.state.blocks;
+        if blocks.windows(2).any(|pair| {
+            let (a, b) = (&pair[0], &pair[1]);
+            let gap = b.y - (a.y + a.height);
+            let same_column = a.x < b.x + b.width && b.x < a.x + a.width;
+            !same_column || gap > a.height.max(b.height) || b.y < a.y + a.height * 0.5
+        }) {
+            return TaskContext::default();
+        }
         let recent_turns: Vec<PromptTurn> = if self.context_lang_key == active.lang_key {
             self.recent_turns
                 .iter()
@@ -389,8 +405,15 @@ impl OcrPlugin {
                 source: raw_source.clone(),
                 translated: String::new(),
             });
+            // Quote isolated labels so the translator treats them as text,
+            // not as a language instruction or a request for a definition.
+            let input = if standalone_label(&raw_source) {
+                format!("“{raw_source}”")
+            } else {
+                raw_source
+            };
             return Some((
-                raw_source,
+                input,
                 PluginSessionBinding::text(owner, SessionOutputPolicy::PluginOnly),
             ));
         }
@@ -407,6 +430,10 @@ impl OcrPlugin {
             .or(self.capture_error.as_ref())
             .cloned();
     }
+}
+
+fn standalone_label(source: &str) -> bool {
+    source.is_ascii() && source.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
 /// Normalize OCR text for cache lookup & jitter-resistant deduplication.
