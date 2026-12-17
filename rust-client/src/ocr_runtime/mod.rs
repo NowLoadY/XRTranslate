@@ -102,6 +102,13 @@ impl OcrRuntime {
         Ok(Self(engine))
     }
 
+    pub(crate) fn process_exited(&mut self) -> bool {
+        match &mut self.0 {
+            Engine::Onnx(_) => false,
+            Engine::Vision(model) => model.process_exited(),
+        }
+    }
+
     pub(crate) fn recognize(
         &mut self,
         image: RgbImage,

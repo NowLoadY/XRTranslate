@@ -713,6 +713,11 @@ struct XRTranslateApp {
     notified_update_version: Option<String>,
     notified_ready_update_version: Option<String>,
     backend_start_deadline: Option<std::time::Instant>,
+    runtime_idle_since: Option<std::time::Instant>,
+    last_logic_wall: std::time::SystemTime,
+    resume_grace_until: Option<std::time::Instant>,
+    live_recovery_attempts: std::collections::VecDeque<std::time::Instant>,
+    pending_host_input_recovery: Option<(std::time::Instant, Vec<CaptureSource>)>,
     pub settings_section: ui::pages::settings::SettingsSection,
     pub prompt_library: PromptTemplateLibrary,
     pub prompt_studio: ui::pages::prompt_studio::PromptStudioController,
@@ -1880,6 +1885,11 @@ impl Default for XRTranslateApp {
             notified_update_version: None,
             notified_ready_update_version: None,
             backend_start_deadline: None,
+            runtime_idle_since: None,
+            last_logic_wall: std::time::SystemTime::now(),
+            resume_grace_until: None,
+            live_recovery_attempts: std::collections::VecDeque::new(),
+            pending_host_input_recovery: None,
             settings_section: ui::pages::settings::SettingsSection::default(),
             prompt_library: settings.prompt_library,
             prompt_studio: ui::pages::prompt_studio::PromptStudioController::for_target(
@@ -1961,6 +1971,159 @@ impl XRTranslateApp {
             Err(error) => {
                 log::warn!("Skipping automatic LAN backend warm-up on startup: {error}");
             }
+        }
+    }
+
+    fn in_system_resume_grace(&self) -> bool {
+        self.resume_grace_until
+            .is_some_and(|until| std::time::Instant::now() < until)
+    }
+
+    fn poll_system_resume(&mut self) {
+        const SYSTEM_SUSPEND_GAP: std::time::Duration = std::time::Duration::from_secs(15);
+        const SYSTEM_RESUME_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
+
+        let now = std::time::SystemTime::now();
+        let gap = now.duration_since(self.last_logic_wall).ok();
+        self.last_logic_wall = now;
+        if let Some(gap) = gap.filter(|gap| *gap >= SYSTEM_SUSPEND_GAP) {
+            log::info!(
+                "Detected system resume after {:.1}s; arming recovery grace window",
+                gap.as_secs_f32()
+            );
+            self.resume_grace_until = Some(std::time::Instant::now() + SYSTEM_RESUME_GRACE);
+            self.live_recovery_attempts.clear();
+            self.warm_lan_backend_if_enabled();
+        }
+    }
+
+    fn schedule_host_input_recovery(
+        &mut self,
+        sources: Vec<CaptureSource>,
+        after_resume: bool,
+    ) {
+        const LIVE_RECOVERY_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+        const MAX_LIVE_RECOVERIES_PER_WINDOW: usize = 2;
+
+        let now = std::time::Instant::now();
+        while self
+            .live_recovery_attempts
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= LIVE_RECOVERY_WINDOW)
+        {
+            self.live_recovery_attempts.pop_front();
+        }
+        if self.live_recovery_attempts.len() >= MAX_LIVE_RECOVERIES_PER_WINDOW {
+            log::warn!("Live translation recovery limit reached; skipping automatic retry");
+            return;
+        }
+        self.live_recovery_attempts.push_back(now);
+        let delay = if after_resume {
+            std::time::Duration::from_millis(1500)
+        } else {
+            std::time::Duration::from_millis(600)
+        };
+        let ready_at = now + delay;
+        if let Some((existing_at, existing_sources)) = &mut self.pending_host_input_recovery {
+            *existing_at = (*existing_at).max(ready_at);
+            for source in sources {
+                if !existing_sources.contains(&source) {
+                    existing_sources.push(source);
+                }
+            }
+        } else {
+            self.pending_host_input_recovery = Some((ready_at, sources));
+        }
+    }
+
+    fn poll_host_input_recovery(&mut self, ctx: &egui::Context) {
+        if !self.translation_enabled {
+            self.pending_host_input_recovery = None;
+            return;
+        }
+        let Some((ready_at, _)) = &self.pending_host_input_recovery else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        if now < *ready_at {
+            ctx.request_repaint_after(*ready_at - now);
+            return;
+        }
+        let Some((_, sources)) = self.pending_host_input_recovery.take() else {
+            return;
+        };
+        log::info!("Automatically recovering live host translation inputs: {sources:?}");
+        for source in sources {
+            match source {
+                CaptureSource::Microphone => {
+                    self.set_microphone_enabled(true, Some(ctx.clone()));
+                }
+                CaptureSource::SystemAudio if AudioSystem::supports_system_audio() => {
+                    self.set_system_audio_enabled(true, Some(ctx.clone()));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn has_active_inference_demand(&self) -> bool {
+        #[cfg(any(windows, target_os = "linux"))]
+        let ocr_active = self.screen_text.enabled && !self.screen_text.paused;
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let ocr_active = false;
+
+        ocr_active
+            || !self.audio_tasks.is_empty()
+            || !self.pending_translations.is_empty()
+            || self.backend_start_deadline.is_some()
+            || self.pending_host_input_recovery.is_some()
+            || self.text_translation.busy()
+            || self.ask.busy()
+            || self.tts_center.busy()
+            || self.tts_center.catalog.busy()
+            || self.plugin_host.has_pending_inference()
+    }
+
+    fn poll_idle_runtime_release(&mut self, ctx: &egui::Context) {
+        const IDLE_RUNTIME_RELEASE_TIMEOUT: std::time::Duration =
+            std::time::Duration::from_secs(180);
+
+        if self.has_active_inference_demand() || !backend::is_local_server(&self.server_url) {
+            self.runtime_idle_since = None;
+            return;
+        }
+        if !self.backend_manager.has_managed_inference() {
+            self.runtime_idle_since = None;
+            return;
+        }
+        let idle_since = *self
+            .runtime_idle_since
+            .get_or_insert_with(std::time::Instant::now);
+        let elapsed = idle_since.elapsed();
+        if elapsed < IDLE_RUNTIME_RELEASE_TIMEOUT {
+            ctx.request_repaint_after(
+                (IDLE_RUNTIME_RELEASE_TIMEOUT - elapsed)
+                    .min(std::time::Duration::from_secs(15)),
+            );
+            return;
+        }
+        self.text_translation.close_idle_connections();
+        self.runtime_idle_since = None;
+        let project_root = self.project_root();
+        let lan_enabled = xrtranslate_config::is_server_lan_sharing_enabled(
+            &project_root.join("config.json"),
+            &project_root,
+        )
+        .map(|(enabled, _, _)| enabled)
+        .unwrap_or(false);
+        if lan_enabled {
+            // Keep the lightweight HTTP/WS transport and mDNS advertiser online
+            // for LAN headsets; the backend's own ModelService evicts idle GGUF
+            // servers independently.
+            return;
+        }
+        if self.backend_manager.stop_idle_inference() {
+            log::info!("Stopped idle local inference backend to release GPU memory");
         }
     }
 
@@ -2580,6 +2743,16 @@ impl XRTranslateApp {
     }
 
     fn poll_audio_route_errors(&mut self) {
+        if self.audio_system.take_audio_route_disconnect() {
+            if let Some(route) = self.voicemeeter_route.take() {
+                let _ = route.clear();
+            }
+            let _ = self.stop_audio_studio_managed_voicemeeter();
+            self.audio_studio
+                .handle_host_event(AudioStudioHostEvent::EndpointDisconnected);
+            self.request_audio_device_refresh();
+            self.request_audio_application_refresh();
+        }
         if let Some(message) = self.audio_system.take_audio_route_error() {
             if let Some(route) = self.voicemeeter_route.take() {
                 let _ = route.clear();
@@ -3836,17 +4009,82 @@ impl XRTranslateApp {
     }
 
     fn poll_translation_tasks(&mut self) {
-        let capture_failures: Vec<_> = self
-            .audio_tasks
-            .iter()
-            .flat_map(|task| &task.channels)
-            .filter(|channel| channel.capturing && channel.scope.accepts_events())
-            .filter_map(|channel| {
-                self.audio_system
-                    .capture_group_error(channel.scope.id())
-                    .map(|error| (Arc::clone(&channel.scope), error))
-            })
-            .collect();
+        let mut capture_failures = Vec::new();
+        let mut disconnected_channels = Vec::new();
+        for task in &self.audio_tasks {
+            for channel in &task.channels {
+                if !channel.capturing || !channel.scope.accepts_events() {
+                    continue;
+                }
+                match self.audio_system.capture_group_issue(channel.scope.id()) {
+                    Some(audio::CaptureIssue::Failed(error)) => {
+                        capture_failures.push((Arc::clone(&channel.scope), error));
+                    }
+                    Some(audio::CaptureIssue::Disconnected) => {
+                        disconnected_channels.push((channel.scope.id(), channel.source));
+                    }
+                    None => {}
+                }
+            }
+        }
+        if !disconnected_channels.is_empty() {
+            for (group_id, source) in &disconnected_channels {
+                self.audio_system.stop_capture_group(*group_id);
+                self.reset_input_level(*source);
+            }
+            let mut host_input_disconnected = false;
+            for task in &mut self.audio_tasks {
+                for channel in &mut task.channels {
+                    if disconnected_channels
+                        .iter()
+                        .any(|(id, _)| *id == channel.scope.id())
+                    {
+                        channel.capturing = false;
+                        if task.owner.is_host() {
+                            host_input_disconnected = true;
+                            channel.session.pause();
+                        } else {
+                            channel.audio_tx.take();
+                            channel.session.disconnect();
+                        }
+                    }
+                }
+            }
+            for (_, source) in &disconnected_channels {
+                if !self.input_capturing(*source) {
+                    *self.input_enabled_mut(*source) = false;
+                    if *source == CaptureSource::Microphone {
+                        self.sync_game_microphone(false);
+                    }
+                }
+            }
+            self.request_audio_device_refresh();
+            self.request_audio_application_refresh();
+            #[cfg(any(windows, target_os = "linux"))]
+            let ocr_active = self.screen_text.enabled;
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let ocr_active = false;
+            let other_work = ocr_active
+                || self.text_translation.busy()
+                || !self.pending_translations.is_empty()
+                || self.audio_tasks.iter().any(|task| {
+                    !task.owner.is_host()
+                        || !task.is_live()
+                        || task.channels.iter().any(|channel| channel.capturing)
+                });
+            if host_input_disconnected && self.in_system_resume_grace() {
+                let mut sources = Vec::new();
+                for (_, source) in &disconnected_channels {
+                    if !sources.contains(source) {
+                        sources.push(*source);
+                    }
+                }
+                self.schedule_host_input_recovery(sources, true);
+            } else if host_input_disconnected && !other_work {
+                self.stop_translation();
+                return;
+            }
+        }
         if !capture_failures.is_empty() {
             // Serialize failure with the event pump so late backend results
             // cannot revive a channel after its physical input has failed.
@@ -3879,11 +4117,31 @@ impl XRTranslateApp {
             }
         }
         self.audio_tasks = kept;
+        let mut recovered_host_sources = Vec::new();
+        let in_resume_grace = self.in_system_resume_grace();
+        let local_backend_down = !ended.is_empty()
+            && self.translation_enabled
+            && backend::is_local_server(&self.server_url)
+            && !self.backend_manager.is_inference_running(&self.server_url);
         for task in ended {
             let failed = task
                 .channels
                 .iter()
                 .any(|channel| channel.scope.failed.load(Ordering::Acquire));
+            let recoverable_host_live = self.translation_enabled
+                && task.is_live()
+                && task.owner.is_host()
+                && task.recording.is_none()
+                && (in_resume_grace || local_backend_down);
+            if recoverable_host_live {
+                for channel in &task.channels {
+                    if (channel.capturing || self.input_enabled(channel.source))
+                        && !recovered_host_sources.contains(&channel.source)
+                    {
+                        recovered_host_sources.push(channel.source);
+                    }
+                }
+            }
             let exclusive = self.live_task_ended(&task.owner, failed);
 
             if let Ok(mut state) = self.shared_session_state.lock() {
@@ -3911,8 +4169,13 @@ impl XRTranslateApp {
         }
         self.release_unused_inputs();
         self.poll_live_sessions();
+        if !recovered_host_sources.is_empty() {
+            self.schedule_host_input_recovery(recovered_host_sources, in_resume_grace);
+        }
         if !self.translation_enabled {
             self.set_connection_status("Stopped");
+        } else if self.pending_host_input_recovery.is_some() {
+            self.set_connection_status("Connecting…");
         } else if self.backend_start_deadline.is_none()
             && !(self.audio_tasks.is_empty()
                 && (self.connection_status.contains("failed")
@@ -4291,11 +4554,11 @@ impl XRTranslateApp {
         match result {
             Ok(config) => {
                 self.selected_input_config = Some(config);
-                self.last_error = None;
             }
-            Err(error) => {
+            Err(_) => {
+                // Offline endpoints or exited target applications are normal when
+                // idle; startup validation reports missing inputs on explicit start.
                 self.selected_input_config = None;
-                self.last_error = Some(error);
             }
         }
     }
@@ -4343,30 +4606,29 @@ impl XRTranslateApp {
                 self.devices = snapshot.devices;
                 self.loopback_devices = snapshot.loopback_devices;
                 self.tts_output_devices = snapshot.output_devices;
-                let refreshed_device_id = (!self.selected_device_id.is_empty()).then(|| {
-                    audio::matching_available_input_id(&self.selected_device_id, &self.devices)
-                        .unwrap_or_default()
-                        .to_owned()
-                });
+                self.audio_studio
+                    .handle_host_event(AudioStudioHostEvent::DevicesRefreshed);
+                let refreshed_device_id = (!self.selected_device_id.is_empty())
+                    .then(|| {
+                        audio::matching_available_input_id(&self.selected_device_id, &self.devices)
+                            .map(str::to_owned)
+                    })
+                    .flatten();
                 if let Some(refreshed_device_id) = refreshed_device_id
                     && refreshed_device_id != self.selected_device_id
                 {
                     log::info!(
-                        "Selected microphone '{}' changed to '{}'.",
+                        "Selected microphone '{}' remapped to '{}'.",
                         self.selected_device_id,
-                        if refreshed_device_id.is_empty() {
-                            "default"
-                        } else {
-                            &refreshed_device_id
-                        }
+                        refreshed_device_id
                     );
                     self.selected_device_id = refreshed_device_id;
                     if let Err(error) = self.sync_translation_input_to_audio_studio() {
                         log::warn!("Could not update Audio Studio after device refresh: {error}");
                     }
                     self.save_settings();
-                    self.refresh_selected_input_config();
                 }
+                self.refresh_selected_input_config();
             }
             Err(crossbeam_channel::TryRecvError::Empty) => {}
             Err(crossbeam_channel::TryRecvError::Disconnected) => {
@@ -5048,6 +5310,8 @@ impl XRTranslateApp {
         self.system_audio_enabled = false;
         self.microphone_silence.reset();
         self.backend_start_deadline = None;
+        self.pending_host_input_recovery = None;
+        self.live_recovery_attempts.clear();
         self.cancel_pending_tasks(None);
         self.cancel_text_tasks(None);
         if let Ok(mut state) = self.shared_session_state.lock() {
@@ -5501,9 +5765,12 @@ impl eframe::App for XRTranslateApp {
         self.poll_installed_plugins(ctx);
         self.poll_audio_import();
         if !self.first_run {
+            self.poll_system_resume();
             self.poll_backend_startup(Some(ctx.clone()));
             self.poll_text_translation(ctx);
             self.poll_session_events(ctx);
+            self.poll_host_input_recovery(ctx);
+            self.poll_idle_runtime_release(ctx);
         }
         let viewport_background = ctx.input(|input| {
             let viewport = input.viewport();

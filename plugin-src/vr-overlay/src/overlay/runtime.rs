@@ -32,6 +32,8 @@ pub struct VrOverlaySettings {
     #[serde(default)]
     pub avatar_enabled: bool,
     #[serde(default)]
+    pub show_experimental: bool,
+    #[serde(default)]
     pub interaction_enabled: bool,
     #[serde(default)]
     pub review_before_send: bool,
@@ -147,6 +149,10 @@ impl VrOverlaySettings {
             .atan2(self.distance_meters.max(0.1))
             .to_degrees()
     }
+
+    pub const fn spatial_interaction_enabled(&self) -> bool {
+        self.show_experimental && self.interaction_enabled
+    }
 }
 
 impl Default for VrOverlaySettings {
@@ -155,6 +161,7 @@ impl Default for VrOverlaySettings {
             audio_source_filter: AudioSourceFilter::default(),
             enabled: true,
             avatar_enabled: false,
+            show_experimental: false,
             interaction_enabled: false,
             review_before_send: false,
             captions_enabled: true,
@@ -539,7 +546,7 @@ fn run_vr_worker(
     }
 
     while !shutdown.load(Ordering::Acquire) {
-        let timeout = if settings.interaction_enabled
+        let timeout = if settings.spatial_interaction_enabled()
             || (settings.avatar_enabled && status.lock().avatar_available)
         {
             next_avatar_frame
@@ -802,11 +809,13 @@ fn run_vr_worker(
                 }
                 Ok(VrCommand::UpdateSettings(mut updated)) => {
                     updated.normalize();
-                    if updated.interaction_enabled && !settings.interaction_enabled {
+                    if updated.spatial_interaction_enabled()
+                        && !settings.spatial_interaction_enabled()
+                    {
                         voice_initialized = voice.is_some();
                         status.lock().interaction_error = None;
                     }
-                    if !updated.interaction_enabled {
+                    if !updated.spatial_interaction_enabled() {
                         voice_bridge.lock().stop();
                         if let Some(objects) = voice.as_mut() {
                             objects.suspend();
@@ -956,22 +965,18 @@ fn run_vr_worker(
                     Err(error) => {
                         let lost = error.connection_lost();
                         let mut st = status.lock();
-                        st.last_error = Some(error.to_string());
                         if lost {
                             // Destroy before shutdown. Captions remain available for reconnect.
                             voice_bridge.lock().stop();
                             voice = None;
-                            st.interaction_available = false;
                             avatar = None;
                             vr_overlay = None;
                             graphics = None;
                             vr_session = None;
                             is_overlay_visible = false;
-                            st.steamvr_connected = false;
-                            st.avatar_available = false;
-                            st.avatar_present = false;
-                            st.avatar_attention = false;
-                            st.avatar_greeting = false;
+                            st.disconnected();
+                        } else {
+                            st.last_error = Some(error.to_string());
                         }
                     }
                 }
@@ -1005,7 +1010,7 @@ fn run_vr_worker(
             st.avatar_attention = false;
             st.avatar_greeting = false;
         }
-        if settings.interaction_enabled
+        if settings.spatial_interaction_enabled()
             && !voice_initialized
             && let Some(session) = &vr_session
             && let Some((gpu, _)) = &graphics
@@ -1018,8 +1023,9 @@ fn run_vr_worker(
         }
         {
             let mut st = status.lock();
-            st.interaction_available =
-                settings.interaction_enabled && voice.is_some() && st.interaction_error.is_none();
+            st.interaction_available = settings.spatial_interaction_enabled()
+                && voice.is_some()
+                && st.interaction_error.is_none();
         }
         // Input and release cleanup keep ticking even when the companion has
         // faded out. Captions and host commands continue on this same worker.
@@ -1027,7 +1033,7 @@ fn run_vr_worker(
             next_avatar_frame = Instant::now() + Duration::from_secs_f64(1.0 / 60.0);
             let mut snapshot = voice_bridge.lock().snapshot.clone();
             snapshot.review_enabled &= settings.review_before_send;
-            let active = settings.interaction_enabled
+            let active = settings.spatial_interaction_enabled()
                 && snapshot.enabled
                 && status.lock().interaction_available;
             let presentation = companion.lock().clone();
@@ -1396,5 +1402,16 @@ mod tests {
             ids
         );
         assert_eq!(entries[2].source, "Third sentence complete");
+    }
+
+    #[test]
+    fn spatial_interaction_stays_gated_until_experimental_features_are_enabled() {
+        let mut settings: VrOverlaySettings =
+            serde_json::from_str(r#"{"interaction_enabled":true}"#).unwrap();
+        assert!(!settings.show_experimental);
+        assert!(!settings.spatial_interaction_enabled());
+
+        settings.show_experimental = true;
+        assert!(settings.spatial_interaction_enabled());
     }
 }

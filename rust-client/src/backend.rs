@@ -60,6 +60,9 @@ struct BackendProcesses {
     corpus_log_capture: Option<BoundedLogCapture>,
     child: Option<Child>,
     corpus_child: Option<Child>,
+    backend_ready: bool,
+    corpus_ready: bool,
+    last_auto_restart: Option<std::time::Instant>,
     #[cfg(windows)]
     job: Option<KillOnCloseJob>,
 }
@@ -259,6 +262,29 @@ impl BackendManager {
             .shutdown();
     }
 
+    pub(crate) fn has_managed_inference(&mut self) -> bool {
+        self.processes()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .has_live_inference_child()
+    }
+
+    pub(crate) fn is_inference_running(&mut self, server_url: &str) -> bool {
+        if server_reachable(server_url) {
+            return true;
+        }
+        self.has_managed_inference()
+    }
+
+    /// Stops only the managed inference backend when idle so ONNX CUDA arenas
+    /// and local `llama-server` models release 100% of GPU memory.
+    pub(crate) fn stop_idle_inference(&mut self) -> bool {
+        self.processes()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .stop_inference_only()
+    }
+
     pub fn shutdown(&mut self) {
         let Some(processes) = self.processes.take() else {
             return;
@@ -339,12 +365,61 @@ impl BackendManager {
 }
 
 impl BackendProcesses {
+    fn has_live_inference_child(&mut self) -> bool {
+        let Some(child) = &mut self.child else {
+            return false;
+        };
+        match child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(_)) => {
+                if self.backend_ready {
+                    self.child = None;
+                    self.backend_ready = false;
+                    self.finish_log_capture();
+                }
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn stop_inference_only(&mut self) -> bool {
+        let Some(mut child) = self.child.take() else {
+            return false;
+        };
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+        self.backend_ready = false;
+        self.last_auto_restart = None;
+        self.finish_log_capture();
+        true
+    }
+
+    fn reap_exited_ready_backend(&mut self) {
+        if !self.backend_ready {
+            return;
+        }
+        if let Some(child) = &mut self.child
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            log::warn!("Local backend exited after reaching ready ({status}); restarting on demand");
+            self.child = None;
+            self.backend_ready = false;
+            self.finish_log_capture();
+        }
+    }
+
     fn prepare(
         &mut self,
         manager: &mut BackendManager,
         server_url: &str,
     ) -> Result<BackendStart, String> {
         if server_reachable(server_url) {
+            if self.child.is_some() {
+                self.backend_ready = true;
+            }
             return Ok(BackendStart::Ready);
         }
         if !is_local_server(server_url) {
@@ -355,6 +430,7 @@ impl BackendProcesses {
         if let BackendStart::Starting(stage) = self.prepare_corpus(manager)? {
             return Ok(BackendStart::Starting(stage));
         }
+        self.reap_exited_ready_backend();
         if self.child.is_some() {
             return Ok(BackendStart::Starting(BackendStartupStage::Inference));
         }
@@ -373,6 +449,9 @@ impl BackendProcesses {
 
     fn corpus_state(&mut self, manager: &BackendManager) -> Result<Option<BackendStart>, String> {
         if server_reachable(CORPUS_SERVER_URL) {
+            if self.corpus_child.is_some() {
+                self.corpus_ready = true;
+            }
             return Ok(Some(BackendStart::Ready));
         }
         if let Some(child) = &mut self.corpus_child {
@@ -381,8 +460,13 @@ impl BackendProcesses {
                     return Ok(Some(BackendStart::Starting(BackendStartupStage::Corpus)));
                 }
                 Ok(Some(status)) => {
+                    let was_ready = std::mem::replace(&mut self.corpus_ready, false);
                     self.corpus_child = None;
                     self.finish_corpus_log_capture();
+                    if was_ready {
+                        log::warn!("XR Corpus exited unexpectedly ({status}); scheduling restart");
+                        return Ok(None);
+                    }
                     return Err(format!(
                         "XR Corpus exited before it became ready ({status})\n\nLog Traceback:\n{}",
                         manager
@@ -399,12 +483,20 @@ impl BackendProcesses {
 
     fn status(&mut self, manager: &mut BackendManager, server_url: &str) -> BackendStatus {
         if server_reachable(server_url) {
+            if self.child.is_some() {
+                self.backend_ready = true;
+            }
             return BackendStatus::Ready;
         }
         match self.corpus_state(manager) {
             Ok(Some(BackendStart::Ready)) => {}
             Ok(Some(BackendStart::Starting(stage))) => return BackendStatus::Starting(stage),
-            Ok(None) => return BackendStatus::Failed("XR Corpus is unavailable".into()),
+            Ok(None) => {
+                if let Err(error) = self.start_corpus(manager) {
+                    return BackendStatus::Failed(error);
+                }
+                return BackendStatus::Starting(BackendStartupStage::Corpus);
+            }
             Err(error) => return BackendStatus::Failed(error),
         }
         if self.child.is_none() {
@@ -418,12 +510,26 @@ impl BackendProcesses {
         };
         match child.try_wait() {
             Ok(Some(status)) => {
+                let was_ready = std::mem::replace(&mut self.backend_ready, false);
                 self.child = None;
+                self.finish_log_capture();
+                let within_cooldown = self
+                    .last_auto_restart
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(30));
+                if was_ready && !within_cooldown {
+                    log::warn!(
+                        "Backend exited unexpectedly ({status}); attempting automatic restart"
+                    );
+                    self.last_auto_restart = Some(std::time::Instant::now());
+                    return match self.start_backend(manager) {
+                        Ok(()) => BackendStatus::Starting(BackendStartupStage::Inference),
+                        Err(error) => BackendStatus::Failed(error),
+                    };
+                }
                 #[cfg(windows)]
-                {
+                if self.corpus_child.is_none() {
                     self.job = None;
                 }
-                self.finish_log_capture();
                 let log = manager.get_latest_log();
                 let detail = if log.trim().is_empty() {
                     format!("Backend launcher exited before it became ready ({status})")
@@ -458,6 +564,9 @@ impl BackendProcesses {
             }
             let _ = child.wait();
         }
+        self.backend_ready = false;
+        self.corpus_ready = false;
+        self.last_auto_restart = None;
         self.finish_log_capture();
         self.finish_corpus_log_capture();
     }
@@ -518,7 +627,11 @@ impl BackendProcesses {
 
         #[cfg(windows)]
         {
-            let job = KillOnCloseJob::new()?;
+            let created_new_job = self.job.is_none();
+            if created_new_job {
+                self.job = Some(KillOnCloseJob::new()?);
+            }
+            let job = self.job.as_ref().expect("Windows job initialized");
             if let Err(error) = job.assign(&child) {
                 let mut child = child;
                 let _ = child.kill();
@@ -526,9 +639,13 @@ impl BackendProcesses {
                 if let Some(capture) = log_capture {
                     capture.finish();
                 }
+                if created_new_job {
+                    self.job = None;
+                }
                 return Err(error);
             }
-            if let Some(corpus_child) = &self.corpus_child
+            if created_new_job
+                && let Some(corpus_child) = &self.corpus_child
                 && let Err(error) = job.assign(corpus_child)
             {
                 let mut child = child;
@@ -537,15 +654,17 @@ impl BackendProcesses {
                 if let Some(capture) = log_capture {
                     capture.finish();
                 }
+                self.job = None;
                 return Err(error);
             }
-            self.job = Some(job);
             self.child = Some(child);
+            self.backend_ready = false;
             self.log_capture = log_capture;
         }
         #[cfg(not(windows))]
         {
             self.child = Some(child);
+            self.backend_ready = false;
             self.log_capture = log_capture;
         }
         Ok(())
@@ -606,6 +725,7 @@ impl BackendProcesses {
             job.assign(&child)?;
         }
         self.corpus_child = Some(child);
+        self.corpus_ready = false;
         Ok(())
     }
 }
@@ -850,4 +970,113 @@ fn server_address(server_url: &str) -> Option<&str> {
     }
     let address = without_scheme.split('/').next()?.trim();
     (!address.is_empty()).then_some(address)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spawn_short_lived_child() -> Child {
+        #[cfg(unix)]
+        {
+            Command::new("sh")
+                .args(["-c", "exit 0"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn exited test child")
+        }
+        #[cfg(windows)]
+        {
+            Command::new("cmd")
+                .args(["/C", "exit 0"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn exited test child")
+        }
+    }
+
+    fn spawn_long_lived_child() -> Child {
+        #[cfg(unix)]
+        {
+            Command::new("sleep")
+                .arg("30")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn sleeping test child")
+        }
+        #[cfg(windows)]
+        {
+            Command::new("ping")
+                .args(["-n", "31", "127.0.0.1"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn sleeping test child")
+        }
+    }
+
+    #[test]
+    fn stop_inference_only_stops_backend_while_preserving_corpus() {
+        let mut processes = BackendProcesses {
+            child: Some(spawn_long_lived_child()),
+            corpus_child: Some(spawn_long_lived_child()),
+            backend_ready: true,
+            corpus_ready: true,
+            ..BackendProcesses::default()
+        };
+        assert!(processes.has_live_inference_child());
+        assert!(processes.stop_inference_only());
+        assert!(!processes.has_live_inference_child());
+        assert!(!processes.backend_ready);
+        assert!(processes.corpus_ready);
+        assert!(
+            processes
+                .corpus_child
+                .as_mut()
+                .unwrap()
+                .try_wait()
+                .unwrap()
+                .is_none(),
+            "corpus process must remain alive when unloading idle inference"
+        );
+        processes.shutdown();
+    }
+
+    #[test]
+    fn post_ready_exit_is_reaped_while_startup_exit_is_preserved_for_error_reporting() {
+        let mut ready_exited = spawn_short_lived_child();
+        let _ = ready_exited.wait();
+        let mut processes = BackendProcesses {
+            child: Some(ready_exited),
+            backend_ready: true,
+            ..BackendProcesses::default()
+        };
+        processes.reap_exited_ready_backend();
+        assert!(
+            processes.child.is_none(),
+            "exited post-ready backend must be reaped so next prepare() restarts cleanly"
+        );
+        assert!(!processes.backend_ready);
+
+        let mut startup_exited = spawn_short_lived_child();
+        let _ = startup_exited.wait();
+        let mut startup_failed = BackendProcesses {
+            child: Some(startup_exited),
+            backend_ready: false,
+            ..BackendProcesses::default()
+        };
+        startup_failed.reap_exited_ready_backend();
+        assert!(
+            startup_failed.child.is_some(),
+            "pre-ready exit must remain visible to status() startup error diagnostics"
+        );
+        startup_failed.shutdown();
+    }
 }

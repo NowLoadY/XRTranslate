@@ -46,7 +46,7 @@ fn render_header(
 ) {
     let lang = context.language;
     let tr = |s| crate::i18n::tr(lang, s);
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new("SteamVR")
                 .size(20.0)
@@ -85,6 +85,32 @@ fn render_header(
                 VrOverlayUiAction::ConnectSteamVr
             });
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let more_settings = crate::ui::components::round_icon_button(
+                ui,
+                tr("More settings"),
+                xrtranslate_client_core::ui::icon!("settings.svg"),
+                32.0,
+            );
+            egui::Popup::from_toggle_button_response(&more_settings)
+                .id(ui.make_persistent_id("vr_overlay_more_settings"))
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .align(egui::RectAlign::BOTTOM_END)
+                .layout(egui::Layout::top_down(egui::Align::Min))
+                .show(|ui| {
+                    if crate::ui::components::toggle_with_label(
+                        ui,
+                        &mut settings.show_experimental,
+                        tr("Show experimental features"),
+                    )
+                    .changed()
+                        && !settings.show_experimental
+                    {
+                        settings.interaction_enabled = false;
+                        settings.review_before_send = false;
+                    }
+                });
+        });
     });
     ui.horizontal_wrapped(|ui| {
         for (label, enabled) in [
@@ -113,29 +139,29 @@ fn render_header(
             actions.push(VrOverlayUiAction::VisitAvatar);
         }
     });
-    let english = lang == crate::i18n::UiLanguage::English;
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .checkbox(&mut settings.interaction_enabled, tr("Voice controls"))
-            .on_hover_text(if english {
-                "Spatial voice controls"
-            } else {
-                "空间语音交互"
-            })
+    if settings.show_experimental {
+        ui.horizontal_wrapped(|ui| {
+            if crate::ui::components::checkbox(
+                ui,
+                &mut settings.interaction_enabled,
+                tr("Voice controls"),
+            )
+            .on_hover_text(tr("Spatial voice controls"))
             .changed()
-            && settings.interaction_enabled
-        {
-            settings.avatar_enabled = true;
-        }
-        if settings.interaction_enabled {
-            crate::ui::components::checkbox(ui, &mut settings.review_before_send, tr("Review OSC"))
-                .on_hover_text(if english {
-                    "Review before sending to OSC"
-                } else {
-                    "审核后发送 OSC 正文"
-                });
-        }
-    });
+                && settings.interaction_enabled
+            {
+                settings.avatar_enabled = true;
+            }
+            if settings.interaction_enabled {
+                crate::ui::components::checkbox(
+                    ui,
+                    &mut settings.review_before_send,
+                    tr("Review OSC"),
+                )
+                .on_hover_text(tr("Review before sending to OSC"));
+            }
+        });
+    }
     crate::ui::notifications::observe_error(
         ui.ctx(),
         egui::Id::unique("steamvr_subtitles"),
@@ -151,12 +177,11 @@ fn render_header(
     crate::ui::notifications::observe_error(
         ui.ctx(),
         egui::Id::unique("steamvr_voice_objects"),
-        if english {
-            "Spatial voice controls are unavailable."
-        } else {
-            "空间语音交互暂不可用。"
-        },
-        context.status.interaction_error.as_deref(),
+        tr("Spatial voice controls are unavailable."),
+        settings
+            .show_experimental
+            .then_some(context.status.interaction_error.as_deref())
+            .flatten(),
     );
 }
 

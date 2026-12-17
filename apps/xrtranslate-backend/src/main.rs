@@ -472,7 +472,8 @@ struct BackendState {
     connected_devices: Arc<tokio::sync::RwLock<HashMap<u64, ActiveDeviceEntry>>>,
     live_vad_defaults: Arc<watch::Sender<xrtranslate_protocol::HostVadDefaultsUpdate>>,
     onnx_runtime: Arc<tokio::sync::OnceCell<()>>,
-    audio_runtime: Arc<tokio::sync::OnceCell<Option<model_service::ModelService>>>,
+    translation_service: model_service::ModelService,
+    audio_runtime: Arc<tokio::sync::OnceCell<model_service::ModelService>>,
     text_inference: Arc<tokio::sync::OnceCell<NativeInference>>,
     agent_runtime: Arc<tokio::sync::OnceCell<Option<capabilities::TextResources>>>,
     speech_runtime: Arc<tokio::sync::OnceCell<capabilities::SpeechResources>>,
@@ -531,16 +532,15 @@ async fn run_backend() -> Result<(), Box<dyn std::error::Error>> {
         assign_managed_ports(&mut model_plan)?;
     }
     let model_plan = Arc::new(model_plan);
-    let _translation_service = if args.manage_llama_servers {
-        model_service::ModelService::start(
-            Arc::clone(&model_plan),
-            xrtranslate_assets::ModelCapability::Translation,
-            args.model_start_timeout_seconds,
-        )
-        .await?
-    } else {
-        None
-    };
+    let translation_service = model_service::ModelService::new(
+        Arc::clone(&model_plan),
+        xrtranslate_assets::ModelCapability::Translation,
+        args.model_start_timeout_seconds,
+        args.manage_llama_servers,
+    );
+    if args.manage_llama_servers {
+        drop(translation_service.acquire().await?);
+    }
     let address = format!("{}:{}", config.server.host, config.server.port);
     let inference_scheduler = InferenceScheduler::new(
         usize::from(model_plan.asr_runtime().parallel_slots),
@@ -580,6 +580,7 @@ async fn run_backend() -> Result<(), Box<dyn std::error::Error>> {
         connected_devices: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
         live_vad_defaults: Arc::new(live_vad_tx),
         onnx_runtime: Arc::new(tokio::sync::OnceCell::new()),
+        translation_service,
         audio_runtime: Arc::new(tokio::sync::OnceCell::new()),
         text_inference: Arc::new(tokio::sync::OnceCell::new()),
         agent_runtime: Arc::new(tokio::sync::OnceCell::new()),
@@ -642,16 +643,18 @@ async fn run_backend() -> Result<(), Box<dyn std::error::Error>> {
             axum::routing::delete(tts_session::release_reference_session),
         )
         .route("/integrations/vrcx/status", get(vrcx_status))
-        .with_state(state);
+        .with_state(state.clone());
 
     let listener = TcpListener::bind(&address).await?;
     info!(%address, "native backend transport is listening");
-    axum::serve(
+    let serve_result = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
-    .await?;
+    .await;
+    state.shutdown_models().await;
+    serve_result?;
     Ok(())
 }
 
@@ -1047,13 +1050,27 @@ async fn serve_session(
         outbound_receiver,
         generation_receiver.clone(),
     ));
+    let mut _audio_model_lease = None;
+    let mut _translation_model_lease = None;
     let mut pipeline = if text_only {
         None
     } else {
-        if let Err(error) = state.prepare_audio().await {
-            reject_session(error, outbound_sender, reader, writer_task).await;
-            return;
-        }
+        let audio_lease = match state.prepare_audio().await {
+            Ok(lease) => lease,
+            Err(error) => {
+                reject_session(error, outbound_sender, reader, writer_task).await;
+                return;
+            }
+        };
+        let translation_lease = match state.translation_service.acquire().await {
+            Ok(lease) => lease,
+            Err(error) => {
+                reject_session(error, outbound_sender, reader, writer_task).await;
+                return;
+            }
+        };
+        _audio_model_lease = Some(audio_lease);
+        _translation_model_lease = Some(translation_lease);
         match NativePipeline::new(&state.config, &state.project_root, &state.model_plan) {
             Ok(mut pipeline) => {
                 let defaults = *state.live_vad_defaults.borrow();
@@ -1112,8 +1129,10 @@ async fn serve_session(
         }
     };
     let (prompt_trace_sender, mut prompt_trace_receiver) = watch::channel(None);
+    let on_demand_translation = text_only.then(|| state.translation_service.clone());
     let worker = tokio::spawn(run_inference_worker(
         inference,
+        on_demand_translation,
         job_receiver,
         result_sender,
         generation_receiver.clone(),
@@ -2210,6 +2229,47 @@ fn reserve_model_port(url: &str) -> Result<(StdTcpListener, u16), String> {
     Ok((listener, port))
 }
 
+async fn probe_managed_model_ready(
+    model_plan: &NativeProviderPlan,
+    capability: xrtranslate_assets::ModelCapability,
+) -> bool {
+    let Ok(client) = ReqwestClient::new_direct(Duration::from_secs(3)) else {
+        return false;
+    };
+    match capability {
+        xrtranslate_assets::ModelCapability::Asr if model_plan.asr_uses_llama_server() => {
+            let (Ok(health), Ok(models)) = (
+                health_url(model_plan.asr_url()),
+                models_url(model_plan.asr_url()),
+            ) else {
+                return false;
+            };
+            check_model_ready(&client, &health, &models, model_plan.asr_model_alias())
+                .await
+                .is_ok()
+        }
+        xrtranslate_assets::ModelCapability::Translation
+            if model_plan.translation_uses_llama_server() =>
+        {
+            let (Ok(health), Ok(models)) = (
+                health_url(model_plan.translation_url()),
+                models_url(model_plan.translation_url()),
+            ) else {
+                return false;
+            };
+            check_model_ready(
+                &client,
+                &health,
+                &models,
+                model_plan.translation_model_alias(),
+            )
+            .await
+            .is_ok()
+        }
+        _ => true,
+    }
+}
+
 async fn wait_for_model_servers(
     model_plan: &NativeProviderPlan,
     timeout_seconds: u64,
@@ -2650,6 +2710,7 @@ fn resolve_speaker(
 
 async fn run_inference_worker(
     inference: NativeInference,
+    on_demand_translation: Option<model_service::ModelService>,
     mut jobs: mpsc::Receiver<InferenceJob>,
     events: mpsc::Sender<InferenceEvent>,
     mut generation: watch::Receiver<PipelineGeneration>,
@@ -2664,6 +2725,7 @@ async fn run_inference_worker(
     prompt_graphs: Arc<tokio::sync::RwLock<PromptGraphSet>>,
     prompt_traces: watch::Sender<Option<(PipelineGeneration, PromptExecutionTrace)>>,
 ) {
+    let mut active_translation_lease: Option<model_service::ModelLease> = None;
     let mut previous_transcript: Option<(PipelineGeneration, String)> = None;
     let mut recognition_bias = asr_bias::RecognitionBias::default();
     let mut recognition_evidence = RecognitionEvidence::default();
@@ -2719,6 +2781,9 @@ async fn run_inference_worker(
                 }
             }
         } else {
+            // Release any on-demand model lease once all queued and in-flight
+            // translations have completed, so idle text sockets do not pin VRAM.
+            active_translation_lease = None;
             jobs.recv().await.map(InferenceWork::Queued)
         };
         sentence_assembler.reset_unless_generation(*generation.borrow());
@@ -2830,6 +2895,24 @@ async fn run_inference_worker(
                 }
                 if *generation.borrow() != job.generation {
                     continue;
+                }
+                if !job.translation_options.asr_only
+                    && active_translation_lease.is_none()
+                    && let Some(service) = &on_demand_translation
+                {
+                    match service.acquire().await {
+                        Ok(lease) => active_translation_lease = Some(lease),
+                        Err(message) => {
+                            let _ = events
+                                .send(InferenceEvent::Error {
+                                    generation: job.generation,
+                                    scope: ErrorScope::Request,
+                                    message,
+                                })
+                                .await;
+                            continue;
+                        }
+                    }
                 }
                 if job.context.is_snapshot() {
                     let fresh = match corpus_client.create_session().await {

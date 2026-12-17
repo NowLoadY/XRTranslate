@@ -30,6 +30,10 @@ pub(crate) struct Ask {
 }
 
 impl Ask {
+    pub fn busy(&self) -> bool {
+        self.running.is_some() || !self.queue.is_empty() || self.preparing.is_some()
+    }
+
     pub fn request(&mut self, prompt: String, ctx: &egui::Context) -> Reply {
         self.request_with_cancel(
             InferenceInput::Text(AskRequest::Prompt { prompt }),

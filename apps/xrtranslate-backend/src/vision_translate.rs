@@ -417,6 +417,7 @@ mod tests {
                 .0,
             ),
             onnx_runtime: Default::default(),
+            translation_service: Default::default(),
             audio_runtime: Default::default(),
             text_inference: Default::default(),
             agent_runtime: Default::default(),

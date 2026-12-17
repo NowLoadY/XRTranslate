@@ -19,6 +19,8 @@ use xrtranslate_protocol::PromptGraphSet;
 
 pub(crate) use xrtranslate_client_core::services::select_text_languages as select_languages_with_options;
 
+const IDLE_DRAINED_CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
+
 struct TextConnection {
     session: Option<SessionHandle>,
     tx: Sender<SessionEvent>,
@@ -238,6 +240,16 @@ impl TextTranslation {
         self.tasks.iter().any(|task| !task.terminal)
     }
 
+    pub(crate) fn close_idle_connections(&mut self) {
+        self.retire_finished();
+        for task in &mut self.tasks {
+            if task.is_idle() {
+                task.connection.close();
+            }
+        }
+        self.retire_finished();
+    }
+
     pub(crate) fn busy_host(&self) -> bool {
         self.tasks.iter().any(|task| {
             task.scope.owner.is_host()
@@ -288,7 +300,12 @@ impl TextTranslation {
                     _ => {}
                 }
             }
-            if !task.connection.drained && task.last_activity.elapsed() > Duration::from_secs(180) {
+            let idle_timeout = if task.connection.drained {
+                IDLE_DRAINED_CONNECTION_TIMEOUT
+            } else {
+                Duration::from_secs(180)
+            };
+            if task.last_activity.elapsed() > idle_timeout {
                 task.connection.close();
             }
         }

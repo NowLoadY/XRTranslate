@@ -1,15 +1,37 @@
 //! Shared resources are prepared by the first consumer that needs them.
 use crate::{
     BackendState, OnnxRuntimeDiagnostic, RuntimeLayout, TtsAdapter, VoiceLibrary,
-    initialize_managed_onnx_runtime, model_service::ModelService, runtime_diagnostic,
+    initialize_managed_onnx_runtime,
+    model_service::{ModelLease, ModelService},
+    runtime_diagnostic,
 };
-use std::sync::Arc;
+use std::{ops::Deref, sync::Arc};
 use xrtranslate_assets::ModelCapability;
 
 pub(crate) struct TextResources {
     plan: crate::NativeProviderPlan,
     inference: tokio::sync::OnceCell<crate::NativeInference>,
-    _service: Option<ModelService>,
+    service: ModelService,
+}
+
+pub(crate) struct PreparedText<'a> {
+    inference: &'a crate::NativeInference,
+    _lease: ModelLease,
+}
+
+impl<'a> PreparedText<'a> {
+    #[cfg(test)]
+    pub(crate) const fn inference(&self) -> &'a crate::NativeInference {
+        self.inference
+    }
+}
+
+impl Deref for PreparedText<'_> {
+    type Target = crate::NativeInference;
+
+    fn deref(&self) -> &Self::Target {
+        self.inference
+    }
 }
 
 pub(crate) struct SpeechResources {
@@ -25,7 +47,7 @@ impl BackendState {
     pub(crate) async fn prepare_text(
         &self,
         target: xrtranslate_protocol::AskTarget,
-    ) -> Result<&crate::NativeInference, String> {
+    ) -> Result<PreparedText<'_>, String> {
         let resources = if target == xrtranslate_protocol::AskTarget::Agent {
             self.agent_runtime
                 .get_or_try_init(|| async {
@@ -34,21 +56,19 @@ impl BackendState {
                     };
                     let mut plan = crate::NativeProviderPlan::resolve(&config, &self.project_root)?;
                     plan.check_capability_assets(ModelCapability::Translation)?;
-                    let service = if self.manage_models {
+                    if self.manage_models {
                         crate::assign_managed_ports(&mut plan)?;
-                        ModelService::start(
-                            Arc::new(plan.clone()),
-                            ModelCapability::Translation,
-                            self.model_start_timeout,
-                        )
-                        .await?
-                    } else {
-                        None
-                    };
+                    }
+                    let service = ModelService::new(
+                        Arc::new(plan.clone()),
+                        ModelCapability::Translation,
+                        self.model_start_timeout,
+                        self.manage_models,
+                    );
                     Ok::<_, String>(Some(TextResources {
                         plan,
                         inference: Default::default(),
-                        _service: service,
+                        service,
                     }))
                 })
                 .await?
@@ -56,9 +76,13 @@ impl BackendState {
         } else {
             None
         };
-        let (plan, inference) = resources.map_or(
-            (self.model_plan.as_ref(), self.text_inference.as_ref()),
-            |resources| (&resources.plan, &resources.inference),
+        let (plan, inference, service) = resources.map_or(
+            (
+                self.model_plan.as_ref(),
+                self.text_inference.as_ref(),
+                &self.translation_service,
+            ),
+            |resources| (&resources.plan, &resources.inference, &resources.service),
         );
         if target == xrtranslate_protocol::AskTarget::Agent && !plan.translation_supports_chat()? {
             return Err("Selected Agent model does not support general chat".into());
@@ -66,11 +90,16 @@ impl BackendState {
         if !plan.translation_supports_ask()? {
             return Err("Selected translation model does not support Ask instructions".into());
         }
+        let lease = service.acquire().await?;
         // Reuse the stateless adapter and its HTTP pool across rounds, without
         // retaining messages or credentials outside their existing owners.
-        inference
+        let inference = inference
             .get_or_try_init(|| async { crate::NativeInference::for_text(plan) })
-            .await
+            .await?;
+        Ok(PreparedText {
+            inference,
+            _lease: lease,
+        })
     }
 
     async fn prepare_onnx(&self) -> Result<(), String> {
@@ -82,25 +111,32 @@ impl BackendState {
             .copied()
     }
 
-    pub(crate) async fn prepare_audio(&self) -> Result<(), String> {
-        self.audio_runtime
+    pub(crate) async fn prepare_audio(&self) -> Result<ModelLease, String> {
+        let service = self
+            .audio_runtime
             .get_or_try_init(|| async {
                 self.model_plan
                     .check_capability_assets(ModelCapability::Asr)?;
                 self.prepare_onnx().await?;
-                if self.manage_models {
-                    ModelService::start(
-                        Arc::clone(&self.model_plan),
-                        ModelCapability::Asr,
-                        self.model_start_timeout,
-                    )
-                    .await
-                } else {
-                    Ok(None)
-                }
+                Ok::<_, String>(ModelService::new(
+                    Arc::clone(&self.model_plan),
+                    ModelCapability::Asr,
+                    self.model_start_timeout,
+                    self.manage_models,
+                ))
             })
-            .await
-            .map(|_| ())
+            .await?;
+        service.acquire().await
+    }
+
+    pub(crate) async fn shutdown_models(&self) {
+        self.translation_service.shutdown().await;
+        if let Some(service) = self.audio_runtime.get() {
+            service.shutdown().await;
+        }
+        if let Some(Some(agent)) = self.agent_runtime.get() {
+            agent.service.shutdown().await;
+        }
     }
 
     pub(crate) async fn prepare_speech(&self) -> Result<&SpeechResources, String> {
@@ -209,6 +245,7 @@ mod tests {
                 .0,
             ),
             onnx_runtime: Default::default(),
+            translation_service: Default::default(),
             audio_runtime: Default::default(),
             text_inference: Default::default(),
             agent_runtime: Default::default(),
@@ -241,7 +278,8 @@ mod tests {
             assert_eq!(response.status(), axum::http::StatusCode::OK);
             let payload = received.try_recv().unwrap();
             if target == AskTarget::Agent {
-                let inference = state.prepare_text(target).await.unwrap();
+                let prepared = state.prepare_text(target).await.unwrap();
+                let inference = prepared.inference();
                 // Cache ownership is deterministic; a pooled connection may be
                 // replaced by the HTTP transport or a system proxy.
                 assert!(

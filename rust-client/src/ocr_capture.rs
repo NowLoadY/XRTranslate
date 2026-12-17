@@ -260,6 +260,7 @@ impl FrameSignature {
 }
 
 const VISUAL_CACHE_CAPACITY: usize = 8;
+const IDLE_OCR_UNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
 
 fn blocks_equivalent(a: &[ScreenTextBlock], b: &[ScreenTextBlock]) -> bool {
     if a.len() != b.len() {
@@ -283,7 +284,7 @@ fn run(
         xrtranslate_config::AppConfig::from_path_with_user_config(&root.join("config.json"), &root)
             .map_err(|e| e.to_string())?;
     let mut capture = ScreenCapture::new(cancelled)?;
-    let mut runtime = OcrRuntime::load(&root, &config, cancelled)?;
+    let mut runtime = Some(OcrRuntime::load(&root, &config, cancelled)?);
     // Multi-frame visual LRU cache: returning to a recently seen screen/tab
     // hits the cache immediately with zero OCR inference.
     let mut visual_cache: VecDeque<(FrameSignature, Vec<ScreenTextBlock>)> =
@@ -301,14 +302,28 @@ fn run(
         let Some(region) = current.region else {
             empty_since = None;
             pending_motion = None;
-            let _ = changes.recv();
+            if runtime.is_some() {
+                if changes.recv_timeout(IDLE_OCR_UNLOAD_TIMEOUT).is_err() {
+                    runtime = None;
+                    log::info!("Unloaded idle OCR model while no region is selected");
+                }
+            } else {
+                let _ = changes.recv();
+            }
             continue;
         };
         if current.paused {
             empty_since = None;
             pending_motion = None;
             publish(events, CaptureEvent::Idle(current.revision));
-            let _ = changes.recv();
+            if runtime.is_some() {
+                if changes.recv_timeout(IDLE_OCR_UNLOAD_TIMEOUT).is_err() {
+                    runtime = None;
+                    log::info!("Unloaded paused OCR model to release memory");
+                }
+            } else {
+                let _ = changes.recv();
+            }
             continue;
         }
         let started = Instant::now();
@@ -398,7 +413,25 @@ fn run(
 
                     pending_motion = None;
                     publish(events, CaptureEvent::Busy(current.revision));
-                    let res = runtime.recognize(image, cancelled);
+                    if runtime.as_mut().is_some_and(OcrRuntime::process_exited) {
+                        log::warn!("OCR model process exited unexpectedly; reloading");
+                        runtime = None;
+                    }
+                    let res = match &mut runtime {
+                        Some(loaded) => loaded.recognize(image, cancelled),
+                        None => match OcrRuntime::load(&root, &config, cancelled) {
+                            Ok(mut loaded) => {
+                                let recognized = loaded.recognize(image, cancelled);
+                                runtime = Some(loaded);
+                                recognized
+                            }
+                            Err(error) => Err(error),
+                        },
+                    };
+                    if res.is_err() && runtime.as_mut().is_some_and(OcrRuntime::process_exited) {
+                        log::warn!("OCR model process stopped during recognition; scheduling reload");
+                        runtime = None;
+                    }
                     if let Ok(blocks) = &res {
                         if visual_cache.len() >= VISUAL_CACHE_CAPACITY {
                             visual_cache.pop_front();

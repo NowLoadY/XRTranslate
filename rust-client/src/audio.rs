@@ -556,9 +556,27 @@ impl AudioRouteControl {
         }
     }
 
+    fn disconnect(&self, reason: impl FnOnce() -> String) {
+        if self
+            .state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                matches!(
+                    decode_route_state(state),
+                    AudioRouteState::Starting | AudioRouteState::Running
+                )
+                .then_some(encode_route_state(AudioRouteState::Faulted))
+            })
+            .is_ok()
+        {
+            log::info!("{}", reason());
+        }
+    }
+
     fn stream_error(&self, node: &str, error: cpal::Error) {
         if stream_error_is_recoverable(&error) {
             log::debug!("{node}: {error}");
+        } else if stream_error_is_endpoint_disconnect(&error) {
+            self.disconnect(|| format!("{node} endpoint disconnected: {error}"));
         } else {
             self.fail(|| format!("{node} stream failed: {error}"));
         }
@@ -572,6 +590,33 @@ fn stream_error_is_recoverable(error: &cpal::Error) -> bool {
         error.kind(),
         cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied
     )
+}
+
+fn stream_error_is_endpoint_disconnect(error: &cpal::Error) -> bool {
+    error.kind() == cpal::ErrorKind::DeviceNotAvailable
+        || message_is_endpoint_disconnect(&error.to_string())
+}
+
+fn message_is_endpoint_disconnect(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("0x88890004")
+        || lower.contains("audclnt_e_device_invalidated")
+        || lower.contains("0x88890026")
+        || lower.contains("audclnt_e_resources_invalidated")
+        || lower.contains("0x8007048f")
+        || lower.contains("device is not connected")
+        || lower.contains("0x80070490")
+        || lower.contains("system audio capture stream disconnected")
+        || lower.contains("no such entity")
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum CaptureIssue {
+    /// Expected departure of an active audio endpoint or target application
+    /// (for example when SteamVR or a captured game exits).
+    Disconnected,
+    /// Unexpected hardware, format, or subsystem failure.
+    Failed(String),
 }
 
 #[derive(Clone)]
@@ -877,7 +922,7 @@ enum ActiveCapture {
 /// backends, so route-local workers subscribe to this fanout instead.
 struct MicrophoneFanout {
     senders: Arc<Mutex<Vec<Sender<Vec<f32>>>>>,
-    failure: Arc<Mutex<Option<String>>>,
+    failure: Arc<Mutex<Option<CaptureIssue>>>,
     sample_rate: u32,
     _stream: Stream,
 }
@@ -926,7 +971,7 @@ impl AudioRouteResources {
 }
 
 impl ActiveCapture {
-    fn failure(&self) -> Option<String> {
+    fn issue(&self) -> Option<CaptureIssue> {
         match self {
             Self::MicrophoneSubscription { _fanout, .. } => _fanout.failure.lock().clone(),
             #[cfg(any(windows, target_os = "linux"))]
@@ -960,7 +1005,7 @@ struct LoopbackCapture {
     stop_requested: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
     // Audio Studio routes already publish faults through their route control.
-    failure: Option<Arc<Mutex<Option<String>>>>,
+    failure: Option<Arc<Mutex<Option<CaptureIssue>>>>,
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -1008,7 +1053,11 @@ fn start_route_loopback_capture(
                 false,
             ) {
                 let _ = ready_tx.send(Err(error.clone()));
-                control.fail(|| format!("Audio route WASAPI loopback stopped: {error}"));
+                if message_is_endpoint_disconnect(&error) {
+                    control.disconnect(|| format!("Audio route WASAPI loopback disconnected: {error}"));
+                } else {
+                    control.fail(|| format!("Audio route WASAPI loopback stopped: {error}"));
+                }
             }
         })
         .map_err(|error| {
@@ -1278,12 +1327,12 @@ impl AudioSystem {
             .retain(|_, fanout| fanout.strong_count() > 0);
     }
 
-    /// Actual device errors affect only sessions subscribed to that capture.
-    pub(crate) fn capture_group_error(&self, id: u64) -> Option<String> {
+    /// Actual device issues affect only sessions subscribed to that capture.
+    pub(crate) fn capture_group_issue(&self, id: u64) -> Option<CaptureIssue> {
         self.active_captures
             .iter()
             .filter(|(group, _)| *group == id)
-            .find_map(|(_, capture)| capture.failure())
+            .find_map(|(_, capture)| capture.issue())
     }
 
     pub fn stop(&mut self) {
@@ -1441,12 +1490,9 @@ impl AudioSystem {
         Ok(replacements)
     }
 
-    /// Poll on the host thread, never from a CPAL callback: dropping a stream
-    /// joins its callback thread. Stop the whole graph once and let the UI
-    /// report the failure instead of leaving dead outputs marked as active.
-    pub(crate) fn take_audio_route_error(&mut self) -> Option<String> {
-        let error = self.audio_routes.iter().find_map(|route| {
-            let microphone_error = route
+    fn sync_route_shared_microphones(&self) {
+        for route in &self.audio_routes {
+            let microphone_issue = route
                 .control
                 .resources
                 .lock()
@@ -1457,9 +1503,50 @@ impl AudioSystem {
                         .iter()
                         .find_map(|fanout| fanout.failure.lock().clone())
                 });
-            if let Some(error) = microphone_error {
-                route.control.fail(|| error);
+            match microphone_issue {
+                Some(CaptureIssue::Disconnected) => {
+                    route
+                        .control
+                        .disconnect(|| "route microphone endpoint disconnected".into());
+                }
+                Some(CaptureIssue::Failed(error)) => {
+                    route.control.fail(|| error);
+                }
+                None => {}
             }
+        }
+    }
+
+    pub(crate) fn take_audio_route_disconnect(&mut self) -> bool {
+        self.sync_route_shared_microphones();
+        let disconnected = self.audio_routes.iter().any(|route| {
+            let status = route.status();
+            status.state == AudioRouteState::Faulted && status.last_error.is_none()
+        });
+        if !disconnected {
+            return false;
+        }
+        // Only tear down cleanly if no route recorded an actual hardware error.
+        if self.audio_routes.iter().any(|route| {
+            let status = route.status();
+            status.state == AudioRouteState::Faulted && status.last_error.is_some()
+        }) {
+            return false;
+        }
+        for route in self.audio_routes.drain(..) {
+            route.stop();
+        }
+        self.microphone_fanouts
+            .retain(|_, fanout| fanout.strong_count() > 0);
+        true
+    }
+
+    /// Poll on the host thread, never from a CPAL callback: dropping a stream
+    /// joins its callback thread. Stop the whole graph once and let the UI
+    /// report the failure instead of leaving dead outputs marked as active.
+    pub(crate) fn take_audio_route_error(&mut self) -> Option<String> {
+        self.sync_route_shared_microphones();
+        let error = self.audio_routes.iter().find_map(|route| {
             let status = route.status();
             (status.state == AudioRouteState::Faulted)
                 .then_some(status.last_error)
@@ -2259,7 +2346,7 @@ fn build_microphone_fanout_stream<T>(
     config: cpal::StreamConfig,
     channels: usize,
     senders: Arc<Mutex<Vec<Sender<Vec<f32>>>>>,
-    failure: Arc<Mutex<Option<String>>>,
+    failure: Arc<Mutex<Option<CaptureIssue>>>,
 ) -> Result<Stream, AudioRouteError>
 where
     T: Sample + cpal::SizedSample,
@@ -2285,10 +2372,15 @@ where
             move |error| {
                 if stream_error_is_recoverable(&error) {
                     log::debug!("shared microphone: {error}");
+                } else if stream_error_is_endpoint_disconnect(&error) {
+                    failure.lock().get_or_insert_with(|| {
+                        log::info!("shared microphone endpoint disconnected: {error}");
+                        CaptureIssue::Disconnected
+                    });
                 } else {
                     failure.lock().get_or_insert_with(|| {
                         log::error!("shared microphone stream failed: {error}");
-                        format!("Microphone capture failed: {error}")
+                        CaptureIssue::Failed(format!("Microphone capture failed: {error}"))
                     });
                 }
             },
@@ -2569,6 +2661,29 @@ mod route_failure_tests {
                 state
             );
             assert!(control.last_error.lock().is_none());
+        }
+    }
+
+    #[test]
+    fn endpoint_disconnect_stops_route_without_recording_error() {
+        for error in [
+            cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable),
+            cpal::Error::with_message(
+                cpal::ErrorKind::BackendError,
+                "WASAPI AUDCLNT_E_DEVICE_INVALIDATED (0x88890004)",
+            ),
+        ] {
+            let control = control(AudioRouteState::Running);
+            control.stream_error("route output", error);
+            assert!(!control.is_active());
+            assert!(control.last_error.lock().is_none());
+
+            let mut audio = AudioSystem::new();
+            audio.audio_routes.push(AudioRouteHandle { control });
+            assert_eq!(audio.take_audio_route_error(), None);
+            assert!(audio.take_audio_route_disconnect());
+            assert!(audio.audio_routes.is_empty());
+            assert!(!audio.take_audio_route_disconnect());
         }
     }
 
@@ -3176,9 +3291,15 @@ impl AudioSystem {
                     studio_metering,
                     true,
                 ) {
-                    *worker_failure.lock() = Some(error.clone());
-                    let _ = ready_tx.send(Err(error.clone()));
-                    log::error!("WASAPI loopback capture stopped: {error}");
+                    let issue = if message_is_endpoint_disconnect(&error) {
+                        log::info!("WASAPI loopback endpoint disconnected: {error}");
+                        CaptureIssue::Disconnected
+                    } else {
+                        log::error!("WASAPI loopback capture stopped: {error}");
+                        CaptureIssue::Failed(error.clone())
+                    };
+                    *worker_failure.lock() = Some(issue);
+                    let _ = ready_tx.send(Err(error));
                 }
             })
             .map_err(|error| format!("Failed to start WASAPI loopback worker: {error}"))?;
@@ -3287,9 +3408,15 @@ impl AudioSystem {
                         let _ = raw_tx.try_send(samples);
                     })
                 {
-                    *worker_failure.lock() = Some(error.clone());
-                    let _ = ready_tx.send(Err(error.clone()));
-                    log::error!("Linux audio capture stopped: {error}");
+                    let issue = if message_is_endpoint_disconnect(&error) {
+                        log::info!("Linux audio capture endpoint disconnected: {error}");
+                        CaptureIssue::Disconnected
+                    } else {
+                        log::error!("Linux audio capture stopped: {error}");
+                        CaptureIssue::Failed(error.clone())
+                    };
+                    *worker_failure.lock() = Some(issue);
+                    let _ = ready_tx.send(Err(error));
                 }
             })
             .map_err(|error| format!("cannot start Linux audio capture worker: {error}"))?;
@@ -3343,7 +3470,11 @@ fn start_route_loopback_capture(
                 })
             {
                 let _ = ready_tx.send(Err(error.clone()));
-                control.fail(|| format!("Audio route Linux loopback stopped: {error}"));
+                if message_is_endpoint_disconnect(&error) {
+                    control.disconnect(|| format!("Audio route Linux loopback disconnected: {error}"));
+                } else {
+                    control.fail(|| format!("Audio route Linux loopback stopped: {error}"));
+                }
             }
         })
         .map_err(|error| {

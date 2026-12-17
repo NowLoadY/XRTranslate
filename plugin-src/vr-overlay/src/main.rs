@@ -123,7 +123,7 @@ impl Plugin for App {
         let overlay = self.overlay.as_ref()?;
         let status = overlay.manager().status();
         let settings = overlay.draft();
-        let requested = settings.enabled && settings.interaction_enabled;
+        let requested = settings.enabled && settings.spatial_interaction_enabled();
         let state = json!({
             "companion": SurfaceStatus {
                 available: status.avatar_available, present: status.avatar_present,

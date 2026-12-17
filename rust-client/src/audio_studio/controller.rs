@@ -398,6 +398,8 @@ pub enum AudioStudioHostEvent {
     RoutingFailed {
         message: String,
     },
+    EndpointDisconnected,
+    DevicesRefreshed,
     Deactivated {
         request_id: u64,
     },
@@ -493,6 +495,89 @@ mod route_failure_tests {
                 &host,
             )
             .unwrap();
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, AudioStudioHostAction::ActivateGraph { .. }))
+        );
+    }
+
+    #[test]
+    fn endpoint_disconnect_deactivates_without_error_and_waits_for_device_refresh() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut controller = AudioStudioController::open(directory.path());
+        let mut graph = AudioGraph::new("test", "Test");
+        graph.nodes = vec![
+            AudioNode::new("tts", "TTS", AudioNodeKind::TextToSpeech),
+            AudioNode::new(
+                "output",
+                "Output",
+                AudioNodeKind::MonitorOutput {
+                    device_id: Some(DeviceId::new("vr-headset")),
+                },
+            ),
+        ];
+        graph.links = vec![AudioLink::new("tts-output", "tts", "output")];
+        controller.settings.graph = graph;
+        let host_with_vr = HostAudioSnapshot {
+            discovery_complete: true,
+            capabilities: HostAudioCapabilities {
+                tts_source: true,
+                monitor_output: true,
+                ..Default::default()
+            },
+            devices: vec![HostAudioDevice {
+                id: DeviceId::new("vr-headset"),
+                name: "VR Headset".into(),
+                role: AudioDeviceRole::MonitorRender,
+                is_default: false,
+                voicemeeter_strip_index: None,
+            }],
+            ..Default::default()
+        };
+        let actions = controller.reconcile_live_routing(&host_with_vr).unwrap();
+        let [AudioStudioHostAction::ActivateGraph { request_id, .. }] = actions.as_slice() else {
+            panic!("expected activation, got {actions:?}");
+        };
+        controller.handle_host_event(AudioStudioHostEvent::Activated {
+            request_id: *request_id,
+        });
+
+        controller.handle_host_event(AudioStudioHostEvent::EndpointDisconnected);
+        assert!(matches!(
+            controller.lifecycle,
+            AudioStudioLifecycle::Inactive
+        ));
+        assert!(controller.last_error.is_none());
+        // Before device refresh finishes, must not reopen the stale VR endpoint.
+        assert!(
+            controller
+                .reconcile_live_routing(&host_with_vr)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Once discovery confirms VR endpoint is gone, stays cleanly inactive with no error
+        // and keeps the user's explicit device selection intact.
+        let host_without_vr = HostAudioSnapshot {
+            devices: Vec::new(),
+            ..host_with_vr.clone()
+        };
+        controller.handle_host_event(AudioStudioHostEvent::DevicesRefreshed);
+        assert!(
+            controller
+                .reconcile_live_routing(&host_without_vr)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(controller.last_error.is_none());
+        assert_eq!(
+            controller.settings.graph.node(&NodeId::new("output")).and_then(|n| n.kind.selected_device()),
+            Some(&DeviceId::new("vr-headset"))
+        );
+
+        // When SteamVR returns later, the preserved route rejoins automatically.
+        let actions = controller.reconcile_live_routing(&host_with_vr).unwrap();
         assert!(
             actions
                 .iter()
@@ -1057,6 +1142,22 @@ impl AudioStudioController {
                     // Changing the route allows the normal activation path to retry.
                     self.failed_graph_revision = Some(self.graph_revision);
                     self.record_lifecycle_error(message);
+                }
+            }
+            AudioStudioHostEvent::EndpointDisconnected => {
+                if matches!(self.lifecycle, AudioStudioLifecycle::Active { .. }) {
+                    self.lifecycle = AudioStudioLifecycle::Inactive;
+                    self.active_graph_revision = None;
+                    self.last_error = None;
+                    // Hold reopening until host device discovery refreshes the snapshot.
+                    self.failed_graph_revision = Some(self.graph_revision);
+                }
+            }
+            AudioStudioHostEvent::DevicesRefreshed => {
+                if self.last_error.is_none()
+                    && matches!(self.lifecycle, AudioStudioLifecycle::Inactive)
+                {
+                    self.failed_graph_revision = None;
                 }
             }
             AudioStudioHostEvent::Deactivated { request_id } => {

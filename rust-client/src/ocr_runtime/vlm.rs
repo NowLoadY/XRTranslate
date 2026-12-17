@@ -98,6 +98,10 @@ impl VisionOcr {
         }
     }
 
+    pub(super) fn process_exited(&mut self) -> bool {
+        self.process.try_wait().ok().flatten().is_some()
+    }
+
     pub(super) fn recognize(
         &mut self,
         image: RgbImage,

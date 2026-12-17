@@ -212,6 +212,10 @@ pub(crate) struct Host {
     io: io::Worker,
 }
 impl Host {
+    pub(crate) fn has_pending_inference(&self) -> bool {
+        !self.preparing.is_empty() || !self.inference.is_empty()
+    }
+
     pub fn send_event(&self, plugin: &str, name: &str, value: Value) {
         if let Some(process) = self.installed.get(plugin).and_then(|p| p.process.as_ref()) {
             if let Err(error) = process.send(Message::Event {
