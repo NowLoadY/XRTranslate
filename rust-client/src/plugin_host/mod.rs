@@ -146,6 +146,137 @@ impl Settings {
         changed
     }
 }
+const DIRECTORY_SCAN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+const PLUGIN_HEALTHY_UPTIME: std::time::Duration = std::time::Duration::from_secs(2);
+const PLUGIN_CRASH_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+const MAX_PLUGIN_RESTARTS_PER_WINDOW: usize = 2;
+const QUEUED_OPERATION_ID_BIT: u64 = 1 << 62;
+
+static NEXT_QUEUED_OPERATION_ID: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(QUEUED_OPERATION_ID_BIT);
+
+type DirectoryEntryStamp = (
+    std::ffi::OsString,
+    Option<std::time::SystemTime>,
+    Option<std::time::SystemTime>,
+);
+type DirectoryStamp = Vec<(
+    PathBuf,
+    Option<std::time::SystemTime>,
+    Vec<DirectoryEntryStamp>,
+)>;
+
+enum ScanOutcome {
+    Unchanged(DirectoryStamp),
+    Changed(DirectoryStamp, Scan),
+}
+
+enum QueuedOperation {
+    Waiting(ui_director::ToolCall),
+    Dispatched(u64),
+    Failed(String),
+}
+
+fn directory_stamp(user: &Path, bundled: Option<&Path>) -> DirectoryStamp {
+    [Some(user), bundled]
+        .into_iter()
+        .flatten()
+        .map(|root| {
+            let root_modified = std::fs::metadata(root)
+                .ok()
+                .and_then(|meta| meta.modified().ok());
+            let mut children = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(root) {
+                for entry in entries.flatten() {
+                    if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                        continue;
+                    }
+                    let name = entry.file_name();
+                    if name.to_string_lossy().starts_with('.') {
+                        continue;
+                    }
+                    let path = entry.path();
+                    let dir_modified = entry.metadata().ok().and_then(|meta| meta.modified().ok());
+                    let manifest_modified = std::fs::metadata(path.join("plugin.json"))
+                        .ok()
+                        .and_then(|meta| meta.modified().ok());
+                    children.push((name, dir_modified, manifest_modified));
+                }
+            }
+            children.sort_by(|left, right| left.0.cmp(&right.0));
+            (root.to_path_buf(), root_modified, children)
+        })
+        .collect()
+}
+
+/// Plugins that subscribe only to retained snapshot topics do no background work
+/// until their page is visited or one of their tools is invoked.
+fn runs_in_background(manifest: &Manifest) -> bool {
+    let snapshot_only = manifest.subscriptions.iter().all(|topic| {
+        matches!(
+            topic.as_str(),
+            "host.services"
+                | "host.context"
+                | "bookmarks.revision"
+                | "guide.context"
+                | "plugin.state"
+        )
+    });
+    if !snapshot_only {
+        return true;
+    }
+    !manifest.page
+        && !manifest
+            .subscriptions
+            .iter()
+            .any(|topic| matches!(topic.as_str(), "host.context" | "guide.context"))
+}
+
+fn banner_content_metrics_demand(content_type: Option<&str>) -> crate::system_metrics::MetricsDemand {
+    let mut demand = crate::system_metrics::MetricsDemand::default();
+    match content_type {
+        Some("SystemTime") => demand.time = true,
+        Some("CpuStatus") => demand.cpu = true,
+        Some("GpuStatus") => demand.gpu = true,
+        _ => {}
+    }
+    demand
+}
+
+fn config_metrics_demand(
+    config: &Value,
+    started_at: Option<std::time::Instant>,
+) -> crate::system_metrics::MetricsDemand {
+    let Some(object) = config.as_object() else {
+        return if started_at
+            .is_some_and(|at| at.elapsed() >= std::time::Duration::from_millis(500))
+        {
+            crate::system_metrics::MetricsDemand::ALL
+        } else {
+            crate::system_metrics::MetricsDemand::default()
+        };
+    };
+    if object.contains_key("header_config") || object.contains_key("footer_config") {
+        if object.get("enabled") == Some(&Value::Bool(false)) {
+            return crate::system_metrics::MetricsDemand::default();
+        }
+        let header = banner_content_metrics_demand(
+            object
+                .get("header_config")
+                .and_then(|v| v.get("content_type"))
+                .and_then(Value::as_str),
+        );
+        let footer = banner_content_metrics_demand(
+            object
+                .get("footer_config")
+                .and_then(|v| v.get("content_type"))
+                .and_then(Value::as_str),
+        );
+        return header.union(footer);
+    }
+    crate::system_metrics::MetricsDemand::ALL
+}
+
 struct Installed {
     modified: Option<std::time::SystemTime>,
     directory_modified: Option<std::time::SystemTime>,
@@ -154,13 +285,53 @@ struct Installed {
     executable: PathBuf,
     manifest: Manifest,
     settings: Settings,
+    demand: bool,
     environment_dirty: bool,
     process: Option<Process>,
     starting: Option<std::sync::mpsc::Receiver<Result<Process, String>>>,
+    started_at: Option<std::time::Instant>,
+    restart_after: Option<std::time::Instant>,
+    crash_timestamps: VecDeque<std::time::Instant>,
+    queued_invocations: Vec<ui_director::ToolCall>,
+    queued_operations: BTreeMap<u64, QueuedOperation>,
     error: Option<String>,
     page: ui::PageState,
     state: Value,
 }
+
+impl Installed {
+    fn restart_ready(&self, now: std::time::Instant) -> bool {
+        self.restart_after.is_none_or(|ready_at| now >= ready_at)
+    }
+
+    fn schedule_auto_restart(&mut self, now: std::time::Instant) -> Option<std::time::Duration> {
+        let was_healthy = self
+            .started_at
+            .is_some_and(|at| now.saturating_duration_since(at) >= PLUGIN_HEALTHY_UPTIME);
+        if !was_healthy {
+            return None;
+        }
+        while self
+            .crash_timestamps
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= PLUGIN_CRASH_WINDOW)
+        {
+            self.crash_timestamps.pop_front();
+        }
+        if self.crash_timestamps.len() >= MAX_PLUGIN_RESTARTS_PER_WINDOW {
+            return None;
+        }
+        self.crash_timestamps.push_back(now);
+        let backoff = if self.crash_timestamps.len() == 1 {
+            std::time::Duration::from_secs(1)
+        } else {
+            std::time::Duration::from_secs(3)
+        };
+        self.restart_after = Some(now + backoff);
+        Some(backoff)
+    }
+}
+
 struct Inference {
     plugin: String,
     id: u64,
@@ -191,7 +362,8 @@ pub(crate) struct Host {
     executables: Option<PathBuf>,
     packaged_directory: Option<PathBuf>,
     next_scan: std::time::Instant,
-    scan: Option<std::sync::mpsc::Receiver<Scan>>,
+    scan_stamp: Option<DirectoryStamp>,
+    scan: Option<std::sync::mpsc::Receiver<ScanOutcome>>,
     #[cfg(not(target_os = "android"))]
     import: import::Import,
     navigation_changed: bool,
@@ -214,6 +386,36 @@ pub(crate) struct Host {
 impl Host {
     pub(crate) fn has_pending_inference(&self) -> bool {
         !self.preparing.is_empty() || !self.inference.is_empty()
+    }
+
+    pub(crate) fn request_start(&mut self, id: &str) {
+        if let Some(entry) = self.installed.get_mut(id)
+            && entry.settings.enabled
+            && entry.error.is_none()
+        {
+            entry.demand = true;
+        }
+    }
+
+    pub(crate) fn metrics_demand(&self) -> crate::system_metrics::MetricsDemand {
+        let mut demand = crate::system_metrics::MetricsDemand::default();
+        for entry in self.installed.values() {
+            if !entry.settings.enabled
+                || entry.process.is_none()
+                || !entry
+                    .manifest
+                    .subscriptions
+                    .iter()
+                    .any(|topic| topic == "system.metrics")
+            {
+                continue;
+            }
+            demand = demand.union(config_metrics_demand(
+                &entry.settings.config,
+                entry.started_at,
+            ));
+        }
+        demand
     }
 
     pub fn send_event(&self, plugin: &str, name: &str, value: Value) {
@@ -264,6 +466,7 @@ impl Host {
             #[cfg(not(target_os = "android"))]
             executables: None,
             next_scan: std::time::Instant::now(),
+            scan_stamp: None,
             scan: None,
             #[cfg(not(target_os = "android"))]
             import: Default::default(),
@@ -294,22 +497,40 @@ impl Host {
             let directory = self.directory.clone();
             let packaged_directory = self.packaged_directory.clone();
             let executables = self.executables.clone();
+            let previous_stamp = self.scan_stamp.clone();
+            let repaint = ctx.clone();
             self.scan = Some(self.io.submit(
                 move || {
-                    xrtranslate_plugin::directory::discover_packages(
+                    let stamp = directory_stamp(&directory, packaged_directory.as_deref());
+                    if previous_stamp.as_ref() == Some(&stamp) {
+                        return ScanOutcome::Unchanged(stamp);
+                    }
+                    let catalog = xrtranslate_plugin::directory::discover_packages(
                         &directory,
                         packaged_directory.as_deref(),
                         executables.as_deref(),
-                    )
+                    );
+                    repaint.request_repaint();
+                    ScanOutcome::Changed(stamp, catalog)
                 },
-                Some(ctx.clone()),
+                None,
             ));
         }
-        let Some(result) = self.scan.as_ref().and_then(|scan| scan.try_recv().ok()) else {
+        let Some(outcome) = self.scan.as_ref().and_then(|scan| scan.try_recv().ok()) else {
             return;
         };
         self.scan = None;
-        self.next_scan = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        self.next_scan = std::time::Instant::now() + DIRECTORY_SCAN_INTERVAL;
+        let result = match outcome {
+            ScanOutcome::Unchanged(stamp) => {
+                self.scan_stamp = Some(stamp);
+                return;
+            }
+            ScanOutcome::Changed(stamp, result) => {
+                self.scan_stamp = Some(stamp);
+                result
+            }
+        };
         let mut catalog = match result {
             Ok(catalog) => catalog,
             Err(error) => {
@@ -431,6 +652,8 @@ impl Host {
         } = package;
         let provider = manifest.provider_id();
         PluginId::parse(provider).ok_or("Invalid plugin ID")?;
+        let demand =
+            runs_in_background(&manifest) || self.visible.as_deref() == Some(provider);
         self.installed.insert(
             provider.to_owned(),
             Installed {
@@ -457,9 +680,15 @@ impl Host {
                 directory,
                 manifest,
                 settings,
+                demand,
                 environment_dirty: false,
                 process: None,
                 starting: None,
+                started_at: None,
+                restart_after: None,
+                crash_timestamps: VecDeque::new(),
+                queued_invocations: Vec::new(),
+                queued_operations: BTreeMap::new(),
                 page: ui::PageState::default(),
                 state: Value::Null,
             },
@@ -486,19 +715,24 @@ impl Host {
         language: UiLanguage,
         runtimes: &BTreeMap<String, PathBuf>,
     ) -> bool {
+        let now = std::time::Instant::now();
         self.resources
             .as_ref()
             .is_none_or(|(lang, paths)| lang != locale(language) || paths != runtimes)
             || self.installed.values().any(|p| {
                 p.settings.enabled
+                    && p.demand
                     && p.error.is_none()
+                    && p.restart_ready(now)
                     && (p.environment_dirty || (p.process.is_none() && p.starting.is_none()))
             })
     }
     pub fn available(&self, id: &str) -> bool {
-        self.installed
-            .get(id)
-            .is_some_and(|p| p.settings.enabled && p.process.is_some())
+        self.installed.get(id).is_some_and(|p| {
+            p.settings.enabled
+                && p.error.is_none()
+                && (p.process.is_some() || p.starting.is_some() || !runs_in_background(&p.manifest))
+        })
     }
     pub fn state(&self, id: &str) -> &Value {
         self.installed
@@ -529,9 +763,22 @@ impl Host {
                     .any(|tool| tool.name == call.name)
             })
             .ok_or("Plugin operation is unavailable")?;
-        let process = entry.process.as_mut().ok_or("Plugin is unavailable")?;
-        let id = process.request(&call.name, call.arguments)?;
-        self.commands.push((plugin.clone(), id));
+        if !entry.settings.enabled {
+            return Err("Plugin is unavailable".into());
+        }
+        if let Some(error) = &entry.error {
+            return Err(error.clone());
+        }
+        if let Some(process) = entry.process.as_mut() {
+            let id = process.request(&call.name, call.arguments)?;
+            self.commands.push((plugin.clone(), id));
+            return Ok(());
+        }
+        if entry.queued_invocations.len() >= 64 {
+            return Err("Too many pending plugin operations".into());
+        }
+        entry.demand = true;
+        entry.queued_invocations.push(call);
         Ok(())
     }
     pub fn configuration(&self, id: PluginId) -> Option<&Value> {
@@ -549,11 +796,15 @@ impl Host {
     }
     pub fn set_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
         self.stop(id);
+        let visible = self.visible.as_deref() == Some(id);
         let entry = self
             .installed
             .get_mut(id)
             .ok_or("Plugin is not installed")?;
         entry.settings.enabled = enabled;
+        entry.demand = enabled && (runs_in_background(&entry.manifest) || visible);
+        entry.restart_after = None;
+        entry.crash_timestamps.clear();
         self.navigation_changed = true;
         self.context.remove("host.context");
         entry.error =
@@ -562,6 +813,9 @@ impl Host {
         self.save(id)
     }
     fn stop(&mut self, id: &str) {
+        self.stop_instance(id, false);
+    }
+    fn stop_instance(&mut self, id: &str, preserve_demand: bool) {
         #[cfg(target_os = "android")]
         self.documents.retain(|(plugin, _, _)| plugin != id);
         self.datagrams.remove(id);
@@ -575,8 +829,20 @@ impl Host {
             let process = entry.process.take();
             let starting = entry.starting.take();
             self.io.submit(move || drop((process, starting)), None);
+            entry.started_at = None;
             entry.state = Value::Null;
             entry.page.surface = Default::default();
+            if preserve_demand {
+                for queued in entry.queued_operations.values_mut() {
+                    *queued = QueuedOperation::Failed("Plugin exited".into());
+                }
+            } else {
+                entry.demand = runs_in_background(&entry.manifest);
+                entry.restart_after = None;
+                entry.crash_timestamps.clear();
+                entry.queued_invocations.clear();
+                entry.queued_operations.clear();
+            }
         }
         self.publish("plugin.state", json!({"plugin":id,"state":null}));
     }
@@ -604,14 +870,20 @@ impl Host {
         self.resources = Some(resources);
         let events: Vec<_> = self.output.0.lock().unwrap().drain(..).collect();
         let mut calls = Vec::new();
-        let mut failed = Vec::new();
+        let mut failed: Vec<(String, bool)> = Vec::new();
         let mut new_subscribers = Vec::new();
+        let mut newly_started = Vec::new();
+        let mut next_restart_wake: Option<std::time::Duration> = None;
+        let now = std::time::Instant::now();
         let language = locale(language);
         let base = self.root.clone();
         let models_root = self.models_root.clone();
         for (id, entry) in &mut self.installed {
             if !entry.settings.enabled {
                 continue;
+            }
+            if !entry.demand && self.visible.as_ref() == Some(id) {
+                entry.demand = true;
             }
             let mut started = false;
             if let Some(result) = entry
@@ -635,9 +907,19 @@ impl Host {
                 )
                 .err();
             }
-            if ((entry.process.is_none() && entry.starting.is_none())
-                || resources_changed
-                || entry.environment_dirty
+            if let Some(ready_at) = entry.restart_after
+                && now < ready_at
+            {
+                let remaining = ready_at - now;
+                next_restart_wake =
+                    Some(next_restart_wake.map_or(remaining, |prev| prev.min(remaining)));
+            }
+            let wants_launch = entry.demand
+                && entry.process.is_none()
+                && entry.starting.is_none()
+                && entry.restart_ready(now);
+            if (wants_launch
+                || (entry.process.is_some() && (resources_changed || entry.environment_dirty))
                 || started)
                 && entry.error.is_none()
             {
@@ -649,10 +931,15 @@ impl Host {
                     .cloned()
                     .collect();
                 if !missing.is_empty() {
-                    entry.error = Some(format!(
+                    let msg = format!(
                         "Required capability unavailable: {}",
                         missing.join(", ")
-                    ));
+                    );
+                    for queued in entry.queued_operations.values_mut() {
+                        *queued = QueuedOperation::Failed(msg.clone());
+                    }
+                    entry.queued_invocations.clear();
+                    entry.error = Some(msg);
                     continue;
                 }
                 let selected_models = entry.settings.selected_models(&entry.manifest);
@@ -677,6 +964,9 @@ impl Host {
                     entry.environment_dirty = false;
                     if let Err(error) = process.initialize(environment) {
                         entry.error = Some(error);
+                    } else if started {
+                        entry.started_at = Some(now);
+                        entry.restart_after = None;
                     }
                     if started {
                         for (name, value) in &self.context {
@@ -699,6 +989,7 @@ impl Host {
                             name: "ui.visibility".into(),
                             value: json!(self.visible.as_ref() == Some(id)),
                         });
+                        newly_started.push(id.clone());
                     }
                 } else if entry.starting.is_none() {
                     let executable = entry.executable.clone();
@@ -737,15 +1028,27 @@ impl Host {
                     if let Some(status) = process.exit_status() {
                         error = format!("{error} ({status})");
                     }
-                    log::warn!("Plugin {id}: {error}");
-                    entry.error = Some(error);
-                    failed.push(id.clone());
+                    if let Some(backoff) = entry.schedule_auto_restart(now) {
+                        log::warn!(
+                            "Plugin {id} exited unexpectedly ({error}); restarting in {:.1}s",
+                            backoff.as_secs_f32()
+                        );
+                        entry.error = None;
+                        next_restart_wake =
+                            Some(next_restart_wake.map_or(backoff, |prev| prev.min(backoff)));
+                        failed.push((id.clone(), true));
+                    } else {
+                        log::warn!("Plugin {id}: {error}");
+                        entry.restart_after = None;
+                        entry.error = Some(error);
+                        failed.push((id.clone(), false));
+                    }
                 }
             }
         }
-        calls.retain(|(id, _)| !failed.contains(id));
-        for id in failed {
-            self.stop(&id);
+        calls.retain(|(id, _)| !failed.iter().any(|(failed_id, _)| failed_id == id));
+        for (id, preserve_demand) in failed {
+            self.stop_instance(&id, preserve_demand);
         }
         for subscriber in new_subscribers {
             if let Some(process) = self
@@ -758,6 +1061,28 @@ impl Host {
                         name: "plugin.state".into(),
                         value: json!({"plugin":id,"state":entry.state}),
                     });
+                }
+            }
+        }
+        for id in newly_started {
+            let Some(entry) = self.installed.get_mut(&id) else {
+                continue;
+            };
+            let Some(process) = entry.process.as_mut() else {
+                continue;
+            };
+            for call in std::mem::take(&mut entry.queued_invocations) {
+                match process.request(&call.name, call.arguments) {
+                    Ok(request_id) => self.commands.push((id.clone(), request_id)),
+                    Err(error) => log::warn!("Plugin {id} deferred invoke {}: {error}", call.name),
+                }
+            }
+            for queued in entry.queued_operations.values_mut() {
+                if let QueuedOperation::Waiting(call) = queued {
+                    *queued = match process.request(&call.name, call.arguments.clone()) {
+                        Ok(request_id) => QueuedOperation::Dispatched(request_id),
+                        Err(error) => QueuedOperation::Failed(error),
+                    };
                 }
             }
         }
@@ -775,9 +1100,6 @@ impl Host {
                 })
                 .collect();
             self.navigation_changed = false;
-        }
-        if !self.inference.is_empty() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         let mut ready = Vec::new();
         self.bookmarks.retain(|(plugin, id, reply)| {
@@ -844,7 +1166,18 @@ impl Host {
                 }
             }
         });
-        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        if !self.inference.is_empty()
+            || !self.operations.is_empty()
+            || !self.preparing.is_empty()
+            || !self.bookmarks.is_empty()
+            || !self.commands.is_empty()
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        } else if let Some(wake) = next_restart_wake {
+            ctx.request_repaint_after(wake);
+        } else {
+            ctx.request_repaint_after(self.next_scan.saturating_duration_since(now));
+        }
         calls
     }
     pub fn reply(&self, plugin: &str, id: u64, result: xrtranslate_plugin::Result) {
@@ -1012,11 +1345,55 @@ impl ui_director::ToolProvider for Host {
             "plugins.operation" | "plugins.cancel" => {
                 let plugin = string("plugin")?;
                 let id = args["id"].as_u64().ok_or("Missing operation id")?;
-                let process = self
+                let entry = self
                     .installed
                     .get_mut(plugin)
-                    .and_then(|p| p.process.as_mut())
                     .ok_or("Plugin is stopped")?;
+                if entry.queued_operations.contains_key(&id) {
+                    if call.name == "plugins.cancel" {
+                        if let Some(QueuedOperation::Dispatched(real_id)) =
+                            entry.queued_operations.remove(&id)
+                            && let Some(process) = entry.process.as_mut()
+                        {
+                            process.cancel(real_id);
+                        }
+                        return Ok(json!({"cancelled":true}));
+                    }
+                    return match entry.queued_operations.get(&id) {
+                        Some(QueuedOperation::Waiting(_)) => {
+                            if let Some(error) = entry.error.clone() {
+                                entry.queued_operations.remove(&id);
+                                Err(error)
+                            } else {
+                                Ok(receipt(plugin, id))
+                            }
+                        }
+                        Some(QueuedOperation::Failed(_)) => {
+                            let Some(QueuedOperation::Failed(error)) =
+                                entry.queued_operations.remove(&id)
+                            else {
+                                unreachable!()
+                            };
+                            Err(error)
+                        }
+                        Some(QueuedOperation::Dispatched(real_id)) => {
+                            let real_id = *real_id;
+                            let Some(process) = entry.process.as_mut() else {
+                                entry.queued_operations.remove(&id);
+                                return Err("Plugin is stopped".into());
+                            };
+                            match process.result(real_id) {
+                                Some(result) => {
+                                    entry.queued_operations.remove(&id);
+                                    result
+                                }
+                                None => Ok(receipt(plugin, id)),
+                            }
+                        }
+                        None => unreachable!(),
+                    };
+                }
+                let process = entry.process.as_mut().ok_or("Plugin is stopped")?;
                 if call.name == "plugins.cancel" {
                     process.cancel(id);
                     return Ok(json!({"cancelled":true}));
@@ -1031,8 +1408,24 @@ impl ui_director::ToolProvider for Host {
                     .iter_mut()
                     .find(|(_, p)| p.manifest.tools.iter().any(|t| t.name == call.name))
                     .ok_or("Unknown plugin operation")?;
-                let process = entry.process.as_mut().ok_or("Plugin is unavailable")?;
-                let id = process.request(&call.name, call.arguments.clone())?;
+                if !entry.settings.enabled {
+                    return Err("Plugin is unavailable".into());
+                }
+                if let Some(error) = &entry.error {
+                    return Err(error.clone());
+                }
+                if let Some(process) = entry.process.as_mut() {
+                    let id = process.request(&call.name, call.arguments.clone())?;
+                    return Ok(receipt(plugin, id));
+                }
+                if entry.queued_operations.len() >= 64 {
+                    return Err("Too many pending plugin operations".into());
+                }
+                entry.demand = true;
+                let id = NEXT_QUEUED_OPERATION_ID.fetch_add(1, Ordering::Relaxed);
+                entry
+                    .queued_operations
+                    .insert(id, QueuedOperation::Waiting(call.clone()));
                 Ok(receipt(plugin, id))
             }
         }
@@ -1176,6 +1569,143 @@ mod edition_tests {
         assert!(!host.installed["vision"].settings.has_model("matting-small"));
         assert!(host.installed["vision"].settings.has_model("matting-large"));
         assert!(host.installed["vision"].settings.has_model("audio-sep"));
+    }
+
+    #[test]
+    fn classifies_background_and_on_demand_plugins_from_neutral_manifest_topics() {
+        let parse = |page: bool, subscriptions: &[&str]| -> Manifest {
+            serde_json::from_value(json!({
+                "id": "sample",
+                "min_host_version": "0.4.0",
+                "title": {"en": "Sample"},
+                "executable": "sample",
+                "page": page,
+                "subscriptions": subscriptions,
+            }))
+            .unwrap()
+        };
+
+        assert!(runs_in_background(&parse(
+            true,
+            &["host.services", "translation.output"]
+        )));
+        assert!(runs_in_background(&parse(
+            false,
+            &["translation.committed", "translation.clear"]
+        )));
+        assert!(runs_in_background(&parse(false, &["plugin.state"])));
+
+        assert!(!runs_in_background(&parse(
+            true,
+            &["host.services", "plugin.state"]
+        )));
+        assert!(!runs_in_background(&parse(true, &["host.services"])));
+        assert!(!runs_in_background(&parse(
+            true,
+            &["host.services", "bookmarks.revision"]
+        )));
+        assert!(!runs_in_background(&parse(
+            false,
+            &["host.context", "plugin.state"]
+        )));
+        assert!(!runs_in_background(&parse(false, &["guide.context"])));
+    }
+
+    #[test]
+    fn extracts_metrics_demand_only_for_enabled_metric_banners_or_generic_consumers() {
+        assert!(
+            config_metrics_demand(
+                &json!({
+                    "enabled": true,
+                    "header_config": {"content_type": "None"},
+                    "footer_config": {"content_type": "Lyrics"}
+                }),
+                None
+            )
+            .is_empty()
+        );
+        assert!(
+            config_metrics_demand(
+                &json!({
+                    "enabled": false,
+                    "header_config": {"content_type": "GpuStatus"},
+                    "footer_config": {"content_type": "CpuStatus"}
+                }),
+                None
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            config_metrics_demand(
+                &json!({
+                    "enabled": true,
+                    "header_config": {"content_type": "SystemTime"},
+                    "footer_config": {"content_type": "GpuStatus"}
+                }),
+                None
+            ),
+            crate::system_metrics::MetricsDemand {
+                time: true,
+                cpu: false,
+                gpu: true,
+            }
+        );
+        assert_eq!(
+            config_metrics_demand(&json!({"custom_plugin": true}), None),
+            crate::system_metrics::MetricsDemand::ALL
+        );
+    }
+
+    #[test]
+    fn auto_restarts_post_startup_plugin_crashes_within_window_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let plugins = root.path().join("plugins");
+        let directory = plugins.join("worker");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("plugin"), []).unwrap();
+        std::fs::write(
+            directory.join("plugin.json"),
+            json!({
+                "id": "worker",
+                "min_host_version": "0.4.0",
+                "title": {"en": "Worker"},
+                "executable": "plugin",
+                "subscriptions": ["translation.output"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut host = Host::load(root.path().to_owned());
+        host.catalog =
+            xrtranslate_plugin::directory::discover_packages(&plugins, None, None).unwrap();
+        host.sync_package("worker").unwrap();
+        let entry = host.installed.get_mut("worker").unwrap();
+        let start = std::time::Instant::now();
+
+        // Immediate startup failure (< 2s) fails fast without entering a restart loop.
+        entry.started_at = Some(start);
+        assert!(
+            entry
+                .schedule_auto_restart(start + std::time::Duration::from_millis(300))
+                .is_none()
+        );
+
+        // Runtime crash after healthy uptime schedules bounded restarts (max 2 per 60s).
+        let crash_1 = start + std::time::Duration::from_secs(5);
+        assert_eq!(
+            entry.schedule_auto_restart(crash_1),
+            Some(std::time::Duration::from_secs(1))
+        );
+        entry.started_at = Some(crash_1 + std::time::Duration::from_secs(1));
+        let crash_2 = crash_1 + std::time::Duration::from_secs(10);
+        assert_eq!(
+            entry.schedule_auto_restart(crash_2),
+            Some(std::time::Duration::from_secs(3))
+        );
+        entry.started_at = Some(crash_2 + std::time::Duration::from_secs(3));
+        let crash_3 = crash_2 + std::time::Duration::from_secs(10);
+        assert!(entry.schedule_auto_restart(crash_3).is_none());
     }
 }
 

@@ -85,6 +85,7 @@ impl Host {
                         self.context.remove("host.context");
                     }
                     self.scan = None;
+                    self.scan_stamp = None;
                     self.import = Import::Installing(
                         self.io
                             .submit(move || prepared.install(), Some(ctx.clone())),
@@ -106,6 +107,7 @@ impl Host {
                     }
                     Err(TryRecvError::Empty) => return true,
                 };
+                self.scan_stamp = None;
                 self.next_scan = Instant::now();
             }
             _ => {}

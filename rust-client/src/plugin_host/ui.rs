@@ -50,6 +50,10 @@ impl Host {
             ui.label(tr(language, "Plugin is not installed"));
             return Vec::new();
         };
+        if entry.settings.enabled && entry.error.is_none() && !entry.demand {
+            entry.demand = true;
+            ui.ctx().request_repaint();
+        }
         if let Some(process) = &mut entry.process
             && process
                 .view()
@@ -107,6 +111,8 @@ impl Host {
             })
             .inner;
         if open {
+            self.scan_stamp = None;
+            self.next_scan = std::time::Instant::now();
             match std::fs::create_dir_all(&self.directory) {
                 Ok(()) => {
                     #[cfg(any(windows, target_os = "linux"))]

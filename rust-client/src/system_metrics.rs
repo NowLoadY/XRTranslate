@@ -3,51 +3,119 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use xrtranslate_client_core::text_output::{SystemMetrics, TextOutputHandle};
+use xrtranslate_client_core::text_output::TextOutputHandle;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MetricsDemand {
+    pub time: bool,
+    pub cpu: bool,
+    pub gpu: bool,
+}
+
+impl MetricsDemand {
+    pub(crate) const ALL: Self = Self {
+        time: true,
+        cpu: true,
+        gpu: true,
+    };
+
+    pub(crate) const fn is_empty(self) -> bool {
+        !self.time && !self.cpu && !self.gpu
+    }
+
+    pub(crate) const fn union(self, other: Self) -> Self {
+        Self {
+            time: self.time || other.time,
+            cpu: self.cpu || other.cpu,
+            gpu: self.gpu || other.gpu,
+        }
+    }
+}
+
+enum MonitorControl {
+    SetDemand(MetricsDemand),
+    Stop,
+}
 
 pub(crate) struct SystemMonitor {
     handle: TextOutputHandle,
-    stop: mpsc::Sender<()>,
+    demand: MetricsDemand,
+    control: mpsc::Sender<MonitorControl>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl SystemMonitor {
     pub(crate) fn new() -> Self {
         let handle = TextOutputHandle::default();
-        handle.update(SystemMetrics {
-            time_str: get_formatted_time(),
-            ..SystemMetrics::default()
-        });
         let metrics = handle.clone();
-        let (stop, stopped) = mpsc::channel();
+        let (control, rx) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("text-output-metrics".into())
             .spawn(move || {
-                let cpu_name = detect_cpu_name();
-                let gpu_name = detect_gpu_name();
-                let mut cpu_sampler = CpuUsageSampler::new();
-                let mut gpu_sampler = GpuUsageSampler::new();
+                let mut demand = MetricsDemand::default();
+                let mut cpu_name: Option<String> = None;
+                let mut gpu_name: Option<String> = None;
+                let mut cpu_sampler: Option<CpuUsageSampler> = None;
+                let mut gpu_sampler: Option<Option<GpuUsageSampler>> = None;
+
                 loop {
-                    let now_str = get_formatted_time();
-                    let cpu_usage = cpu_sampler.sample();
-                    let gpu_usage = gpu_sampler.as_mut().and_then(GpuUsageSampler::sample);
-                    {
-                        let mut value = metrics.snapshot();
-                        value.time_str = now_str;
-                        value.cpu_name.clone_from(&cpu_name);
-                        value.gpu_name.clone_from(&gpu_name);
-                        if let Some(usage) = cpu_usage {
+                    if demand.is_empty() {
+                        // Drop active PDH handles while no consumer requests GPU metrics.
+                        gpu_sampler = None;
+                        cpu_sampler = None;
+                        match rx.recv() {
+                            Ok(MonitorControl::SetDemand(next)) => {
+                                demand = next;
+                                while let Ok(queued) = rx.try_recv() {
+                                    match queued {
+                                        MonitorControl::SetDemand(later) => demand = later,
+                                        MonitorControl::Stop => return,
+                                    }
+                                }
+                                continue;
+                            }
+                            Ok(MonitorControl::Stop) | Err(_) => break,
+                        }
+                    }
+
+                    let mut value = metrics.snapshot();
+                    if demand.time {
+                        value.time_str = get_formatted_time();
+                    }
+                    if demand.cpu {
+                        let resolved_name = cpu_name.get_or_insert_with(detect_cpu_name);
+                        value.cpu_name.clone_from(resolved_name);
+                        let sampler = cpu_sampler.get_or_insert_with(CpuUsageSampler::new);
+                        if let Some(usage) = sampler.sample() {
                             value.cpu_usage = usage;
                         }
-                        if let Some(usage) = gpu_usage {
+                    }
+                    if demand.gpu {
+                        let resolved_name = gpu_name.get_or_insert_with(detect_gpu_name);
+                        value.gpu_name.clone_from(resolved_name);
+                        let sampler = gpu_sampler.get_or_insert_with(GpuUsageSampler::new);
+                        if let Some(usage) = sampler.as_mut().and_then(GpuUsageSampler::sample) {
                             value.gpu_usage = usage;
                         }
-                        metrics.update(value);
+                    } else {
+                        gpu_sampler = None;
                     }
-                    if stopped.recv_timeout(Duration::from_secs(1))
-                        != Err(mpsc::RecvTimeoutError::Timeout)
-                    {
-                        break;
+                    metrics.update(value);
+
+                    match rx.recv_timeout(Duration::from_secs(1)) {
+                        Ok(MonitorControl::SetDemand(next)) => {
+                            demand = next;
+                            while let Ok(queued) = rx.try_recv() {
+                                match queued {
+                                    MonitorControl::SetDemand(later) => demand = later,
+                                    MonitorControl::Stop => return,
+                                }
+                            }
+                        }
+                        Ok(MonitorControl::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            break;
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
                     }
                 }
             })
@@ -55,8 +123,16 @@ impl SystemMonitor {
             .ok();
         Self {
             handle,
-            stop,
+            demand: MetricsDemand::default(),
+            control,
             worker,
+        }
+    }
+
+    pub(crate) fn set_demand(&mut self, demand: MetricsDemand) {
+        if self.demand != demand {
+            self.demand = demand;
+            let _ = self.control.send(MonitorControl::SetDemand(demand));
         }
     }
 
@@ -66,7 +142,7 @@ impl SystemMonitor {
 
     pub(crate) fn shutdown(&mut self) {
         if let Some(worker) = self.worker.take() {
-            let _ = self.stop.send(());
+            let _ = self.control.send(MonitorControl::Stop);
             let _ = worker.join();
         }
     }
@@ -395,5 +471,31 @@ fn clean_hardware_name(raw: &str) -> String {
             .replace("AMD Radeon ", "")
     } else {
         cleaned
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monitor_stays_parked_until_demand_is_requested() {
+        let mut monitor = SystemMonitor::new();
+        let handle = monitor.handle();
+        thread::sleep(Duration::from_millis(40));
+        assert!(handle.snapshot().time_str.is_empty());
+
+        monitor.set_demand(MetricsDemand {
+            time: true,
+            cpu: false,
+            gpu: false,
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while handle.snapshot().time_str.is_empty() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!handle.snapshot().time_str.is_empty());
+        monitor.set_demand(MetricsDemand::default());
+        monitor.shutdown();
     }
 }

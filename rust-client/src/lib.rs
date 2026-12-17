@@ -717,7 +717,7 @@ struct XRTranslateApp {
     last_logic_wall: std::time::SystemTime,
     resume_grace_until: Option<std::time::Instant>,
     live_recovery_attempts: std::collections::VecDeque<std::time::Instant>,
-    pending_host_input_recovery: Option<(std::time::Instant, Vec<CaptureSource>)>,
+    pending_host_input_recovery: Option<PendingHostRecovery>,
     pub settings_section: ui::pages::settings::SettingsSection,
     pub prompt_library: PromptTemplateLibrary,
     pub prompt_studio: ui::pages::prompt_studio::PromptStudioController,
@@ -766,6 +766,27 @@ struct AudioDeviceSnapshot {
     output_devices: Vec<OutputDevice>,
 }
 
+struct PendingHostRecovery {
+    ready_at: std::time::Instant,
+    deadline: std::time::Instant,
+    probe_attempt: u32,
+    probe_rx: Option<Receiver<bool>>,
+    sources: Vec<CaptureSource>,
+    fallback_error: Option<String>,
+}
+
+fn is_live_transport_drop(error: &str) -> bool {
+    [
+        "Backend connection failed:",
+        "Failed to send audio to the translation service:",
+        "Failed to begin audio turn:",
+        "Failed to update session:",
+        "Failed to finish audio input:",
+    ]
+    .iter()
+    .any(|prefix| error.starts_with(prefix))
+}
+
 #[derive(Default)]
 struct SharedSessionState {
     text_collection: text_collection::TextCollection,
@@ -778,6 +799,7 @@ struct SharedSessionState {
     translations: Vec<TranslationHistoryEntry>,
     translation_previews: Vec<TranslationHistoryEntry>,
     last_error: Option<String>,
+    deferred_transport_error: Option<String>,
     pending_companion_errors: VecDeque<Option<String>>,
     companion_reader: ui::companion::Reader,
     companion_work: ui::companion::TranslationWork,
@@ -1735,8 +1757,17 @@ impl Default for XRTranslateApp {
                             state
                                 .translation_previews
                                 .retain(|entry| entry.stream_id != Some(scoped_stream));
-                            state.record_error(error);
-                            state.connection_status = "Connection error".into();
+                            if host_translation
+                                && state.translation_enabled
+                                && scope.ready.load(Ordering::Acquire)
+                                && is_live_transport_drop(&error)
+                            {
+                                state.deferred_transport_error = Some(error);
+                                state.connection_status = "Connecting…".into();
+                            } else {
+                                state.record_error(error);
+                                state.connection_status = "Connection error".into();
+                            }
                         }
                     }
 
@@ -2001,9 +2032,11 @@ impl XRTranslateApp {
         &mut self,
         sources: Vec<CaptureSource>,
         after_resume: bool,
-    ) {
+        fallback_error: Option<String>,
+    ) -> bool {
         const LIVE_RECOVERY_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
-        const MAX_LIVE_RECOVERIES_PER_WINDOW: usize = 2;
+        const MAX_LIVE_RECOVERIES_PER_WINDOW: usize = 3;
+        const REMOTE_RECONNECT_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
 
         let now = std::time::Instant::now();
         while self
@@ -2015,25 +2048,43 @@ impl XRTranslateApp {
         }
         if self.live_recovery_attempts.len() >= MAX_LIVE_RECOVERIES_PER_WINDOW {
             log::warn!("Live translation recovery limit reached; skipping automatic retry");
-            return;
+            return false;
         }
+        let attempt_index = self.live_recovery_attempts.len();
         self.live_recovery_attempts.push_back(now);
         let delay = if after_resume {
             std::time::Duration::from_millis(1500)
         } else {
-            std::time::Duration::from_millis(600)
+            match attempt_index {
+                0 => std::time::Duration::from_millis(750),
+                1 => std::time::Duration::from_millis(2000),
+                _ => std::time::Duration::from_millis(4000),
+            }
         };
         let ready_at = now + delay;
-        if let Some((existing_at, existing_sources)) = &mut self.pending_host_input_recovery {
-            *existing_at = (*existing_at).max(ready_at);
+        let deadline = now + REMOTE_RECONNECT_WINDOW;
+        if let Some(existing) = &mut self.pending_host_input_recovery {
+            existing.ready_at = existing.ready_at.max(ready_at);
+            existing.deadline = existing.deadline.max(deadline);
+            if fallback_error.is_some() {
+                existing.fallback_error = fallback_error;
+            }
             for source in sources {
-                if !existing_sources.contains(&source) {
-                    existing_sources.push(source);
+                if !existing.sources.contains(&source) {
+                    existing.sources.push(source);
                 }
             }
         } else {
-            self.pending_host_input_recovery = Some((ready_at, sources));
+            self.pending_host_input_recovery = Some(PendingHostRecovery {
+                ready_at,
+                deadline,
+                probe_attempt: 0,
+                probe_rx: None,
+                sources,
+                fallback_error,
+            });
         }
+        true
     }
 
     fn poll_host_input_recovery(&mut self, ctx: &egui::Context) {
@@ -2041,19 +2092,89 @@ impl XRTranslateApp {
             self.pending_host_input_recovery = None;
             return;
         }
-        let Some((ready_at, _)) = &self.pending_host_input_recovery else {
-            return;
-        };
+        let is_local = backend::is_local_server(&self.server_url);
         let now = std::time::Instant::now();
-        if now < *ready_at {
-            ctx.request_repaint_after(*ready_at - now);
-            return;
-        }
-        let Some((_, sources)) = self.pending_host_input_recovery.take() else {
+        let Some(recovery) = &mut self.pending_host_input_recovery else {
             return;
         };
-        log::info!("Automatically recovering live host translation inputs: {sources:?}");
-        for source in sources {
+
+        if let Some(rx) = &recovery.probe_rx {
+            match rx.try_recv() {
+                Ok(true) => {
+                    recovery.probe_rx = None;
+                }
+                Ok(false) => {
+                    recovery.probe_rx = None;
+                    if now < recovery.deadline {
+                        recovery.probe_attempt += 1;
+                        let step = match recovery.probe_attempt {
+                            1 => std::time::Duration::from_millis(1200),
+                            2 => std::time::Duration::from_millis(2000),
+                            _ => std::time::Duration::from_millis(3000),
+                        };
+                        let next_at = (now + step).min(recovery.deadline);
+                        recovery.ready_at = next_at;
+                        ctx.request_repaint_after(next_at.saturating_duration_since(now));
+                        return;
+                    }
+                    let failed = self.pending_host_input_recovery.take().unwrap();
+                    let message = failed
+                        .fallback_error
+                        .unwrap_or_else(|| format!("Backend at {} is unavailable.", self.server_url));
+                    if let Ok(mut state) = self.shared_session_state.lock() {
+                        state.record_error(message.clone());
+                    }
+                    self.last_error = Some(message.clone());
+                    self.notifications.error("", message);
+                    self.stop_translation();
+                    return;
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(150));
+                    return;
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    recovery.probe_rx = None;
+                }
+            }
+        } else {
+            if now < recovery.ready_at {
+                ctx.request_repaint_after(recovery.ready_at - now);
+                return;
+            }
+            if !is_local {
+                let (tx, rx) = bounded(1);
+                let url = self.server_url.clone();
+                let repaint = ctx.clone();
+                recovery.probe_rx = Some(rx);
+                if std::thread::Builder::new()
+                    .name("backend-reconnect-probe".into())
+                    .spawn(move || {
+                        let reachable = backend::probe_server_reachable(
+                            &url,
+                            std::time::Duration::from_millis(800),
+                        );
+                        let _ = tx.send(reachable);
+                        repaint.request_repaint();
+                    })
+                    .is_ok()
+                {
+                    return;
+                }
+                if let Some(recovery) = &mut self.pending_host_input_recovery {
+                    recovery.probe_rx = None;
+                }
+            }
+        }
+
+        let Some(recovery) = self.pending_host_input_recovery.take() else {
+            return;
+        };
+        log::info!(
+            "Automatically recovering live host translation inputs: {:?}",
+            recovery.sources
+        );
+        for source in recovery.sources {
             match source {
                 CaptureSource::Microphone => {
                     self.set_microphone_enabled(true, Some(ctx.clone()));
@@ -3834,6 +3955,12 @@ impl XRTranslateApp {
         start_host_if_idle: bool,
         mut capture: impl FnMut(&mut Self, &translation_service::TaskChannel) -> Result<(), String>,
     ) {
+        if let Some(recovery) = &mut self.pending_host_input_recovery {
+            recovery.sources.retain(|pending| *pending != source);
+            if recovery.sources.is_empty() {
+                self.pending_host_input_recovery = None;
+            }
+        }
         if self.input_enabled(source) == enabled {
             return;
         }
@@ -4079,7 +4206,7 @@ impl XRTranslateApp {
                         sources.push(*source);
                     }
                 }
-                self.schedule_host_input_recovery(sources, true);
+                let _ = self.schedule_host_input_recovery(sources, true, None);
             } else if host_input_disconnected && !other_work {
                 self.stop_translation();
                 return;
@@ -4128,11 +4255,15 @@ impl XRTranslateApp {
                 .channels
                 .iter()
                 .any(|channel| channel.scope.failed.load(Ordering::Acquire));
+            let was_connected = task
+                .channels
+                .iter()
+                .any(|channel| channel.scope.ready.load(Ordering::Acquire));
             let recoverable_host_live = self.translation_enabled
                 && task.is_live()
                 && task.owner.is_host()
                 && task.recording.is_none()
-                && (in_resume_grace || local_backend_down);
+                && (in_resume_grace || local_backend_down || was_connected);
             if recoverable_host_live {
                 for channel in &task.channels {
                     if (channel.capturing || self.input_enabled(channel.source))
@@ -4169,8 +4300,27 @@ impl XRTranslateApp {
         }
         self.release_unused_inputs();
         self.poll_live_sessions();
-        if !recovered_host_sources.is_empty() {
-            self.schedule_host_input_recovery(recovered_host_sources, in_resume_grace);
+        let deferred_error = self
+            .shared_session_state
+            .lock()
+            .ok()
+            .and_then(|mut state| state.deferred_transport_error.take());
+        let scheduled_recovery = !recovered_host_sources.is_empty()
+            && self.schedule_host_input_recovery(
+                recovered_host_sources,
+                in_resume_grace,
+                deferred_error.clone(),
+            );
+        if !scheduled_recovery && let Some(error) = deferred_error {
+            if let Ok(mut state) = self.shared_session_state.lock() {
+                state.record_error(error.clone());
+                state.connection_status = "Connection error".into();
+            }
+            self.last_error = Some(error.clone());
+            self.notifications.error("", error);
+            if self.translation_enabled && self.audio_tasks.is_empty() {
+                self.stop_translation();
+            }
         }
         if !self.translation_enabled {
             self.set_connection_status("Stopped");
@@ -5316,6 +5466,7 @@ impl XRTranslateApp {
         self.cancel_text_tasks(None);
         if let Ok(mut state) = self.shared_session_state.lock() {
             state.translation_enabled = false;
+            state.deferred_transport_error = None;
             state.text_collection.stop();
             for task in &self.audio_tasks {
                 for channel in &task.channels {
@@ -5734,6 +5885,10 @@ impl eframe::App for XRTranslateApp {
 
         // Device failures must also release routes while the window is hidden
         // or minimized, when the UI/reconciliation pass may not run.
+        let viewport_background = ctx.input(|input| {
+            let viewport = input.viewport();
+            !viewport.visible().unwrap_or(true) || viewport.minimized.unwrap_or(false)
+        });
         self.poll_audio_route_errors();
         if self.audio_studio.poll_pending_save() {
             ctx.request_repaint_after(std::time::Duration::from_millis(260));
@@ -5742,7 +5897,12 @@ impl eframe::App for XRTranslateApp {
             self.audio_studio.lifecycle(),
             audio_studio::AudioStudioLifecycle::Active { .. }
         ) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            let route_poll = if viewport_background {
+                std::time::Duration::from_secs(1)
+            } else {
+                std::time::Duration::from_millis(250)
+            };
+            ctx.request_repaint_after(route_poll);
         }
         self.adapt_model_languages();
         self.poll_microphone_sync(ctx);
@@ -5772,16 +5932,22 @@ impl eframe::App for XRTranslateApp {
             self.poll_host_input_recovery(ctx);
             self.poll_idle_runtime_release(ctx);
         }
-        let viewport_background = ctx.input(|input| {
-            let viewport = input.viewport();
-            !viewport.visible().unwrap_or(true) || viewport.minimized.unwrap_or(false)
-        });
-        if viewport_background || ui::companion::detached(self) {
+        let companion_detached = ui::companion::detached(self);
+        if viewport_background || companion_detached {
             // Keep an existing companion alive across hidden, minimized, or occluded passes.
             self.observe_companion_errors();
             ui::companion::tick_background(ctx, self);
             if viewport_background {
-                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                let background_interval = if self.translation_enabled
+                    || !self.audio_tasks.is_empty()
+                    || !self.pending_translations.is_empty()
+                    || companion_detached
+                {
+                    std::time::Duration::from_millis(120)
+                } else {
+                    std::time::Duration::from_secs(5)
+                };
+                ctx.request_repaint_after(background_interval);
             }
         }
     }
@@ -5962,10 +6128,34 @@ impl eframe::App for XRTranslateApp {
         self.poll_audio_application_refresh();
         self.discover_audio_sources_on_page_entry();
         self.reconcile_audio_studio_live_routing();
-        let idle_repaint_interval = if self.translation_enabled {
+        let viewport_focused = ui.input(|input| input.viewport().focused.unwrap_or(true));
+        let live_metering = !self.first_run
+            && (self.input_capturing(CaptureSource::Microphone)
+                || self.input_capturing(CaptureSource::SystemAudio)
+                || self.navigation.page == Page::AudioStudio
+                || self.audio_system.voice_preview_playing());
+        let background_work = self.translation_enabled
+            || !self.audio_tasks.is_empty()
+            || !self.pending_translations.is_empty()
+            || self.device_refresh_rx.is_some()
+            || self.application_refresh_rx.is_some()
+            || !self.pending_file_dialogs.is_empty()
+            || self.model_task_manager.is_busy()
+            || self.model_task_manager.is_importing()
+            || self.runtime_installer.is_busy()
+            || self.app_update_manager.is_busy()
+            || self.text_translation.busy()
+            || self.ask.busy()
+            || self.tts_center.busy()
+            || self.tts_center.catalog.busy();
+        let idle_repaint_interval = if viewport_focused && live_metering {
             std::time::Duration::from_millis(33)
+        } else if background_work {
+            std::time::Duration::from_millis(180)
+        } else if viewport_focused {
+            std::time::Duration::from_secs(1)
         } else {
-            std::time::Duration::from_millis(100)
+            std::time::Duration::from_millis(2500)
         };
         ui.ctx().request_repaint_after(idle_repaint_interval);
         self.tts_center.poll(
@@ -6683,5 +6873,26 @@ impl XRTranslateApp {
         for error in file_dialog::take_errors() {
             self.notify_error("Could not complete the file operation.", error);
         }
+    }
+}
+
+#[cfg(test)]
+mod reconnect_tests {
+    use super::is_live_transport_drop;
+
+    #[test]
+    fn classifies_transient_websocket_transport_drops_separately_from_configuration_errors() {
+        assert!(is_live_transport_drop(
+            "Backend connection failed: WebSocket protocol error: Connection reset without closing handshake"
+        ));
+        assert!(is_live_transport_drop(
+            "Failed to send audio to the translation service: IO error: Broken pipe"
+        ));
+        assert!(!is_live_transport_drop(
+            "Invalid backend URL: relative URL without a base"
+        ));
+        assert!(!is_live_transport_drop(
+            "Model authentication failed: invalid API key"
+        ));
     }
 }

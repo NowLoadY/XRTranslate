@@ -141,6 +141,7 @@ impl crate::XRTranslateApp {
                     .send_event(&previous, "ui.visibility", json!(false));
             }
             if let Some(current) = &visible {
+                self.plugin_host.request_start(current);
                 self.plugin_host
                     .send_event(current, "ui.visibility", json!(true));
             }
@@ -601,10 +602,14 @@ impl crate::XRTranslateApp {
             "bookmarks.revision",
             json!(self.history_archive.vocabulary_revision()),
         );
-        self.plugin_host.set_context(
-            "system.metrics",
-            json!(self.system_metrics.handle().snapshot()),
-        );
+        let metrics_demand = self.plugin_host.metrics_demand();
+        self.system_metrics.set_demand(metrics_demand);
+        if !metrics_demand.is_empty() {
+            self.plugin_host.set_context(
+                "system.metrics",
+                json!(self.system_metrics.handle().snapshot()),
+            );
+        }
         self.plugin_host.set_context(
             "osc.receiver",
             json!(xrtranslate_client_core::osc::ReceiverStatus {

@@ -949,6 +949,15 @@ pub(crate) fn is_local_server(server_url: &str) -> bool {
 }
 
 fn server_reachable(server_url: &str) -> bool {
+    let timeout = if is_local_server(server_url) {
+        Duration::from_millis(25)
+    } else {
+        Duration::from_millis(600)
+    };
+    probe_server_reachable(server_url, timeout)
+}
+
+pub(crate) fn probe_server_reachable(server_url: &str, timeout: Duration) -> bool {
     let Some(address) = server_address(server_url) else {
         return false;
     };
@@ -957,7 +966,7 @@ fn server_reachable(server_url: &str) -> bool {
     };
     addresses
         .into_iter()
-        .any(|address| TcpStream::connect_timeout(&address, Duration::from_millis(25)).is_ok())
+        .any(|address| TcpStream::connect_timeout(&address, timeout).is_ok())
 }
 
 fn server_address(server_url: &str) -> Option<&str> {
@@ -1078,5 +1087,24 @@ mod tests {
             "pre-ready exit must remain visible to status() startup error diagnostics"
         );
         startup_failed.shutdown();
+    }
+
+    #[test]
+    fn probe_server_reachable_detects_listening_endpoint_and_rejects_closed_port() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}");
+        assert!(probe_server_reachable(&url, Duration::from_millis(200)));
+        drop(listener);
+        // Privileged port 9 (Discard) is outside the ephemeral range so parallel
+        // test servers binding 127.0.0.1:0 cannot reclaim it mid-assertion.
+        assert!(!probe_server_reachable(
+            "http://127.0.0.1:9",
+            Duration::from_millis(50)
+        ));
+        assert!(!probe_server_reachable(
+            "ftp://127.0.0.1:7890",
+            Duration::from_millis(50)
+        ));
     }
 }
