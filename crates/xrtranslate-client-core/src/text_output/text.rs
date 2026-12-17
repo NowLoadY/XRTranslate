@@ -28,6 +28,31 @@ impl BannerContentType {
             Self::Lyrics => crate::i18n::tr(language, "Lyrics"),
         }
     }
+
+    pub const fn metrics_demand(self) -> super::SystemMetricsDemand {
+        match self {
+            Self::SystemTime => super::SystemMetricsDemand {
+                time: true,
+                cpu: false,
+                gpu: false,
+            },
+            Self::CpuStatus => super::SystemMetricsDemand {
+                time: false,
+                cpu: true,
+                gpu: false,
+            },
+            Self::GpuStatus => super::SystemMetricsDemand {
+                time: false,
+                cpu: false,
+                gpu: true,
+            },
+            Self::None | Self::CustomText | Self::Lyrics => super::SystemMetricsDemand {
+                time: false,
+                cpu: false,
+                gpu: false,
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

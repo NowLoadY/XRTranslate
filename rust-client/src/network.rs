@@ -150,6 +150,7 @@ pub enum SessionEvent {
         message: String,
         scope: ErrorScope,
     },
+    TransportLost(String),
     Error(String),
 }
 
@@ -803,7 +804,10 @@ async fn run_session(
                         break;
                     }
                     Some(Err(error)) => {
-                        let _ = event_tx.send(SessionEvent::Error(format!("Backend connection failed: {error}")));
+                        let _ = event_tx.send(session_transport_failure(
+                            session_ready,
+                            format!("Backend connection failed: {error}"),
+                        ));
                         if let Some(ctx) = &egui_ctx { ctx.request_repaint(); }
                         break;
                     }
@@ -826,7 +830,10 @@ async fn run_session(
                 }
                 if stop_requested.load(Ordering::Acquire) && pcm_input_closed && !finish_sent {
                     if let Err(error) = send_json(&mut write, json!({"event": "input_ended"})).await {
-                        let _ = event_tx.send(SessionEvent::Error(format!("Failed to finish audio input: {error}")));
+                        let _ = event_tx.send(session_transport_failure(
+                            session_ready,
+                            format!("Failed to finish audio input: {error}"),
+                        ));
                         break;
                     }
                     finish_sent = true;
@@ -860,7 +867,10 @@ async fn run_session(
                     audio_source = updated;
                 }
                 if let Err(error) = send_session_command(&mut write, command, audio_source, &mut translation_options, &context).await {
-                    let _ = event_tx.send(SessionEvent::Error(format!("Failed to update session: {error}")));
+                    let _ = event_tx.send(session_transport_failure(
+                        session_ready,
+                        format!("Failed to update session: {error}"),
+                    ));
                     return;
                 }
                 if is_resume {
@@ -873,7 +883,10 @@ async fn run_session(
                     pcm_input_closed = true;
                     if (finish_when_audio_ends || stop_requested.load(Ordering::Acquire)) && !finish_sent {
                         if let Err(error) = send_json(&mut write, json!({"event": "input_ended"})).await {
-                            let _ = event_tx.send(SessionEvent::Error(format!("Failed to finish audio input: {error}")));
+                            let _ = event_tx.send(session_transport_failure(
+                                session_ready,
+                                format!("Failed to finish audio input: {error}"),
+                            ));
                             break;
                         }
                         finish_sent = true;
@@ -897,17 +910,31 @@ async fn run_session(
                 if !turn_started {
                     turn_started = true;
                     if let Err(error) = send_json(&mut write, json!({"event": "turn_started", "turn_id": "native-1"})).await {
-                        let _ = event_tx.send(SessionEvent::Error(format!("Failed to begin audio turn: {error}")));
+                        let _ = event_tx.send(session_transport_failure(
+                            session_ready,
+                            format!("Failed to begin audio turn: {error}"),
+                        ));
                         break;
                     }
                 }
                 if let Err(error) = write.send(Message::Binary(pcm.into())).await {
-                    let _ = event_tx.send(SessionEvent::Error(format!("Failed to send audio to the translation service: {error}")));
+                    let _ = event_tx.send(session_transport_failure(
+                        session_ready,
+                        format!("Failed to send audio to the translation service: {error}"),
+                    ));
                     break;
                 }
             }
 
         }
+    }
+}
+
+fn session_transport_failure(session_ready: bool, message: String) -> SessionEvent {
+    if session_ready {
+        SessionEvent::TransportLost(message)
+    } else {
+        SessionEvent::Error(message)
     }
 }
 

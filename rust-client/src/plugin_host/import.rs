@@ -4,7 +4,6 @@ use std::{
     io,
     path::PathBuf,
     sync::mpsc::{Receiver, TryRecvError},
-    time::Instant,
 };
 use xrtranslate_plugin::{Manifest, install::Prepared};
 
@@ -84,8 +83,7 @@ impl Host {
                         self.navigation_changed = true;
                         self.context.remove("host.context");
                     }
-                    self.scan = None;
-                    self.scan_stamp = None;
+                    self.scanner.cancel_pending();
                     self.import = Import::Installing(
                         self.io
                             .submit(move || prepared.install(), Some(ctx.clone())),
@@ -107,8 +105,7 @@ impl Host {
                     }
                     Err(TryRecvError::Empty) => return true,
                 };
-                self.scan_stamp = None;
-                self.next_scan = Instant::now();
+                self.scanner.invalidate();
             }
             _ => {}
         }

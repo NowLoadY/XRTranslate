@@ -35,6 +35,7 @@ impl TranslationEventAdapter {
                 _ => TranslationOutcome::Failed("Translation connection was interrupted".into()),
             }),
             SessionEvent::Error(message)
+            | SessionEvent::TransportLost(message)
             | SessionEvent::BackendError {
                 message,
                 scope: xrtranslate_protocol::ErrorScope::Session,

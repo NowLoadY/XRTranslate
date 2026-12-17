@@ -1,5 +1,6 @@
 //! Installed plugins contribute views and operations; this adapter supplies host services.
 mod datagram;
+mod discovery;
 #[cfg(not(target_os = "android"))]
 mod import;
 mod io;
@@ -10,6 +11,7 @@ mod osc;
 pub(crate) use operations::Call;
 mod playback;
 mod services;
+mod supervisor;
 mod ui;
 use crate::{
     i18n::UiLanguage,
@@ -146,137 +148,6 @@ impl Settings {
         changed
     }
 }
-const DIRECTORY_SCAN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
-const PLUGIN_HEALTHY_UPTIME: std::time::Duration = std::time::Duration::from_secs(2);
-const PLUGIN_CRASH_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
-const MAX_PLUGIN_RESTARTS_PER_WINDOW: usize = 2;
-const QUEUED_OPERATION_ID_BIT: u64 = 1 << 62;
-
-static NEXT_QUEUED_OPERATION_ID: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(QUEUED_OPERATION_ID_BIT);
-
-type DirectoryEntryStamp = (
-    std::ffi::OsString,
-    Option<std::time::SystemTime>,
-    Option<std::time::SystemTime>,
-);
-type DirectoryStamp = Vec<(
-    PathBuf,
-    Option<std::time::SystemTime>,
-    Vec<DirectoryEntryStamp>,
-)>;
-
-enum ScanOutcome {
-    Unchanged(DirectoryStamp),
-    Changed(DirectoryStamp, Scan),
-}
-
-enum QueuedOperation {
-    Waiting(ui_director::ToolCall),
-    Dispatched(u64),
-    Failed(String),
-}
-
-fn directory_stamp(user: &Path, bundled: Option<&Path>) -> DirectoryStamp {
-    [Some(user), bundled]
-        .into_iter()
-        .flatten()
-        .map(|root| {
-            let root_modified = std::fs::metadata(root)
-                .ok()
-                .and_then(|meta| meta.modified().ok());
-            let mut children = Vec::new();
-            if let Ok(entries) = std::fs::read_dir(root) {
-                for entry in entries.flatten() {
-                    if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                        continue;
-                    }
-                    let name = entry.file_name();
-                    if name.to_string_lossy().starts_with('.') {
-                        continue;
-                    }
-                    let path = entry.path();
-                    let dir_modified = entry.metadata().ok().and_then(|meta| meta.modified().ok());
-                    let manifest_modified = std::fs::metadata(path.join("plugin.json"))
-                        .ok()
-                        .and_then(|meta| meta.modified().ok());
-                    children.push((name, dir_modified, manifest_modified));
-                }
-            }
-            children.sort_by(|left, right| left.0.cmp(&right.0));
-            (root.to_path_buf(), root_modified, children)
-        })
-        .collect()
-}
-
-/// Plugins that subscribe only to retained snapshot topics do no background work
-/// until their page is visited or one of their tools is invoked.
-fn runs_in_background(manifest: &Manifest) -> bool {
-    let snapshot_only = manifest.subscriptions.iter().all(|topic| {
-        matches!(
-            topic.as_str(),
-            "host.services"
-                | "host.context"
-                | "bookmarks.revision"
-                | "guide.context"
-                | "plugin.state"
-        )
-    });
-    if !snapshot_only {
-        return true;
-    }
-    !manifest.page
-        && !manifest
-            .subscriptions
-            .iter()
-            .any(|topic| matches!(topic.as_str(), "host.context" | "guide.context"))
-}
-
-fn banner_content_metrics_demand(content_type: Option<&str>) -> crate::system_metrics::MetricsDemand {
-    let mut demand = crate::system_metrics::MetricsDemand::default();
-    match content_type {
-        Some("SystemTime") => demand.time = true,
-        Some("CpuStatus") => demand.cpu = true,
-        Some("GpuStatus") => demand.gpu = true,
-        _ => {}
-    }
-    demand
-}
-
-fn config_metrics_demand(
-    config: &Value,
-    started_at: Option<std::time::Instant>,
-) -> crate::system_metrics::MetricsDemand {
-    let Some(object) = config.as_object() else {
-        return if started_at
-            .is_some_and(|at| at.elapsed() >= std::time::Duration::from_millis(500))
-        {
-            crate::system_metrics::MetricsDemand::ALL
-        } else {
-            crate::system_metrics::MetricsDemand::default()
-        };
-    };
-    if object.contains_key("header_config") || object.contains_key("footer_config") {
-        if object.get("enabled") == Some(&Value::Bool(false)) {
-            return crate::system_metrics::MetricsDemand::default();
-        }
-        let header = banner_content_metrics_demand(
-            object
-                .get("header_config")
-                .and_then(|v| v.get("content_type"))
-                .and_then(Value::as_str),
-        );
-        let footer = banner_content_metrics_demand(
-            object
-                .get("footer_config")
-                .and_then(|v| v.get("content_type"))
-                .and_then(Value::as_str),
-        );
-        return header.union(footer);
-    }
-    crate::system_metrics::MetricsDemand::ALL
-}
-
 struct Installed {
     modified: Option<std::time::SystemTime>,
     directory_modified: Option<std::time::SystemTime>,
@@ -289,47 +160,11 @@ struct Installed {
     environment_dirty: bool,
     process: Option<Process>,
     starting: Option<std::sync::mpsc::Receiver<Result<Process, String>>>,
-    started_at: Option<std::time::Instant>,
-    restart_after: Option<std::time::Instant>,
-    crash_timestamps: VecDeque<std::time::Instant>,
-    queued_invocations: Vec<ui_director::ToolCall>,
-    queued_operations: BTreeMap<u64, QueuedOperation>,
+    restarts: supervisor::RestartPolicy,
+    queue: supervisor::CallQueue,
     error: Option<String>,
     page: ui::PageState,
     state: Value,
-}
-
-impl Installed {
-    fn restart_ready(&self, now: std::time::Instant) -> bool {
-        self.restart_after.is_none_or(|ready_at| now >= ready_at)
-    }
-
-    fn schedule_auto_restart(&mut self, now: std::time::Instant) -> Option<std::time::Duration> {
-        let was_healthy = self
-            .started_at
-            .is_some_and(|at| now.saturating_duration_since(at) >= PLUGIN_HEALTHY_UPTIME);
-        if !was_healthy {
-            return None;
-        }
-        while self
-            .crash_timestamps
-            .front()
-            .is_some_and(|at| now.saturating_duration_since(*at) >= PLUGIN_CRASH_WINDOW)
-        {
-            self.crash_timestamps.pop_front();
-        }
-        if self.crash_timestamps.len() >= MAX_PLUGIN_RESTARTS_PER_WINDOW {
-            return None;
-        }
-        self.crash_timestamps.push_back(now);
-        let backoff = if self.crash_timestamps.len() == 1 {
-            std::time::Duration::from_secs(1)
-        } else {
-            std::time::Duration::from_secs(3)
-        };
-        self.restart_after = Some(now + backoff);
-        Some(backoff)
-    }
 }
 
 struct Inference {
@@ -339,8 +174,6 @@ struct Inference {
     cancel: Arc<AtomicBool>,
 }
 use xrtranslate_plugin::directory::{Catalog, Package};
-
-type Scan = Result<Catalog, String>;
 
 pub(crate) struct Host {
     datagrams: datagram::Outputs,
@@ -361,9 +194,7 @@ pub(crate) struct Host {
     directory: PathBuf,
     executables: Option<PathBuf>,
     packaged_directory: Option<PathBuf>,
-    next_scan: std::time::Instant,
-    scan_stamp: Option<DirectoryStamp>,
-    scan: Option<std::sync::mpsc::Receiver<ScanOutcome>>,
+    scanner: discovery::Scanner,
     #[cfg(not(target_os = "android"))]
     import: import::Import,
     navigation_changed: bool,
@@ -410,9 +241,9 @@ impl Host {
             {
                 continue;
             }
-            demand = demand.union(config_metrics_demand(
-                &entry.settings.config,
-                entry.started_at,
+            demand = demand.union(supervisor::state_metrics_demand(
+                &entry.state,
+                entry.restarts.started_at(),
             ));
         }
         demand
@@ -465,9 +296,7 @@ impl Host {
             executables: Some(crate::android::native_library_directory()),
             #[cfg(not(target_os = "android"))]
             executables: None,
-            next_scan: std::time::Instant::now(),
-            scan_stamp: None,
-            scan: None,
+            scanner: discovery::Scanner::new(),
             #[cfg(not(target_os = "android"))]
             import: Default::default(),
             navigation_changed: true,
@@ -493,43 +322,14 @@ impl Host {
         if self.poll_import(ctx) {
             return;
         }
-        if self.scan.is_none() && std::time::Instant::now() >= self.next_scan {
-            let directory = self.directory.clone();
-            let packaged_directory = self.packaged_directory.clone();
-            let executables = self.executables.clone();
-            let previous_stamp = self.scan_stamp.clone();
-            let repaint = ctx.clone();
-            self.scan = Some(self.io.submit(
-                move || {
-                    let stamp = directory_stamp(&directory, packaged_directory.as_deref());
-                    if previous_stamp.as_ref() == Some(&stamp) {
-                        return ScanOutcome::Unchanged(stamp);
-                    }
-                    let catalog = xrtranslate_plugin::directory::discover_packages(
-                        &directory,
-                        packaged_directory.as_deref(),
-                        executables.as_deref(),
-                    );
-                    repaint.request_repaint();
-                    ScanOutcome::Changed(stamp, catalog)
-                },
-                None,
-            ));
-        }
-        let Some(outcome) = self.scan.as_ref().and_then(|scan| scan.try_recv().ok()) else {
+        let Some(result) = self.scanner.poll(
+            &self.directory,
+            self.packaged_directory.as_deref(),
+            self.executables.as_deref(),
+            &self.io,
+            ctx,
+        ) else {
             return;
-        };
-        self.scan = None;
-        self.next_scan = std::time::Instant::now() + DIRECTORY_SCAN_INTERVAL;
-        let result = match outcome {
-            ScanOutcome::Unchanged(stamp) => {
-                self.scan_stamp = Some(stamp);
-                return;
-            }
-            ScanOutcome::Changed(stamp, result) => {
-                self.scan_stamp = Some(stamp);
-                result
-            }
         };
         let mut catalog = match result {
             Ok(catalog) => catalog,
@@ -653,7 +453,7 @@ impl Host {
         let provider = manifest.provider_id();
         PluginId::parse(provider).ok_or("Invalid plugin ID")?;
         let demand =
-            runs_in_background(&manifest) || self.visible.as_deref() == Some(provider);
+            !supervisor::runs_on_demand(&manifest) || self.visible.as_deref() == Some(provider);
         self.installed.insert(
             provider.to_owned(),
             Installed {
@@ -684,11 +484,8 @@ impl Host {
                 environment_dirty: false,
                 process: None,
                 starting: None,
-                started_at: None,
-                restart_after: None,
-                crash_timestamps: VecDeque::new(),
-                queued_invocations: Vec::new(),
-                queued_operations: BTreeMap::new(),
+                restarts: supervisor::RestartPolicy::default(),
+                queue: supervisor::CallQueue::default(),
                 page: ui::PageState::default(),
                 state: Value::Null,
             },
@@ -723,7 +520,7 @@ impl Host {
                 p.settings.enabled
                     && p.demand
                     && p.error.is_none()
-                    && p.restart_ready(now)
+                    && p.restarts.is_ready(now)
                     && (p.environment_dirty || (p.process.is_none() && p.starting.is_none()))
             })
     }
@@ -731,7 +528,9 @@ impl Host {
         self.installed.get(id).is_some_and(|p| {
             p.settings.enabled
                 && p.error.is_none()
-                && (p.process.is_some() || p.starting.is_some() || !runs_in_background(&p.manifest))
+                && (p.process.is_some()
+                    || p.starting.is_some()
+                    || supervisor::runs_on_demand(&p.manifest))
         })
     }
     pub fn state(&self, id: &str) -> &Value {
@@ -774,11 +573,8 @@ impl Host {
             self.commands.push((plugin.clone(), id));
             return Ok(());
         }
-        if entry.queued_invocations.len() >= 64 {
-            return Err("Too many pending plugin operations".into());
-        }
+        entry.queue.push_invocation(call)?;
         entry.demand = true;
-        entry.queued_invocations.push(call);
         Ok(())
     }
     pub fn configuration(&self, id: PluginId) -> Option<&Value> {
@@ -802,9 +598,8 @@ impl Host {
             .get_mut(id)
             .ok_or("Plugin is not installed")?;
         entry.settings.enabled = enabled;
-        entry.demand = enabled && (runs_in_background(&entry.manifest) || visible);
-        entry.restart_after = None;
-        entry.crash_timestamps.clear();
+        entry.demand = enabled && (!supervisor::runs_on_demand(&entry.manifest) || visible);
+        entry.restarts.mark_stopped(true);
         self.navigation_changed = true;
         self.context.remove("host.context");
         entry.error =
@@ -829,19 +624,14 @@ impl Host {
             let process = entry.process.take();
             let starting = entry.starting.take();
             self.io.submit(move || drop((process, starting)), None);
-            entry.started_at = None;
+            entry.restarts.mark_stopped(!preserve_demand);
             entry.state = Value::Null;
             entry.page.surface = Default::default();
             if preserve_demand {
-                for queued in entry.queued_operations.values_mut() {
-                    *queued = QueuedOperation::Failed("Plugin exited".into());
-                }
+                entry.queue.fail_all("Plugin exited");
             } else {
-                entry.demand = runs_in_background(&entry.manifest);
-                entry.restart_after = None;
-                entry.crash_timestamps.clear();
-                entry.queued_invocations.clear();
-                entry.queued_operations.clear();
+                entry.demand = !supervisor::runs_on_demand(&entry.manifest);
+                entry.queue.clear();
             }
         }
         self.publish("plugin.state", json!({"plugin":id,"state":null}));
@@ -907,7 +697,7 @@ impl Host {
                 )
                 .err();
             }
-            if let Some(ready_at) = entry.restart_after
+            if let Some(ready_at) = entry.restarts.restart_after()
                 && now < ready_at
             {
                 let remaining = ready_at - now;
@@ -917,7 +707,7 @@ impl Host {
             let wants_launch = entry.demand
                 && entry.process.is_none()
                 && entry.starting.is_none()
-                && entry.restart_ready(now);
+                && entry.restarts.is_ready(now);
             if (wants_launch
                 || (entry.process.is_some() && (resources_changed || entry.environment_dirty))
                 || started)
@@ -935,10 +725,7 @@ impl Host {
                         "Required capability unavailable: {}",
                         missing.join(", ")
                     );
-                    for queued in entry.queued_operations.values_mut() {
-                        *queued = QueuedOperation::Failed(msg.clone());
-                    }
-                    entry.queued_invocations.clear();
+                    entry.queue.fail_all(&msg);
                     entry.error = Some(msg);
                     continue;
                 }
@@ -965,8 +752,7 @@ impl Host {
                     if let Err(error) = process.initialize(environment) {
                         entry.error = Some(error);
                     } else if started {
-                        entry.started_at = Some(now);
-                        entry.restart_after = None;
+                        entry.restarts.mark_started(now);
                     }
                     if started {
                         for (name, value) in &self.context {
@@ -1028,7 +814,7 @@ impl Host {
                     if let Some(status) = process.exit_status() {
                         error = format!("{error} ({status})");
                     }
-                    if let Some(backoff) = entry.schedule_auto_restart(now) {
+                    if let Some(backoff) = entry.restarts.schedule_after_crash(now) {
                         log::warn!(
                             "Plugin {id} exited unexpectedly ({error}); restarting in {:.1}s",
                             backoff.as_secs_f32()
@@ -1039,7 +825,6 @@ impl Host {
                         failed.push((id.clone(), true));
                     } else {
                         log::warn!("Plugin {id}: {error}");
-                        entry.restart_after = None;
                         entry.error = Some(error);
                         failed.push((id.clone(), false));
                     }
@@ -1065,25 +850,10 @@ impl Host {
             }
         }
         for id in newly_started {
-            let Some(entry) = self.installed.get_mut(&id) else {
-                continue;
-            };
-            let Some(process) = entry.process.as_mut() else {
-                continue;
-            };
-            for call in std::mem::take(&mut entry.queued_invocations) {
-                match process.request(&call.name, call.arguments) {
-                    Ok(request_id) => self.commands.push((id.clone(), request_id)),
-                    Err(error) => log::warn!("Plugin {id} deferred invoke {}: {error}", call.name),
-                }
-            }
-            for queued in entry.queued_operations.values_mut() {
-                if let QueuedOperation::Waiting(call) = queued {
-                    *queued = match process.request(&call.name, call.arguments.clone()) {
-                        Ok(request_id) => QueuedOperation::Dispatched(request_id),
-                        Err(error) => QueuedOperation::Failed(error),
-                    };
-                }
+            if let Some(entry) = self.installed.get_mut(&id)
+                && let Some(process) = entry.process.as_mut()
+            {
+                entry.queue.flush(&id, process, &mut self.commands);
             }
         }
         if self.navigation_changed || language_changed {
@@ -1176,7 +946,7 @@ impl Host {
         } else if let Some(wake) = next_restart_wake {
             ctx.request_repaint_after(wake);
         } else {
-            ctx.request_repaint_after(self.next_scan.saturating_duration_since(now));
+            ctx.request_repaint_after(self.scanner.next_scan_in(now));
         }
         calls
     }
@@ -1349,49 +1119,16 @@ impl ui_director::ToolProvider for Host {
                     .installed
                     .get_mut(plugin)
                     .ok_or("Plugin is stopped")?;
-                if entry.queued_operations.contains_key(&id) {
+                if entry.queue.contains_operation(id) {
                     if call.name == "plugins.cancel" {
-                        if let Some(QueuedOperation::Dispatched(real_id)) =
-                            entry.queued_operations.remove(&id)
-                            && let Some(process) = entry.process.as_mut()
-                        {
-                            process.cancel(real_id);
-                        }
-                        return Ok(json!({"cancelled":true}));
+                        return Ok(entry.queue.cancel_operation(id, entry.process.as_mut()));
                     }
-                    return match entry.queued_operations.get(&id) {
-                        Some(QueuedOperation::Waiting(_)) => {
-                            if let Some(error) = entry.error.clone() {
-                                entry.queued_operations.remove(&id);
-                                Err(error)
-                            } else {
-                                Ok(receipt(plugin, id))
-                            }
-                        }
-                        Some(QueuedOperation::Failed(_)) => {
-                            let Some(QueuedOperation::Failed(error)) =
-                                entry.queued_operations.remove(&id)
-                            else {
-                                unreachable!()
-                            };
-                            Err(error)
-                        }
-                        Some(QueuedOperation::Dispatched(real_id)) => {
-                            let real_id = *real_id;
-                            let Some(process) = entry.process.as_mut() else {
-                                entry.queued_operations.remove(&id);
-                                return Err("Plugin is stopped".into());
-                            };
-                            match process.result(real_id) {
-                                Some(result) => {
-                                    entry.queued_operations.remove(&id);
-                                    result
-                                }
-                                None => Ok(receipt(plugin, id)),
-                            }
-                        }
-                        None => unreachable!(),
-                    };
+                    return entry.queue.poll_operation(
+                        id,
+                        entry.error.as_deref(),
+                        entry.process.as_mut(),
+                        || receipt(plugin, id),
+                    );
                 }
                 let process = entry.process.as_mut().ok_or("Plugin is stopped")?;
                 if call.name == "plugins.cancel" {
@@ -1418,14 +1155,8 @@ impl ui_director::ToolProvider for Host {
                     let id = process.request(&call.name, call.arguments.clone())?;
                     return Ok(receipt(plugin, id));
                 }
-                if entry.queued_operations.len() >= 64 {
-                    return Err("Too many pending plugin operations".into());
-                }
+                let id = entry.queue.push_operation(call.clone())?;
                 entry.demand = true;
-                let id = NEXT_QUEUED_OPERATION_ID.fetch_add(1, Ordering::Relaxed);
-                entry
-                    .queued_operations
-                    .insert(id, QueuedOperation::Waiting(call.clone()));
                 Ok(receipt(plugin, id))
             }
         }
@@ -1569,143 +1300,6 @@ mod edition_tests {
         assert!(!host.installed["vision"].settings.has_model("matting-small"));
         assert!(host.installed["vision"].settings.has_model("matting-large"));
         assert!(host.installed["vision"].settings.has_model("audio-sep"));
-    }
-
-    #[test]
-    fn classifies_background_and_on_demand_plugins_from_neutral_manifest_topics() {
-        let parse = |page: bool, subscriptions: &[&str]| -> Manifest {
-            serde_json::from_value(json!({
-                "id": "sample",
-                "min_host_version": "0.4.0",
-                "title": {"en": "Sample"},
-                "executable": "sample",
-                "page": page,
-                "subscriptions": subscriptions,
-            }))
-            .unwrap()
-        };
-
-        assert!(runs_in_background(&parse(
-            true,
-            &["host.services", "translation.output"]
-        )));
-        assert!(runs_in_background(&parse(
-            false,
-            &["translation.committed", "translation.clear"]
-        )));
-        assert!(runs_in_background(&parse(false, &["plugin.state"])));
-
-        assert!(!runs_in_background(&parse(
-            true,
-            &["host.services", "plugin.state"]
-        )));
-        assert!(!runs_in_background(&parse(true, &["host.services"])));
-        assert!(!runs_in_background(&parse(
-            true,
-            &["host.services", "bookmarks.revision"]
-        )));
-        assert!(!runs_in_background(&parse(
-            false,
-            &["host.context", "plugin.state"]
-        )));
-        assert!(!runs_in_background(&parse(false, &["guide.context"])));
-    }
-
-    #[test]
-    fn extracts_metrics_demand_only_for_enabled_metric_banners_or_generic_consumers() {
-        assert!(
-            config_metrics_demand(
-                &json!({
-                    "enabled": true,
-                    "header_config": {"content_type": "None"},
-                    "footer_config": {"content_type": "Lyrics"}
-                }),
-                None
-            )
-            .is_empty()
-        );
-        assert!(
-            config_metrics_demand(
-                &json!({
-                    "enabled": false,
-                    "header_config": {"content_type": "GpuStatus"},
-                    "footer_config": {"content_type": "CpuStatus"}
-                }),
-                None
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            config_metrics_demand(
-                &json!({
-                    "enabled": true,
-                    "header_config": {"content_type": "SystemTime"},
-                    "footer_config": {"content_type": "GpuStatus"}
-                }),
-                None
-            ),
-            crate::system_metrics::MetricsDemand {
-                time: true,
-                cpu: false,
-                gpu: true,
-            }
-        );
-        assert_eq!(
-            config_metrics_demand(&json!({"custom_plugin": true}), None),
-            crate::system_metrics::MetricsDemand::ALL
-        );
-    }
-
-    #[test]
-    fn auto_restarts_post_startup_plugin_crashes_within_window_budget() {
-        let root = tempfile::tempdir().unwrap();
-        let plugins = root.path().join("plugins");
-        let directory = plugins.join("worker");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join("plugin"), []).unwrap();
-        std::fs::write(
-            directory.join("plugin.json"),
-            json!({
-                "id": "worker",
-                "min_host_version": "0.4.0",
-                "title": {"en": "Worker"},
-                "executable": "plugin",
-                "subscriptions": ["translation.output"]
-            })
-            .to_string(),
-        )
-        .unwrap();
-
-        let mut host = Host::load(root.path().to_owned());
-        host.catalog =
-            xrtranslate_plugin::directory::discover_packages(&plugins, None, None).unwrap();
-        host.sync_package("worker").unwrap();
-        let entry = host.installed.get_mut("worker").unwrap();
-        let start = std::time::Instant::now();
-
-        // Immediate startup failure (< 2s) fails fast without entering a restart loop.
-        entry.started_at = Some(start);
-        assert!(
-            entry
-                .schedule_auto_restart(start + std::time::Duration::from_millis(300))
-                .is_none()
-        );
-
-        // Runtime crash after healthy uptime schedules bounded restarts (max 2 per 60s).
-        let crash_1 = start + std::time::Duration::from_secs(5);
-        assert_eq!(
-            entry.schedule_auto_restart(crash_1),
-            Some(std::time::Duration::from_secs(1))
-        );
-        entry.started_at = Some(crash_1 + std::time::Duration::from_secs(1));
-        let crash_2 = crash_1 + std::time::Duration::from_secs(10);
-        assert_eq!(
-            entry.schedule_auto_restart(crash_2),
-            Some(std::time::Duration::from_secs(3))
-        );
-        entry.started_at = Some(crash_2 + std::time::Duration::from_secs(3));
-        let crash_3 = crash_2 + std::time::Duration::from_secs(10);
-        assert!(entry.schedule_auto_restart(crash_3).is_none());
     }
 }
 

@@ -41,6 +41,11 @@ impl BannerContentType {
     pub fn is_live(self) -> bool {
         matches!(self, Self::Lyrics | Self::TextPet)
     }
+
+    pub fn metrics_demand(self) -> text_output::SystemMetricsDemand {
+        self.shared()
+            .map_or_else(Default::default, text_output::BannerContentType::metrics_demand)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

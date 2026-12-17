@@ -286,7 +286,9 @@ impl TextTranslation {
             while let Ok(event) = task.connection.rx.try_recv() {
                 match event {
                     SessionEvent::StreamEnded { .. } => task.connection.drained = true,
-                    SessionEvent::Error(message) | SessionEvent::BackendError { message, .. } => {
+                    SessionEvent::Error(message)
+                    | SessionEvent::TransportLost(message)
+                    | SessionEvent::BackendError { message, .. } => {
                         // Speech can fail after the final text result. Keep its
                         // diagnostic visible even though translation completed.
                         if task.scope.active.load(Ordering::Acquire)
@@ -528,6 +530,7 @@ impl TextTranslation {
                         }
                     }
                     SessionEvent::Error(error)
+                    | SessionEvent::TransportLost(error)
                     | SessionEvent::BackendError { message: error, .. } => {
                         task.fail(error.clone(), target, &mut self.errors);
                     }
@@ -725,6 +728,7 @@ mod tests {
                     }
                     SessionEvent::StreamEnded { .. } => break,
                     SessionEvent::Error(error)
+                    | SessionEvent::TransportLost(error)
                     | SessionEvent::BackendError { message: error, .. } => {
                         panic!("{error}")
                     }
@@ -809,7 +813,9 @@ mod tests {
                 .unwrap()
             {
                 SessionEvent::StreamEnded { .. } => break,
-                SessionEvent::Error(error) | SessionEvent::BackendError { message: error, .. } => {
+                SessionEvent::Error(error)
+                | SessionEvent::TransportLost(error)
+                | SessionEvent::BackendError { message: error, .. } => {
                     panic!("{error}")
                 }
                 _ => {}

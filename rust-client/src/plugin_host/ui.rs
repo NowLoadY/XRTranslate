@@ -111,8 +111,7 @@ impl Host {
             })
             .inner;
         if open {
-            self.scan_stamp = None;
-            self.next_scan = std::time::Instant::now();
+            self.scanner.invalidate();
             match std::fs::create_dir_all(&self.directory) {
                 Ok(()) => {
                     #[cfg(any(windows, target_os = "linux"))]

@@ -3,34 +3,8 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+pub(crate) use xrtranslate_client_core::text_output::SystemMetricsDemand as MetricsDemand;
 use xrtranslate_client_core::text_output::TextOutputHandle;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct MetricsDemand {
-    pub time: bool,
-    pub cpu: bool,
-    pub gpu: bool,
-}
-
-impl MetricsDemand {
-    pub(crate) const ALL: Self = Self {
-        time: true,
-        cpu: true,
-        gpu: true,
-    };
-
-    pub(crate) const fn is_empty(self) -> bool {
-        !self.time && !self.cpu && !self.gpu
-    }
-
-    pub(crate) const fn union(self, other: Self) -> Self {
-        Self {
-            time: self.time || other.time,
-            cpu: self.cpu || other.cpu,
-            gpu: self.gpu || other.gpu,
-        }
-    }
-}
 
 enum MonitorControl {
     SetDemand(MetricsDemand),

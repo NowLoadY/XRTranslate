@@ -5,7 +5,7 @@ use super::chatbox::{
 use crate::client_settings::CaptureSource;
 use crate::session_coordinator::AudioSourceFilter;
 pub use crate::text_output::MessageFormat as OscFormatMode;
-use crate::text_output::{LyricsText, TextOutputHandle};
+use crate::text_output::{LyricsText, SystemMetricsDemand, TextOutputHandle};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use parking_lot::Mutex;
 use rosc::encoder;
@@ -257,6 +257,16 @@ impl OscSettings {
             ));
         }
         Ok(())
+    }
+
+    pub(crate) fn metrics_demand(&self) -> SystemMetricsDemand {
+        if !self.enabled {
+            return SystemMetricsDemand::default();
+        }
+        self.header_config
+            .content_type
+            .metrics_demand()
+            .union(self.footer_config.content_type.metrics_demand())
     }
 
     /// Single-line banner budget. Idle multi-line lyrics request cue context

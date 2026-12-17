@@ -42,6 +42,9 @@ pub struct Manifest {
     /// Opt in to application release bundles; independent installation is unaffected.
     #[serde(default)]
     pub bundle_with_host: bool,
+    /// Start the process only when its page is opened or one of its tools is called.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_demand: bool,
     #[serde(default)]
     pub page: bool,
     #[serde(default)]

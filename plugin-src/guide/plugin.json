@@ -15,6 +15,7 @@
   },
   "executable": "xrt-guide",
   "bundle_with_host": true,
+  "on_demand": true,
   "requires": [
     "guide.presentation.v1"
   ],

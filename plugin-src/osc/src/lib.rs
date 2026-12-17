@@ -272,6 +272,7 @@ impl Plugin for App {
         let settings = output.applied();
         let state = json!({
             "osc_receiver": (self.game == OscGame::VRChat).then(|| xrtranslate_client_core::osc::ReceiveOptions {enabled:settings.enabled, ip:settings.ip.clone(), send_port:settings.send_port, listen_port:settings.listen_port}),
+            "system_metrics": settings.metrics_demand(),
             "voice_output": (self.game == OscGame::VRChat && settings.enabled).then_some("osc.voice"),
             "voice_output_config": {
                 "suffix": settings.microphone_suffix_enabled.then_some(&settings.microphone_suffix),
