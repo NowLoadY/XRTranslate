@@ -248,8 +248,16 @@ impl PromptTemplateLibrary {
         let path = runtime_dir.join(Self::FILE_NAME);
         let mut normalized = self.clone();
         normalized.normalize();
-        let contents = serde_json::to_string_pretty(&normalized).map_err(|e| e.to_string())?;
-        std::fs::write(path, format!("{contents}\n")).map_err(|e| e.to_string())
+        let contents = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&normalized).map_err(|e| e.to_string())?
+        );
+        if std::fs::read(&path).ok().as_deref() == Some(contents.as_bytes()) {
+            return Ok(());
+        }
+        let staged = runtime_dir.join(format!("{}.tmp", Self::FILE_NAME));
+        std::fs::write(&staged, contents.as_bytes()).map_err(|e| e.to_string())?;
+        std::fs::rename(&staged, &path).map_err(|e| e.to_string())
     }
 
     pub fn normalize(&mut self) {

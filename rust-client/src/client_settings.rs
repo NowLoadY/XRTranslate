@@ -348,8 +348,11 @@ impl ClientSettings {
         }
         let current = serde_json::to_value(&normalized).map_err(|e| e.to_string())?;
         value.extend(current.as_object().unwrap().clone());
-        let contents = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
-        std::fs::write(&path, format!("{contents}\n")).map_err(|e| e.to_string())?;
+        let contents = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?
+        );
+        write_atomic_if_changed(&path, contents.as_bytes())?;
 
         self.prompt_library.save_to_dir(&directory)?;
 
@@ -368,7 +371,286 @@ impl ClientSettings {
             "usage_guidelines_accepted".into(),
             serde_json::Value::Bool(self.usage_guidelines_accepted),
         );
-        let contents = serde_json::to_string_pretty(&app_state).map_err(|e| e.to_string())?;
-        std::fs::write(app_state_path, format!("{contents}\n")).map_err(|e| e.to_string())
+        let contents = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&app_state).map_err(|e| e.to_string())?
+        );
+        write_atomic_if_changed(&app_state_path, contents.as_bytes())
+    }
+}
+
+fn write_atomic_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if std::fs::read(path).ok().as_deref() == Some(bytes) {
+        return Ok(());
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("settings.json");
+    let staged = path.with_file_name(format!("{file_name}.tmp"));
+    std::fs::write(&staged, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&staged, path).map_err(|e| e.to_string())
+}
+
+const SETTINGS_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(180);
+const SETTINGS_MAX_DEFERRAL: std::time::Duration = std::time::Duration::from_millis(750);
+const WORKER_IDLE_EXIT: std::time::Duration = std::time::Duration::from_secs(5);
+const VAD_SYNC_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(120);
+
+#[derive(Default)]
+struct PersistenceState {
+    pending: Option<(std::path::PathBuf, ClientSettings)>,
+    first_dirty_at: Option<std::time::Instant>,
+    last_dirty_at: Option<std::time::Instant>,
+    scheduled_generation: u64,
+    flushed_generation: u64,
+    flush_now: bool,
+    worker_running: bool,
+}
+
+/// Coalesces rapid UI setting mutations off the render thread and guarantees
+/// atomic disk persistence on flush or shutdown without keeping an idle thread.
+#[derive(Clone, Default)]
+pub(crate) struct SettingsPersistence {
+    inner: std::sync::Arc<(parking_lot::Mutex<PersistenceState>, parking_lot::Condvar)>,
+}
+
+impl SettingsPersistence {
+    pub fn schedule(&self, project_root: std::path::PathBuf, settings: ClientSettings) {
+        let now = std::time::Instant::now();
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock();
+        state.pending = Some((project_root, settings));
+        state.first_dirty_at.get_or_insert(now);
+        state.last_dirty_at = Some(now);
+        state.scheduled_generation += 1;
+        if state.worker_running {
+            cvar.notify_all();
+            return;
+        }
+        state.worker_running = true;
+        drop(state);
+
+        let shared = std::sync::Arc::clone(&self.inner);
+        if let Err(error) = std::thread::Builder::new()
+            .name("client-settings-io".into())
+            .spawn(move || run_settings_worker(shared))
+        {
+            log::warn!("Cannot spawn settings persistence worker ({error}); saving synchronously");
+            let mut state = lock.lock();
+            state.worker_running = false;
+            if let Some((root, pending)) = state.pending.take() {
+                state.first_dirty_at = None;
+                state.last_dirty_at = None;
+                let generation = state.scheduled_generation;
+                drop(state);
+                if let Err(err) = pending.save(&root) {
+                    log::error!("Failed to save client settings: {err}");
+                }
+                let mut state = lock.lock();
+                state.flushed_generation = state.flushed_generation.max(generation);
+                cvar.notify_all();
+            }
+        }
+    }
+
+    pub fn flush(&self) {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock();
+        let target = state.scheduled_generation;
+        if state.flushed_generation >= target && state.pending.is_none() {
+            return;
+        }
+        if !state.worker_running {
+            if let Some((root, pending)) = state.pending.take() {
+                state.first_dirty_at = None;
+                state.last_dirty_at = None;
+                drop(state);
+                if let Err(err) = pending.save(&root) {
+                    log::error!("Failed to save client settings: {err}");
+                }
+                let mut state = lock.lock();
+                state.flushed_generation = state.flushed_generation.max(target);
+                cvar.notify_all();
+            }
+            return;
+        }
+        state.flush_now = true;
+        cvar.notify_all();
+        while state.flushed_generation < target && state.worker_running {
+            cvar.wait(&mut state);
+        }
+    }
+}
+
+impl Drop for SettingsPersistence {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+fn run_settings_worker(
+    shared: std::sync::Arc<(parking_lot::Mutex<PersistenceState>, parking_lot::Condvar)>,
+) {
+    let (lock, cvar) = &*shared;
+    let mut state = lock.lock();
+    loop {
+        if state.pending.is_none() {
+            state.flush_now = false;
+            let timed_out = cvar.wait_for(&mut state, WORKER_IDLE_EXIT).timed_out();
+            if state.pending.is_none() && timed_out {
+                state.worker_running = false;
+                cvar.notify_all();
+                return;
+            }
+            continue;
+        }
+
+        if !state.flush_now {
+            let now = std::time::Instant::now();
+            let debounce_until = state.last_dirty_at.unwrap_or(now) + SETTINGS_DEBOUNCE;
+            let max_until = state.first_dirty_at.unwrap_or(now) + SETTINGS_MAX_DEFERRAL;
+            let deadline = debounce_until.min(max_until);
+            if now < deadline {
+                cvar.wait_for(&mut state, deadline - now);
+                continue;
+            }
+        }
+
+        let Some((root, settings)) = state.pending.take() else {
+            continue;
+        };
+        let generation = state.scheduled_generation;
+        state.first_dirty_at = None;
+        state.last_dirty_at = None;
+        state.flush_now = false;
+        drop(state);
+
+        if let Err(error) = settings.save(&root) {
+            log::error!("Failed to save client settings: {error}");
+        }
+
+        state = lock.lock();
+        state.flushed_generation = state.flushed_generation.max(generation);
+        cvar.notify_all();
+    }
+}
+
+#[derive(Default)]
+struct VadSyncState {
+    pending: Option<(u16, xrtranslate_protocol::HostVadDefaultsUpdate)>,
+    last_updated_at: Option<std::time::Instant>,
+    worker_running: bool,
+}
+
+/// Coalesces continuous slider drags into ordered latest-wins HTTP updates to
+/// the local backend without spawning per-frame threads or Tokio runtimes.
+#[derive(Default)]
+pub(crate) struct VadDefaultsSync {
+    inner: std::sync::Arc<(parking_lot::Mutex<VadSyncState>, parking_lot::Condvar)>,
+}
+
+impl VadDefaultsSync {
+    pub fn schedule(&self, port: u16, payload: xrtranslate_protocol::HostVadDefaultsUpdate) {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock();
+        state.pending = Some((port, payload));
+        state.last_updated_at = Some(std::time::Instant::now());
+        if state.worker_running {
+            cvar.notify_one();
+            return;
+        }
+        state.worker_running = true;
+        drop(state);
+
+        let shared = std::sync::Arc::clone(&self.inner);
+        if std::thread::Builder::new()
+            .name("xrt-sync-vad-defaults".into())
+            .spawn(move || run_vad_sync_worker(shared))
+            .is_err()
+        {
+            lock.lock().worker_running = false;
+        }
+    }
+}
+
+fn run_vad_sync_worker(
+    shared: std::sync::Arc<(parking_lot::Mutex<VadSyncState>, parking_lot::Condvar)>,
+) {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        shared.0.lock().worker_running = false;
+        return;
+    };
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_millis(1200))
+        .build()
+    else {
+        shared.0.lock().worker_running = false;
+        return;
+    };
+
+    let (lock, cvar) = &*shared;
+    let mut state = lock.lock();
+    loop {
+        if state.pending.is_none() {
+            let timed_out = cvar.wait_for(&mut state, WORKER_IDLE_EXIT).timed_out();
+            if state.pending.is_none() && timed_out {
+                state.worker_running = false;
+                return;
+            }
+            continue;
+        }
+        let now = std::time::Instant::now();
+        let ready_at = state.last_updated_at.unwrap_or(now) + VAD_SYNC_DEBOUNCE;
+        if now < ready_at {
+            cvar.wait_for(&mut state, ready_at - now);
+            continue;
+        }
+        let Some((port, payload)) = state.pending.take() else {
+            continue;
+        };
+        drop(state);
+
+        runtime.block_on(async {
+            let _ = client
+                .put(format!("http://127.0.0.1:{port}/audio/segmentation-defaults"))
+                .json(&payload)
+                .send()
+                .await;
+        });
+
+        state = lock.lock();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_persistence_coalesces_bursts_and_flushes_latest_snapshot_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let persistence = SettingsPersistence::default();
+        for index in 0..20 {
+            let mut settings = ClientSettings::default();
+            settings.floating_subtitles_max_count = index + 1;
+            settings.source_lang = format!("lang-{index}");
+            persistence.schedule(dir.path().to_path_buf(), settings);
+        }
+        persistence.flush();
+
+        let loaded = ClientSettings::load(dir.path());
+        assert_eq!(loaded.floating_subtitles_max_count, 20);
+        assert_eq!(loaded.source_lang, "lang-19");
+        assert!(
+            !dir.path()
+                .join("runtime/rust-client-settings.json.tmp")
+                .exists(),
+            "atomic staging file must not remain after rename"
+        );
     }
 }

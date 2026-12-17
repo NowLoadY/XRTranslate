@@ -262,27 +262,29 @@ impl BackendManager {
             .shutdown();
     }
 
-    pub(crate) fn has_managed_inference(&mut self) -> bool {
-        self.processes()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .has_live_inference_child()
+    pub(crate) fn has_managed_services(&mut self, keep_corpus: bool) -> bool {
+        let processes = self.processes();
+        let mut processes = processes.lock().unwrap_or_else(|error| error.into_inner());
+        processes.has_live_inference_child() || (!keep_corpus && processes.has_live_corpus_child())
     }
 
     pub(crate) fn is_inference_running(&mut self, server_url: &str) -> bool {
         if server_reachable(server_url) {
             return true;
         }
-        self.has_managed_inference()
-    }
-
-    /// Stops only the managed inference backend when idle so ONNX CUDA arenas
-    /// and local `llama-server` models release 100% of GPU memory.
-    pub(crate) fn stop_idle_inference(&mut self) -> bool {
         self.processes()
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .stop_inference_only()
+            .has_live_inference_child()
+    }
+
+    /// Stops managed idle child services so GPU arenas and unused corpus indexes
+    /// are freed while preserving `xr-corpus-server` if `keep_corpus` is requested.
+    pub(crate) fn stop_idle_services(&mut self, keep_corpus: bool) -> bool {
+        self.processes()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .stop_idle_services(keep_corpus)
     }
 
     pub fn shutdown(&mut self) {
@@ -383,6 +385,32 @@ impl BackendProcesses {
         }
     }
 
+    fn has_live_corpus_child(&mut self) -> bool {
+        let Some(child) = &mut self.corpus_child else {
+            return false;
+        };
+        match child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(_)) => {
+                if self.corpus_ready {
+                    self.corpus_child = None;
+                    self.corpus_ready = false;
+                    self.finish_corpus_log_capture();
+                }
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn stop_idle_services(&mut self, keep_corpus: bool) -> bool {
+        let mut stopped = self.stop_inference_only();
+        if !keep_corpus {
+            stopped |= self.stop_corpus_only();
+        }
+        stopped
+    }
+
     fn stop_inference_only(&mut self) -> bool {
         let Some(mut child) = self.child.take() else {
             return false;
@@ -394,6 +422,19 @@ impl BackendProcesses {
         self.backend_ready = false;
         self.last_auto_restart = None;
         self.finish_log_capture();
+        true
+    }
+
+    fn stop_corpus_only(&mut self) -> bool {
+        let Some(mut child) = self.corpus_child.take() else {
+            return false;
+        };
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+        self.corpus_ready = false;
+        self.finish_corpus_log_capture();
         true
     }
 
@@ -1053,8 +1094,11 @@ mod tests {
                 .try_wait()
                 .unwrap()
                 .is_none(),
-            "corpus process must remain alive when unloading idle inference"
+            "corpus process must remain alive when keep_corpus is true"
         );
+        assert!(processes.stop_idle_services(false));
+        assert!(!processes.has_live_corpus_child());
+        assert!(!processes.corpus_ready);
         processes.shutdown();
     }
 

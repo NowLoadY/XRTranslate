@@ -715,6 +715,8 @@ struct XRTranslateApp {
     notified_ready_update_version: Option<String>,
     backend_start_deadline: Option<std::time::Instant>,
     runtime_lifecycle: runtime_lifecycle::RuntimeLifecycle,
+    settings_persistence: client_settings::SettingsPersistence,
+    vad_defaults_sync: client_settings::VadDefaultsSync,
     pub settings_section: ui::pages::settings::SettingsSection,
     pub prompt_library: PromptTemplateLibrary,
     pub prompt_studio: ui::pages::prompt_studio::PromptStudioController,
@@ -842,6 +844,26 @@ impl SharedSessionState {
             .retain(|entry| entry.stream_id != stream);
         self.pending_recognition_windows
             .retain(|entry| entry.stream_id != stream);
+        self.history_timeline.bump();
+        self.reconcile_history();
+    }
+
+    fn reconcile_history(&mut self) {
+        history::trim_completed_entries(
+            &mut self.recognition_history,
+            history::MAX_LIVE_HISTORY_ENTRIES,
+            |entry| entry.live,
+        );
+        history::trim_completed_entries(
+            &mut self.translations,
+            history::MAX_LIVE_HISTORY_ENTRIES,
+            |entry| entry.live,
+        );
+        self.history_timeline.retain(
+            &self.recognition_history,
+            &self.translations,
+            &self.translation_previews,
+        );
     }
 
     fn overlay_state(
@@ -1174,6 +1196,8 @@ impl Default for XRTranslateApp {
                                 .retain(|entry| entry.stream_id != scoped_stream);
                             pending_authoritative_translations
                                 .retain(|entry| entry.stream_id != scoped_stream);
+                            state.history_timeline.bump();
+                            state.reconcile_history();
                         }
                         SessionEvent::Status(status) => state.connection_status = status,
                         SessionEvent::VadActivity { source, active } => match source {
@@ -1251,9 +1275,8 @@ impl Default for XRTranslateApp {
                                         revision_id: 0,
                                         revision: None,
                                     });
-                                    if state.recognition_history.len() > 100 {
-                                        state.recognition_history.remove(0);
-                                    }
+                                    state.history_timeline.bump();
+                                    state.reconcile_history();
                                 }
                             }
                             state.partial_text = if kind == "partial" || kind == "blank" {
@@ -1405,9 +1428,8 @@ impl Default for XRTranslateApp {
                                     }
                                 }
                             }
-                            if state.recognition_history.len() > 100 {
-                                state.recognition_history.remove(0);
-                            }
+                            state.history_timeline.bump();
+                            state.reconcile_history();
                         }
                         SessionEvent::TranslationPreview {
                             stream_id,
@@ -1448,6 +1470,7 @@ impl Default for XRTranslateApp {
                                     ),
                                 );
                             }
+                            state.history_timeline.bump();
                         }
                         SessionEvent::Translation {
                             stream_id,
@@ -1659,9 +1682,8 @@ impl Default for XRTranslateApp {
                                 );
                                 upsert_completed_translation(&mut state.translations, fragment);
                             }
-                            if state.translations.len() > 100 {
-                                state.translations.remove(0);
-                            }
+                            state.history_timeline.bump();
+                            state.reconcile_history();
                         }
                         SessionEvent::StreamEnded {
                             stream_id,
@@ -1690,6 +1712,8 @@ impl Default for XRTranslateApp {
                                 .retain(|snapshot| snapshot.stream_id != stream_id);
                             pending_authoritative_translations
                                 .retain(|snapshot| snapshot.stream_id != stream_id);
+                            state.history_timeline.bump();
+                            state.reconcile_history();
                             publish_host_output(
                                 &output_subscribers,
                                 HostOutputEvent::StreamEnded(stream_id),
@@ -1724,6 +1748,7 @@ impl Default for XRTranslateApp {
                             state
                                 .translation_previews
                                 .retain(|entry| entry.stream_id != Some(scoped_stream));
+                            state.history_timeline.bump();
                             state.record_error(message);
                         }
                         SessionEvent::TransportLost(error) => {
@@ -1733,6 +1758,7 @@ impl Default for XRTranslateApp {
                             state
                                 .translation_previews
                                 .retain(|entry| entry.stream_id != Some(scoped_stream));
+                            state.history_timeline.bump();
                             if host_translation
                                 && state.translation_enabled
                                 && scope.ready.load(Ordering::Acquire)
@@ -1751,24 +1777,14 @@ impl Default for XRTranslateApp {
                             state
                                 .translation_previews
                                 .retain(|entry| entry.stream_id != Some(scoped_stream));
+                            state.history_timeline.bump();
                             state.record_error(error);
                             state.connection_status = "Connection error".into();
                         }
                     }
 
                     if !results.is_empty() {
-                        let SharedSessionState {
-                            history_timeline,
-                            recognition_history,
-                            translations,
-                            translation_previews,
-                            ..
-                        } = &mut *state;
-                        history_timeline.retain(
-                            recognition_history,
-                            translations,
-                            translation_previews,
-                        );
+                        state.reconcile_history();
                     }
 
                     if host_translation
@@ -1902,6 +1918,8 @@ impl Default for XRTranslateApp {
             notified_ready_update_version: None,
             backend_start_deadline: None,
             runtime_lifecycle: runtime_lifecycle::RuntimeLifecycle::new(),
+            settings_persistence: client_settings::SettingsPersistence::default(),
+            vad_defaults_sync: client_settings::VadDefaultsSync::default(),
             settings_section: ui::pages::settings::SettingsSection::default(),
             prompt_library: settings.prompt_library,
             prompt_studio: ui::pages::prompt_studio::PromptStudioController::for_target(
@@ -2019,10 +2037,11 @@ impl XRTranslateApp {
                 self.stop_translation();
             }
         }
+        let corpus_studio_open = !self.first_run && self.navigation.page == Page::CorpusStudio;
         if self.runtime_lifecycle.poll_idle_release(
             self.has_active_inference_demand(),
             backend::is_local_server(&self.server_url),
-            self.backend_manager.has_managed_inference(),
+            self.backend_manager.has_managed_services(corpus_studio_open),
             ctx,
         ) {
             self.text_translation.close_idle_connections();
@@ -2033,8 +2052,8 @@ impl XRTranslateApp {
             )
             .map(|(enabled, _, _)| enabled)
             .unwrap_or(false);
-            if !lan_enabled && self.backend_manager.stop_idle_inference() {
-                log::info!("Stopped idle local inference backend to release GPU memory");
+            if !lan_enabled && self.backend_manager.stop_idle_services(corpus_studio_open) {
+                log::info!("Stopped idle local backend services to release memory");
             }
         }
     }
@@ -3306,9 +3325,8 @@ impl XRTranslateApp {
             preferred_gpu: self.preferred_gpu.clone(),
             prompt_library: self.prompt_library.clone(),
         };
-        if let Err(e) = settings.save(&self.project_root()) {
-            log::error!("Failed to save client settings: {e}");
-        }
+        self.settings_persistence
+            .schedule(self.project_root(), settings);
     }
 
     pub fn set_preferred_gpu(&mut self, gpu_name: &str) {
@@ -3530,6 +3548,7 @@ impl XRTranslateApp {
     #[cfg(not(target_os = "android"))]
     fn restart(&mut self, ctx: &egui::Context) {
         self.save_settings();
+        self.settings_persistence.flush();
         *self.restart_requested.lock().unwrap() = Some(RestartRequest::Application);
         #[cfg(windows)]
         if let Some(tray) = &mut self.tray {
@@ -5107,31 +5126,7 @@ impl XRTranslateApp {
                     self.loopback_recognition.pause_tolerance,
                 ),
             };
-            std::thread::Builder::new()
-                .name("xrt-sync-vad-defaults".into())
-                .spawn(move || {
-                    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                    {
-                        rt.block_on(async move {
-                            if let Ok(client) = reqwest::Client::builder()
-                                .no_proxy()
-                                .timeout(std::time::Duration::from_millis(1200))
-                                .build()
-                            {
-                                let _ = client
-                                    .put(format!(
-                                        "http://127.0.0.1:{port}/audio/segmentation-defaults"
-                                    ))
-                                    .json(&payload)
-                                    .send()
-                                    .await;
-                            }
-                        });
-                    }
-                })
-                .ok();
+            self.vad_defaults_sync.schedule(port, payload);
         }
         for task in self
             .audio_tasks
@@ -5491,13 +5486,19 @@ impl XRTranslateApp {
 
         // Copy latest shared state into self for local rendering when main UI is visible
         if let Ok(mut state) = self.shared_session_state.lock() {
-            self.connection_status = state.connection_status.clone();
-            self.history_timeline = state.history_timeline.clone();
-            self.partial_text = state.partial_text.clone();
-            self.recognition_history = state.recognition_history.clone();
-            self.translations = state.translations.clone();
-            self.translations
-                .extend(state.translation_previews.iter().cloned());
+            if self.connection_status != state.connection_status {
+                self.connection_status.clone_from(&state.connection_status);
+            }
+            if self.partial_text != state.partial_text {
+                self.partial_text.clone_from(&state.partial_text);
+            }
+            if self.history_timeline.revision != state.history_timeline.revision {
+                self.history_timeline = state.history_timeline.clone();
+                self.recognition_history = state.recognition_history.clone();
+                self.translations = state.translations.clone();
+                self.translations
+                    .extend(state.translation_previews.iter().cloned());
+            }
             let prev_microphone_clone_state = self.microphone_clone_state.clone();
             let prev_loopback_clone_state = self.loopback_clone_state.clone();
             self.microphone_clone_state = state.microphone_clone_state.clone();
@@ -5640,6 +5641,7 @@ impl XRTranslateApp {
 
 impl Drop for XRTranslateApp {
     fn drop(&mut self) {
+        self.settings_persistence.flush();
         self.audio_studio.flush_pending_save();
         self.system_metrics.shutdown();
         self.stop();

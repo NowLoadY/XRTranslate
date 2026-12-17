@@ -294,14 +294,21 @@ fn run(
     let mut previous_blocks: Option<(u64, Vec<ScreenTextBlock>)> = None;
     let mut empty_since: Option<(u64, Instant)> = None;
     let mut recognition_failures = 0;
+    let mut static_streak: u32 = 0;
+    let mut last_revision: Option<u64> = None;
     while !cancelled.load(Ordering::Acquire) {
         let current = request.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if last_revision != Some(current.revision) {
+            last_revision = Some(current.revision);
+            static_streak = 0;
+        }
         if empty_since.is_some_and(|(revision, _)| revision != current.revision) {
             empty_since = None;
         }
         let Some(region) = current.region else {
             empty_since = None;
             pending_motion = None;
+            static_streak = 0;
             if runtime.is_some() {
                 if changes.recv_timeout(IDLE_OCR_UNLOAD_TIMEOUT).is_err() {
                     runtime = None;
@@ -315,6 +322,7 @@ fn run(
         if current.paused {
             empty_since = None;
             pending_motion = None;
+            static_streak = 0;
             publish(events, CaptureEvent::Idle(current.revision));
             if runtime.is_some() {
                 if changes.recv_timeout(IDLE_OCR_UNLOAD_TIMEOUT).is_err() {
@@ -367,6 +375,15 @@ fn run(
                     .collect();
                 let image = frame.image;
                 let signature = FrameSignature::from_image(&image, &masks);
+
+                let same_as_previous = last_seen_signature
+                    .as_ref()
+                    .is_some_and(|prev| prev.similar_to(&signature));
+                if same_as_previous {
+                    static_streak = static_streak.saturating_add(1);
+                } else {
+                    static_streak = 0;
+                }
 
                 // 1. Check multi-frame visual LRU cache first.
                 let cache_hit = visual_cache
@@ -494,14 +511,55 @@ fn run(
                 }
             }
         }
-        let delay = if retry {
-            Duration::from_secs(2)
-        } else {
-            Duration::from_millis(650)
-                .saturating_sub(started.elapsed())
-                .max(Duration::from_millis(200))
-        };
+        if retry {
+            static_streak = 0;
+        }
+        let delay = adaptive_capture_interval(retry, static_streak, started.elapsed());
         let _ = changes.recv_timeout(delay);
     }
     Ok(())
+}
+
+const ACTIVE_CAPTURE_INTERVAL: Duration = Duration::from_millis(650);
+const SETTLED_CAPTURE_INTERVAL: Duration = Duration::from_millis(1500);
+const SETTLED_STREAK_THRESHOLD: u32 = 8;
+
+fn adaptive_capture_interval(retry: bool, static_streak: u32, elapsed: Duration) -> Duration {
+    if retry {
+        return Duration::from_secs(2);
+    }
+    if static_streak >= SETTLED_STREAK_THRESHOLD {
+        SETTLED_CAPTURE_INTERVAL
+            .saturating_sub(elapsed)
+            .max(Duration::from_millis(400))
+    } else {
+        ACTIVE_CAPTURE_INTERVAL
+            .saturating_sub(elapsed)
+            .max(Duration::from_millis(200))
+    }
+}
+
+#[cfg(test)]
+mod cadence_tests {
+    use super::*;
+
+    #[test]
+    fn static_screen_relaxes_capture_interval_and_resets_immediately_on_change() {
+        assert_eq!(
+            adaptive_capture_interval(false, 0, Duration::from_millis(50)),
+            Duration::from_millis(600)
+        );
+        assert_eq!(
+            adaptive_capture_interval(false, 7, Duration::from_millis(50)),
+            Duration::from_millis(600)
+        );
+        assert_eq!(
+            adaptive_capture_interval(false, 8, Duration::from_millis(50)),
+            Duration::from_millis(1450)
+        );
+        assert_eq!(
+            adaptive_capture_interval(true, 20, Duration::from_millis(50)),
+            Duration::from_secs(2)
+        );
+    }
 }

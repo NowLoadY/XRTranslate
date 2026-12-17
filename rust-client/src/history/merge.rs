@@ -808,3 +808,47 @@ fn retain_recognition_tail(entry: &mut RecognitionHistoryEntry) {
         entry.context_matches = trimmed_term_matches(&entry.context_matches, removed);
     }
 }
+
+pub(crate) const MAX_LIVE_HISTORY_ENTRIES: usize = 200;
+
+/// Bounds in-memory live feed vectors in O(N) by dropping the oldest completed
+/// entries while never evicting an in-progress (`live`) utterance.
+pub(crate) fn trim_completed_entries<T>(
+    entries: &mut Vec<T>,
+    limit: usize,
+    is_live: impl Fn(&T) -> bool,
+) -> bool {
+    if entries.len() <= limit {
+        return false;
+    }
+    let mut to_remove = entries.len() - limit;
+    let before = entries.len();
+    entries.retain(|entry| {
+        if to_remove > 0 && !is_live(entry) {
+            to_remove -= 1;
+            false
+        } else {
+            true
+        }
+    });
+    entries.len() != before
+}
+
+#[cfg(test)]
+mod trim_tests {
+    use super::*;
+
+    #[test]
+    fn trim_completed_entries_evicts_oldest_finished_items_without_dropping_live_streams() {
+        let mut items = vec![
+            (1, true),
+            (2, false),
+            (3, false),
+            (4, false),
+            (5, false),
+            (6, true),
+        ];
+        assert!(trim_completed_entries(&mut items, 3, |(_, live)| *live));
+        assert_eq!(items, vec![(1, true), (5, false), (6, true)]);
+    }
+}
