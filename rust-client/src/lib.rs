@@ -680,6 +680,7 @@ struct XRTranslateApp {
     text_result_dismissed: bool,
     server_url: String,
     download_proxy_url: String,
+    download_use_mirror: Option<bool>,
     update_channel: client_settings::UpdateChannel,
     source_lang: String,
     target_lang: String,
@@ -1006,10 +1007,18 @@ impl Default for XRTranslateApp {
         {
             screen_text.always_show = settings.ocr_always_show;
         }
+        let mirror_region = ClientSettings::mirror_region_for(settings.ui_language);
+        let initial_use_mirror = settings.effective_download_use_mirror();
         let mut model_task_manager = model_install::NativeModelTaskManager::default();
         model_task_manager.set_proxy_url(&settings.download_proxy_url);
+        model_task_manager.set_mirror_region(mirror_region);
+        let _ = model_task_manager
+            .switch_download_source(backend_manager.project_root(), initial_use_mirror);
         let mut runtime_installer = runtime_install::RuntimeInstaller::default();
         runtime_installer.set_proxy_url(&settings.download_proxy_url);
+        runtime_installer.set_mirror_region(mirror_region);
+        let _ = runtime_installer
+            .switch_download_source(backend_manager.project_root(), initial_use_mirror);
         let mut app_update_manager = app_update::AppUpdateManager::default();
         app_update_manager.set_proxy_url(&settings.download_proxy_url);
         app_update_manager.set_channel(settings.update_channel);
@@ -1880,6 +1889,7 @@ impl Default for XRTranslateApp {
             text_result_dismissed: false,
             server_url: settings.server_url,
             download_proxy_url: settings.download_proxy_url,
+            download_use_mirror: settings.download_use_mirror,
             update_channel: settings.update_channel,
             source_lang: settings.source_lang,
             target_lang: settings.target_lang,
@@ -3310,6 +3320,7 @@ impl XRTranslateApp {
             onboarding_target_lang: self.onboarding_target_lang.clone(),
             server_url: self.server_url.clone(),
             download_proxy_url: self.download_proxy_url.clone(),
+            download_use_mirror: self.download_use_mirror,
             update_channel: self.update_channel,
             active_page: self.navigation.page,
             sidebar_collapsed: self.navigation.collapsed,
@@ -3396,6 +3407,40 @@ impl XRTranslateApp {
 
     pub fn set_ui_language(&mut self, language: UiLanguage) {
         self.ui_language = language;
+        let region = ClientSettings::mirror_region_for(language);
+        self.model_task_manager.set_mirror_region(region);
+        self.runtime_installer.set_mirror_region(region);
+        if self.download_use_mirror.is_none() {
+            let effective = ClientSettings::effective_download_use_mirror_for(None, language);
+            let root = self.project_root();
+            let _ = self
+                .model_task_manager
+                .switch_download_source(root.clone(), effective);
+            let _ = self
+                .runtime_installer
+                .switch_download_source(root, effective);
+        }
+        self.save_settings();
+    }
+
+    pub fn set_download_use_mirror(&mut self, use_mirror: bool) {
+        self.download_use_mirror = Some(use_mirror);
+        let region = ClientSettings::mirror_region_for(self.ui_language);
+        self.model_task_manager.set_mirror_region(region);
+        self.runtime_installer.set_mirror_region(region);
+        let root = self.project_root();
+        if let Err(error) = self
+            .model_task_manager
+            .switch_download_source(root.clone(), use_mirror)
+        {
+            self.last_error = Some(error);
+        }
+        if let Err(error) = self
+            .runtime_installer
+            .switch_download_source(root, use_mirror)
+        {
+            self.last_error = Some(error);
+        }
         self.save_settings();
     }
 

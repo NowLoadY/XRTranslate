@@ -20,7 +20,10 @@ use xrtranslate_config::{
     NativeRuntimeBackend, NativeRuntimeSelection, OnnxRuntimeConfig, RuntimeLayout,
     RuntimeRequirements,
 };
-use xrtranslate_download::{DownloadCancellation, DownloadClient, DownloadSource, DownloadSpec};
+use xrtranslate_download::{
+    DEFAULT_CHINA_MODELSCOPE_REPO, DownloadCancellation, DownloadClient, DownloadSource,
+    DownloadSpec, MirrorRegion,
+};
 
 #[cfg(any(not(target_os = "android"), test))]
 const TURING_COMPUTE_CAPABILITY: (u16, u16) = (7, 5);
@@ -149,6 +152,7 @@ pub struct RuntimeInstaller {
     selection: Option<RuntimePlan>,
     proxy_url: Option<String>,
     use_mirror: bool,
+    mirror_region: MirrorRegion,
     cancellation: Option<DownloadCancellation>,
     active_project_root: Option<PathBuf>,
     restart_after_source_switch: bool,
@@ -165,6 +169,7 @@ impl Default for RuntimeInstaller {
             selection: None,
             proxy_url: None,
             use_mirror: false,
+            mirror_region: MirrorRegion::Global,
             cancellation: None,
             active_project_root: None,
             restart_after_source_switch: false,
@@ -178,6 +183,10 @@ impl Default for RuntimeInstaller {
 impl RuntimeInstaller {
     pub fn set_proxy_url(&mut self, proxy_url: &str) {
         self.proxy_url = (!proxy_url.trim().is_empty()).then(|| proxy_url.trim().to_owned());
+    }
+
+    pub fn set_mirror_region(&mut self, region: MirrorRegion) {
+        self.mirror_region = region;
     }
 
     /// Switches the source of the same pinned archives. In-flight downloads
@@ -374,7 +383,7 @@ impl RuntimeInstaller {
         }
         let (sender, receiver) = unbounded();
         let proxy_url = self.proxy_url.clone();
-        let source = DownloadSource::from_mirror_enabled(self.use_mirror);
+        let source = DownloadSource::from_mirror_and_region(self.use_mirror, self.mirror_region);
         let cancellation = DownloadCancellation::default();
         let worker_cancellation = cancellation.clone();
         let worker_root = project_root.clone();
@@ -934,12 +943,14 @@ async fn install_onnx_runtime(
     let runtime_root = layout.runtime_root().to_path_buf();
     let staging = runtime_root.join(format!(".onnxruntime-{release}-staging"));
     prune_named_runtime_staging(&runtime_root, &staging, ".onnxruntime-")?;
+    let china_modelscope_repo = load_china_modelscope_repo(&project_root);
     let client = DownloadClient::with_proxy_source_and_cancellation(
         "XRTranslate ONNX runtime installer",
         proxy_url,
         source,
         cancellation,
     )
+    .map(|client| client.with_china_modelscope_repo(china_modelscope_repo))
     .map_err(|error| error.to_string())?;
     let mut completed = 0_u64;
 
@@ -1202,7 +1213,14 @@ async fn download_file(
     total: u64,
     sender: &crossbeam_channel::Sender<Event>,
 ) -> Result<(), String> {
-    let spec = DownloadSpec::new(label, url, bytes);
+    let mirror_path = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| format!("runtime/{name}"));
+    let spec = match mirror_path.as_deref() {
+        Some(path) => DownloadSpec::new(label, url, bytes).with_mirror_path(path),
+        None => DownloadSpec::new(label, url, bytes),
+    };
     let label_owned = label.to_owned();
     client
         .download_to(spec, destination, move |progress| {
@@ -1215,12 +1233,24 @@ async fn download_file(
         .await
         .and_then(|()| client.ensure_not_cancelled(label))
         .map_err(|error| {
-            if error.allows_source_fallback() && DownloadSource::Mirror.resolve(url).as_ref() != url
+            if error.allows_source_fallback()
+                && DownloadSource::has_alternate_for(
+                    MirrorRegion::Global,
+                    url,
+                    mirror_path.as_deref(),
+                    DEFAULT_CHINA_MODELSCOPE_REPO,
+                )
             {
                 let _ = sender.send(Event::SourceFallbackAvailable);
             }
             error.to_string()
         })
+}
+
+fn load_china_modelscope_repo(project_root: &Path) -> String {
+    AppConfig::from_path_with_user_config(&project_root.join("config.json"), project_root)
+        .map(|cfg| cfg.model_manager.china_modelscope_repo)
+        .unwrap_or_else(|_| DEFAULT_CHINA_MODELSCOPE_REPO.to_owned())
 }
 
 fn file_has_expected_size(path: &Path, expected: Option<u64>) -> bool {
@@ -1524,6 +1554,9 @@ async fn install_runtime_plan(
             source,
             cancellation.clone(),
         )
+        .map(|client| {
+            client.with_china_modelscope_repo(&config.model_manager.china_modelscope_repo)
+        })
         .map_err(|error| error.to_string())?;
 
         install_base_bundled_resources(
@@ -1657,12 +1690,14 @@ async fn install(
         ));
     }
 
+    let china_modelscope_repo = load_china_modelscope_repo(&project_root);
     let client = DownloadClient::with_proxy_source_and_cancellation(
         "XRTranslate runtime installer",
         proxy_url,
         source,
         cancellation,
     )
+    .map(|client| client.with_china_modelscope_repo(china_modelscope_repo))
     .map_err(|error| error.to_string())?;
     let release = load_runtime_config(&project_root)?.release;
     let runtime_root = layout.runtime_root().to_path_buf();

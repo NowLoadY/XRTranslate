@@ -1408,6 +1408,8 @@ pub struct ModelManagerConfig {
     /// Allow local recognition and translation requests to compute concurrently.
     #[serde(default = "default_true")]
     pub parallel_inference: bool,
+    #[serde(default = "default_china_modelscope_repo")]
+    pub china_modelscope_repo: String,
     #[serde(default = "default_hunyuan_gguf_repo")]
     pub hunyuan_gguf_repo: String,
     #[serde(default = "default_llama_server_path")]
@@ -1579,6 +1581,7 @@ impl Default for ModelManagerConfig {
     fn default() -> Self {
         Self {
             parallel_inference: true,
+            china_modelscope_repo: default_china_modelscope_repo(),
             hunyuan_gguf_repo: default_hunyuan_gguf_repo(),
             llama_server_path: default_llama_server_path(),
             llama_cpp: LlamaCppRuntimeConfig::default(),
@@ -2154,6 +2157,9 @@ fn default_target_lang() -> String {
 }
 fn default_optional_provider() -> String {
     "none".into()
+}
+fn default_china_modelscope_repo() -> String {
+    "NowLoadYCN/XRTranslate-Mirror".into()
 }
 fn default_hunyuan_gguf_repo() -> String {
     "tencent/Hy-MT2-1.8B-GGUF".into()

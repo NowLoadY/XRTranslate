@@ -191,9 +191,11 @@ impl ModelPackage {
                     }
                 })?;
                 let path = downloads.join(&archive.filename);
+                let mirror_path = format!("models/{}/{}", self.id, archive.filename);
                 client
                     .download_to(
-                        DownloadSpec::new("model archive", &archive.url, archive.bytes),
+                        DownloadSpec::new("model archive", &archive.url, archive.bytes)
+                            .with_mirror_path(&mirror_path),
                         &path,
                         |p| progress(&archive.filename, p.downloaded_bytes, total),
                     )
@@ -213,9 +215,11 @@ impl ModelPackage {
         }
         for file in self.files.iter().filter(|f| !self.archived(&f.path)) {
             if missing.contains(file.path.as_str()) {
+                let mirror_path = format!("models/{}/{}", self.id, file.path);
                 client
                     .download_to(
-                        DownloadSpec::new(&file.path, &file.url, file.bytes),
+                        DownloadSpec::new(&file.path, &file.url, file.bytes)
+                            .with_mirror_path(&mirror_path),
                         &staging.join(&file.path),
                         |p| progress(&file.path, completed + p.downloaded_bytes, total),
                     )

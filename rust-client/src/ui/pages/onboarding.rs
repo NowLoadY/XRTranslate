@@ -3159,12 +3159,8 @@ fn render_onboarding_download(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui
             let previous_source = app.model_task_manager.use_mirror();
             let mut use_mirror = previous_source;
             components::download_mirror_toggle(ui, language, &mut use_mirror);
-            if use_mirror != previous_source
-                && let Err(error) = app
-                    .model_task_manager
-                    .switch_download_source(project_root.clone(), use_mirror)
-            {
-                app.last_error = Some(error);
+            if use_mirror != previous_source {
+                app.set_download_use_mirror(use_mirror);
             }
         });
         if !missing.is_empty() {
@@ -3581,12 +3577,8 @@ fn render_runtime_installation_section(
                 ui.spinner();
             }
         });
-        if use_mirror != previous_source
-            && let Err(error) = app
-                .runtime_installer
-                .switch_download_source(project_root.to_path_buf(), use_mirror)
-        {
-            app.last_error = Some(error);
+        if use_mirror != previous_source {
+            app.set_download_use_mirror(use_mirror);
         }
         if delete_runtime {
             app.request_runtime_resource_deletion();

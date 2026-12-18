@@ -51,6 +51,7 @@
     }
   },
   "model_manager": {
+    "china_modelscope_repo": "NowLoadYCN/XRTranslate-Mirror",
     "hunyuan_gguf_repo": "tencent/Hy-MT2-1.8B-GGUF",
     "llama_cpp": {
       "downloads": [

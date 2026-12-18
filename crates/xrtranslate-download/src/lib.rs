@@ -4,7 +4,7 @@
 
 mod source;
 
-pub use source::DownloadSource;
+pub use source::{DEFAULT_CHINA_MODELSCOPE_REPO, DownloadSource, MirrorRegion};
 
 use reqwest::{
     StatusCode,
@@ -48,12 +48,26 @@ pub struct DownloadSpec<'a> {
     label: &'a str,
     url: &'a str,
     bytes: u64,
+    mirror_path: Option<&'a str>,
 }
 
 impl<'a> DownloadSpec<'a> {
     /// Describes an artifact from an HTTPS URL with its expected byte length.
     pub const fn new(label: &'a str, url: &'a str, bytes: u64) -> Self {
-        Self { label, url, bytes }
+        Self {
+            label,
+            url,
+            bytes,
+            mirror_path: None,
+        }
+    }
+
+    /// Attaches a deterministic relative path inside the dedicated mirror repository
+    /// (for example `runtime/llama.zip` or `models/Qwen3-ASR/model.gguf`).
+    #[must_use]
+    pub const fn with_mirror_path(mut self, mirror_path: &'a str) -> Self {
+        self.mirror_path = Some(mirror_path);
+        self
     }
 }
 
@@ -84,6 +98,7 @@ pub struct DownloadClient {
     client: reqwest::Client,
     policy: DownloadPolicy,
     source: DownloadSource,
+    china_modelscope_repo: String,
     cancellation: Option<DownloadCancellation>,
 }
 
@@ -117,6 +132,15 @@ impl DownloadClient {
         let mut client = Self::with_proxy_and_source(user_agent, proxy_url, source)?;
         client.cancellation = Some(cancellation);
         Ok(client)
+    }
+
+    #[must_use]
+    pub fn with_china_modelscope_repo(mut self, repo: impl Into<String>) -> Self {
+        let repo = repo.into();
+        if !repo.trim().is_empty() {
+            self.china_modelscope_repo = repo;
+        }
+        self
     }
 
     fn with_policy_and_proxy(
@@ -156,6 +180,7 @@ impl DownloadClient {
             client,
             policy,
             source,
+            china_modelscope_repo: DEFAULT_CHINA_MODELSCOPE_REPO.to_owned(),
             cancellation: None,
         })
     }
@@ -215,8 +240,12 @@ impl DownloadClient {
                 })?;
         }
 
-        let primary_url = self.source.resolve(spec.url);
-        self.transfer_with_retries(spec, partial, primary_url.as_ref(), &mut on_progress)
+        let candidates = self.source.resolve_candidates(
+            spec.url,
+            spec.mirror_path,
+            &self.china_modelscope_repo,
+        );
+        self.transfer_with_candidates(spec, partial, &candidates, &mut on_progress)
             .await?;
         self.ensure_not_cancelled(spec.label)?;
         tokio::fs::rename(partial, complete)
@@ -227,11 +256,73 @@ impl DownloadClient {
             })
     }
 
+    async fn transfer_with_candidates(
+        &self,
+        spec: DownloadSpec<'_>,
+        partial: &Path,
+        candidates: &[String],
+        on_progress: &mut impl FnMut(DownloadProgress),
+    ) -> Result<(), DownloadError> {
+        let mut last_error: Option<DownloadError> = None;
+        for (index, candidate_url) in candidates.iter().enumerate() {
+            let has_next = index + 1 < candidates.len();
+            let max_attempts = if has_next {
+                self.policy.max_attempts.min(2)
+            } else {
+                self.policy.max_attempts
+            };
+            match self
+                .transfer_with_retries_limit(
+                    spec,
+                    partial,
+                    candidate_url,
+                    max_attempts,
+                    on_progress,
+                )
+                .await
+            {
+                Ok(()) => return Ok(()),
+                Err(error) if error.is_cancelled() => return Err(error),
+                Err(error) if has_next && error.allows_source_fallback() => {
+                    if matches!(error, DownloadError::Range { .. } | DownloadError::Size { .. })
+                        && partial.is_file()
+                    {
+                        let _ = fs::remove_file(partial);
+                    }
+                    last_error = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| {
+            DownloadError::InvalidSpec(format!("download {} had no candidate URLs", spec.label))
+        }))
+    }
+
+    #[cfg(test)]
     async fn transfer_with_retries(
         &self,
         spec: DownloadSpec<'_>,
         partial: &Path,
         primary_url: &str,
+        on_progress: &mut impl FnMut(DownloadProgress),
+    ) -> Result<(), DownloadError> {
+        self.transfer_with_retries_limit(
+            spec,
+            partial,
+            primary_url,
+            self.policy.max_attempts,
+            on_progress,
+        )
+        .await
+    }
+
+    async fn transfer_with_retries_limit(
+        &self,
+        spec: DownloadSpec<'_>,
+        partial: &Path,
+        primary_url: &str,
+        max_attempts: u32,
         on_progress: &mut impl FnMut(DownloadProgress),
     ) -> Result<(), DownloadError> {
         let mut attempt = 1;
@@ -254,12 +345,17 @@ impl DownloadClient {
                 // through the same path as the user's source checkbox.
                 Err(error)
                     if self.source == DownloadSource::Official
-                        && DownloadSource::Mirror.resolve(spec.url) != spec.url
+                        && DownloadSource::has_alternate_for(
+                            MirrorRegion::Global,
+                            spec.url,
+                            spec.mirror_path,
+                            &self.china_modelscope_repo,
+                        )
                         && error.allows_source_fallback() =>
                 {
                     return Err(error.with_attempts(attempt));
                 }
-                Err(error) if error.is_retryable() && attempt < self.policy.max_attempts => {
+                Err(error) if error.is_retryable() && attempt < max_attempts => {
                     let Some(delay) = self.retry_delay(&error, attempt) else {
                         return Err(error.with_attempts(attempt));
                     };
@@ -829,7 +925,7 @@ mod tests {
         assert!(error.allows_source_fallback());
         assert_eq!(fs::read(&partial).unwrap(), b"abc");
         let mut mirror_client = client.clone();
-        mirror_client.source = DownloadSource::Mirror;
+        mirror_client.source = DownloadSource::Mirror(MirrorRegion::ChinaMainland);
         runtime()
             .block_on(mirror_client.transfer_with_retries(
                 DownloadSpec::new("test", "https://github.com/example/pinned/model", 6),
@@ -894,6 +990,36 @@ mod tests {
             mirror.accept().unwrap_err().kind(),
             io::ErrorKind::WouldBlock
         );
+        fs::remove_file(partial).unwrap();
+    }
+
+    #[test]
+    fn missing_modelscope_candidate_immediately_falls_back_to_next_mirror() {
+        let partial = partial_path();
+        let (first_404, first_worker) = response_once(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        let (second_ok, second_worker) =
+            response_once(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabcdef");
+        let client = DownloadClient::with_proxy_and_source(
+            "download-test",
+            None,
+            DownloadSource::Mirror(MirrorRegion::ChinaMainland),
+        )
+        .unwrap();
+        let mut progress = Vec::new();
+        runtime()
+            .block_on(client.transfer_with_candidates(
+                DownloadSpec::new("test", "https://huggingface.co/org/repo/resolve/rev/f", 6)
+                    .with_mirror_path("models/demo/f"),
+                &partial,
+                &[first_404, second_ok],
+                &mut |value| progress.push(value),
+            ))
+            .unwrap();
+        first_worker.join().unwrap();
+        second_worker.join().unwrap();
+        assert_eq!(fs::read(&partial).unwrap(), b"abcdef");
         fs::remove_file(partial).unwrap();
     }
 

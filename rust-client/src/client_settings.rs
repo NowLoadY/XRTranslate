@@ -82,6 +82,8 @@ pub struct ClientSettings {
     pub server_url: String,
     #[serde(default)]
     pub download_proxy_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_use_mirror: Option<bool>,
     #[serde(default)]
     pub update_channel: UpdateChannel,
     #[serde(default)]
@@ -168,6 +170,7 @@ impl Default for ClientSettings {
             onboarding_target_lang: None,
             server_url: default_server_url(),
             download_proxy_url: String::new(),
+            download_use_mirror: None,
             update_channel: UpdateChannel::Stable,
             active_page: Page::default(),
             sidebar_collapsed: false,
@@ -184,6 +187,33 @@ impl Default for ClientSettings {
 }
 
 impl ClientSettings {
+    #[must_use]
+    pub fn mirror_region_for(ui_language: UiLanguage) -> xrtranslate_download::MirrorRegion {
+        if ui_language == UiLanguage::Chinese
+            || UiLanguage::detect_system_language() == UiLanguage::Chinese
+        {
+            xrtranslate_download::MirrorRegion::ChinaMainland
+        } else {
+            xrtranslate_download::MirrorRegion::Global
+        }
+    }
+
+    #[must_use]
+    pub fn effective_download_use_mirror_for(
+        override_value: Option<bool>,
+        ui_language: UiLanguage,
+    ) -> bool {
+        override_value.unwrap_or_else(|| {
+            Self::mirror_region_for(ui_language)
+                == xrtranslate_download::MirrorRegion::ChinaMainland
+        })
+    }
+
+    #[must_use]
+    pub fn effective_download_use_mirror(&self) -> bool {
+        Self::effective_download_use_mirror_for(self.download_use_mirror, self.ui_language)
+    }
+
     pub fn load(project_root: &Path) -> Self {
         let runtime_dir = xrtranslate_config::data_root(project_root).join("runtime");
         let settings_path = runtime_dir.join("rust-client-settings.json");

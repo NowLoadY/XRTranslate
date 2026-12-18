@@ -71,12 +71,7 @@ impl XRTranslateApp {
             | Action::Pause(mode)
             | Action::Delete(mode) => mode,
             Action::SetMirror(enabled) => {
-                if let Err(error) = self
-                    .model_task_manager
-                    .switch_download_source(self.project_root(), enabled)
-                {
-                    self.last_error = Some(error);
-                }
+                self.set_download_use_mirror(enabled);
                 return;
             }
         };

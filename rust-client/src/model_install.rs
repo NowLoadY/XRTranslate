@@ -16,7 +16,10 @@ use xrtranslate_assets::{
     tier_default_manifest,
 };
 use xrtranslate_config::AppConfig;
-use xrtranslate_download::{DownloadCancellation, DownloadClient, DownloadSource};
+use xrtranslate_download::{
+    DEFAULT_CHINA_MODELSCOPE_REPO, DownloadCancellation, DownloadClient, DownloadSource,
+    MirrorRegion,
+};
 
 /// A host-owned resource or a model declared by an independently built plugin.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -162,6 +165,7 @@ pub struct NativeModelTaskManager {
     events: Option<Receiver<NativeModelTaskEvent>>,
     proxy_url: Option<String>,
     use_mirror: bool,
+    mirror_region: MirrorRegion,
     rediscover_after_current: bool,
     cancellation: Option<DownloadCancellation>,
     active_task: Option<(PathBuf, NativeModelTask)>,
@@ -181,6 +185,7 @@ impl Default for NativeModelTaskManager {
             events: None,
             proxy_url: None,
             use_mirror: false,
+            mirror_region: MirrorRegion::Global,
             rediscover_after_current: false,
             cancellation: None,
             active_task: None,
@@ -221,6 +226,10 @@ impl NativeModelTaskManager {
 
     pub fn set_proxy_url(&mut self, proxy_url: &str) {
         self.proxy_url = (!proxy_url.trim().is_empty()).then(|| proxy_url.trim().to_owned());
+    }
+
+    pub fn set_mirror_region(&mut self, region: MirrorRegion) {
+        self.mirror_region = region;
     }
 
     /// Switches the global model source. An active transfer is cooperatively
@@ -677,7 +686,7 @@ impl NativeModelTaskManager {
 
         let (event_tx, event_rx) = unbounded();
         let proxy_url = self.proxy_url.clone();
-        let source = DownloadSource::from_mirror_enabled(self.use_mirror);
+        let source = DownloadSource::from_mirror_and_region(self.use_mirror, self.mirror_region);
         let cancellation =
             (!matches!(task, NativeModelTask::Discover)).then(DownloadCancellation::default);
         let worker_cancellation = cancellation.clone();
@@ -795,14 +804,23 @@ fn run_task(
                 Err(error) => NativeModelTaskResult::Failed(error),
             }
         }
-        NativeModelTask::Install(asset_id) => install_model(
-            resolve_model(&project_root, &asset_id, &plugins),
-            asset_id,
-            &event_tx,
-            proxy_url.as_deref(),
-            source,
-            cancellation.expect("install tasks have a cancellation token"),
-        ),
+        NativeModelTask::Install(asset_id) => {
+            let china_modelscope_repo = xrtranslate_config::AppConfig::from_path_with_user_config(
+                &project_root.join("config.json"),
+                &project_root,
+            )
+            .map(|cfg| cfg.model_manager.china_modelscope_repo)
+            .unwrap_or_else(|_| DEFAULT_CHINA_MODELSCOPE_REPO.to_owned());
+            install_model(
+                resolve_model(&project_root, &asset_id, &plugins),
+                asset_id,
+                &event_tx,
+                proxy_url.as_deref(),
+                source,
+                &china_modelscope_repo,
+                cancellation.expect("install tasks have a cancellation token"),
+            )
+        }
     };
     let _ = event_tx.send(NativeModelTaskEvent::Finished(result));
 }
@@ -879,6 +897,7 @@ fn install_model(
     event_tx: &crossbeam_channel::Sender<NativeModelTaskEvent>,
     proxy_url: Option<&str>,
     source: DownloadSource,
+    china_modelscope_repo: &str,
     cancellation: DownloadCancellation,
 ) -> NativeModelTaskResult {
     let model = match model {
@@ -891,7 +910,7 @@ fn install_model(
         source,
         cancellation.clone(),
     ) {
-        Ok(client) => client,
+        Ok(client) => client.with_china_modelscope_repo(china_modelscope_repo),
         Err(error) => return NativeModelTaskResult::Failed(error.to_string()),
     };
     let runtime = match tokio::runtime::Builder::new_current_thread()

@@ -274,6 +274,12 @@ impl NativeModelInstaller {
         Ok(Self { assets, client })
     }
 
+    #[must_use]
+    pub fn with_china_modelscope_repo(mut self, repo: impl Into<String>) -> Self {
+        self.client = self.client.with_china_modelscope_repo(repo);
+        self
+    }
+
     /// Downloads exactly one catalog package. `on_progress` is called for
     /// resumed bytes too, so a UI can render a stable progress bar.
     pub async fn install(
