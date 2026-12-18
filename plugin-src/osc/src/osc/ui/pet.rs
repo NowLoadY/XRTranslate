@@ -10,7 +10,7 @@ pub(super) fn render(ui: &mut egui::Ui, settings: &mut PetSettings, language: Ui
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         ui.label(tr(language, "Style:"));
-        for style in [PetStyle::Theater, PetStyle::DigitalAvatar] {
+        for style in [PetStyle::Theater, PetStyle::Sketch] {
             changed |= components::selectable_value(
                 ui,
                 &mut settings.style,
@@ -20,10 +20,14 @@ pub(super) fn render(ui: &mut egui::Ui, settings: &mut PetSettings, language: Ui
             .changed();
         }
     });
-    if settings.style == PetStyle::DigitalAvatar {
+    if settings.style == PetStyle::Sketch {
         ui.horizontal_wrapped(|ui| {
             ui.label(tr(language, "Avatar:"));
-            for preset in [AvatarPreset::Female, AvatarPreset::Male] {
+            for preset in [
+                AvatarPreset::Octopus,
+                AvatarPreset::Cat,
+                AvatarPreset::Bunny,
+            ] {
                 changed |= components::selectable_value(
                     ui,
                     &mut settings.avatar,

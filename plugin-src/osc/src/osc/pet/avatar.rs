@@ -1,38 +1,39 @@
-//! Real-time 3D-lit portrait bust rendered via ordered Bayer dithering into
-//! Unicode Braille sub-pixels (`U+2800..U+28FF`).
+//! Real-time 3D cartoon-creature physics & `2x2` sub-pixel line-brush rasterizer
+//! (`Sketch` / `简笔画`) targeting VRChat's built-in `Noto Sans CJK` (`1.000 em`
+//! cells, `1.448 em` row pitch).
 //!
-//! Pipeline:
-//! 1. **3D Rigid Head Kinematics**: 6-DOF spring-damper rig (translation +
-//!    yaw/pitch/roll) stepped at a fixed 25 Hz internal simulation rate, with
-//!    automatic OSC push-cadence adaptation (`push_interval_s` EMA) to avoid
-//!    temporal strobing at 1.2s–1.5s chatbox intervals.
-//! 2. **3D Verlet Hair Simulation**: 10 multi-node 3D hair strands with gravity,
-//!    head-rotated rest-pose springs, asynchronous wind turbulence, 3D head
-//!    ellipsoid collision, and iterative distance constraints.
-//! 3. **3D Normal-Lit Continuous-Luminance Renderer**: 2x2 supersampled
-//!    depth-buffered (`zbuf`) analytical 3D raycast for shoulders, neck,
-//!    jawline rim, crown/swept bangs with Kajiya-Kay anisotropic hair highlight,
-//!    and depth-tested 3D Verlet hair ribbons.
-//! 4. **Ordered 4x4 Bayer Dithering**: Maps the continuous `[0.0, 1.0]`
-//!    luminance framebuffer deterministically into pure fixed-width Braille
-//!    cells sized dynamically to the available chatbox budget.
+//! Creatures (`AvatarPreset`):
+//! - **`Octopus` (`小章鱼`)**: Plump mochi dome smoothly blended (`smin`) into 4 short,
+//!   outward-curling stubby tentacles driven by 3D Verlet inertia, aquatic paddling
+//!   waves, and volume-preserving squash-and-stretch.
+//! - **`Cat` (`猫`)**: Clean, minimalist head-only cartoon design (zero limbs,
+//!   zero tail, zero hands, zero whiskers) focused on a plump mochi face and **two
+//!   large, independently animated 3D cat ears** driven by dedicated 2nd-order ear
+//!   springs, spontaneous single/double ear flicks, rotational inertia, rhythmic beat
+//!   bounces, and shy/sleepy airplane-ear (`飞机耳`) folds.
+//! - **`Bunny` (`小兔子`)**: Adorable peeking mochi bunny framed low to showcase **two
+//!   long, hollow, 2-DOF articulated bunny ears** driven by coupled proximal-droop &
+//!   distal-fold springs—supporting tall alert ears, classic 1-ear mid-joint folds
+//!   (`折耳`), bouncy happy V-ears, and arched hanging lop-ears (`垂耳`) alongside the cheeks.
 
 use super::{AvatarPreset, PetMood, PetSettings, REFRESH_INTERVAL};
 use std::time::{Duration, Instant};
 
 const STEP: f32 = 0.04; // 25 Hz fixed-step 3D physics
 /// Canonical simulation seconds to advance per OSC push when rate-limited,
-/// preventing temporal aliasing (strobing) at ~1-1.5s chatbox cadences while
-/// running at 1:1 real time when push rates are fast (<= 0.35s).
+/// preventing temporal strobing at ~1.2s–1.5s chatbox intervals.
 const TARGET_SIM_STRIDE_PER_PUSH: f32 = 0.35;
-const MAX_COLS: usize = 36;
+const MAX_COLS: usize = 15;
 const MAX_ROWS: usize = 9;
-const STRAND_NODES: usize = 6;
-const STRAND_COUNT: usize = 10;
-const PARTICLE_COUNT: usize = 24;
+/// Exact `Noto Sans CJK` (`upem = 1000`, `hhea = 1160 - (-288) = 1448`) vertical
+/// line pitch in `em` units, while each block glyph fills a `1.000 x 1.000 em` box.
+pub(crate) const ROW_PITCH_EM: f32 = 1.448;
+const TENTACLE_NODES: usize = 5;
+const TENTACLE_COUNT: usize = 4;
 
-/// Picks `(cols, rows)` that maximizes usable portrait resolution within the
-/// available `(budget, lines)` while maintaining a clean bust aspect ratio.
+/// Picks `(cols, rows)` that maximizes usable creature resolution within the
+/// available `(budget, lines)` while reserving up to 2 zero-width `U+2069`
+/// line-edge guards per row so `chars <= budget` holds unconditionally.
 fn choose_canvas_grid(budget: usize, lines: usize) -> Option<(usize, usize)> {
     let max_rows = lines.min(MAX_ROWS);
     if max_rows < 4 {
@@ -40,62 +41,30 @@ fn choose_canvas_grid(budget: usize, lines: usize) -> Option<(usize, usize)> {
     }
     let mut best: Option<(usize, usize, f32)> = None;
     for rows in 4..=max_rows {
-        let cols = (budget.saturating_sub(rows - 1) / rows).min(MAX_COLS);
-        if cols < 12 {
+        let max_row_chars = budget.saturating_sub(rows - 1) / rows;
+        let cols = max_row_chars.saturating_sub(2).min(MAX_COLS);
+        if cols < 8 {
             continue;
         }
-        let w_px = (cols * 2) as f32;
-        let h_px = (rows * 4) as f32;
-        let aspect = w_px / h_px;
-        // Portrait bust + flowing hair + weather margins look best around 1.1..1.7.
-        let aspect_weight = if aspect < 1.0 {
-            aspect * 0.82
-        } else if aspect <= 1.75 {
+        let w_em = cols as f32;
+        let h_em = (rows - 1) as f32 * ROW_PITCH_EM + 1.0;
+        let aspect = w_em / h_em;
+        let aspect_weight = if aspect < 1.05 {
+            (aspect / 1.05) * 0.90
+        } else if aspect <= 1.65 {
             1.0
         } else {
-            (1.75 / aspect).powf(0.55)
+            (1.65 / aspect).powf(0.55)
         };
-        let bust_scale = (h_px / 21.0).min(w_px / 26.0);
-        let chars_used = (rows * cols + rows - 1) as f32;
-        let score = bust_scale * 100.0 + chars_used * 0.45 * aspect_weight;
+        let scale = (h_em / 19.6).min(w_em / 22.8);
+        let subpixels = (cols * rows * 4) as f32;
+        let score = scale * 100.0 + subpixels * 0.08 * aspect_weight;
         if best.is_none_or(|(_, _, s)| score > s) {
             best = Some((cols, rows, score));
         }
     }
     best.map(|(cols, rows, _)| (cols, rows))
 }
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum WeatherKind {
-    Clear,
-    Rain,
-    Snow,
-    Signal,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TransitionKind {
-    ScanlineWipe,
-    BlockDissolve,
-}
-
-#[derive(Clone, Copy)]
-struct WeatherParticle {
-    x: f32,
-    y: f32,
-    vx: f32,
-    vy: f32,
-    phase: f32,
-    depth: f32, // 0.0 = far background, 1.0 = foreground
-}
-
-/// Normalized 4x4 Bayer ordered dithering threshold matrix in `[0.0, 1.0)`.
-const BAYER_4X4: [[f32; 4]; 4] = [
-    [0.5 / 16.0, 8.5 / 16.0, 2.5 / 16.0, 10.5 / 16.0],
-    [12.5 / 16.0, 4.5 / 16.0, 14.5 / 16.0, 6.5 / 16.0],
-    [3.5 / 16.0, 11.5 / 16.0, 1.5 / 16.0, 9.5 / 16.0],
-    [15.5 / 16.0, 7.5 / 16.0, 13.5 / 16.0, 5.5 / 16.0],
-];
 
 // --- Lightweight 3D Math ----------------------------------------------------
 
@@ -127,12 +96,8 @@ impl Vec3 {
         self.x * o.x + self.y * o.y + self.z * o.z
     }
 
-    fn len_sq(self) -> f32 {
-        self.dot(self)
-    }
-
     fn len(self) -> f32 {
-        self.len_sq().sqrt()
+        self.dot(self).sqrt()
     }
 
     fn norm(self) -> Self {
@@ -145,8 +110,6 @@ impl Vec3 {
     }
 }
 
-/// 3x3 orthonormal rotation matrix built from yaw (Y), pitch (X), roll (Z).
-/// Coordinate convention: +X right, +Y down, +Z toward camera.
 #[derive(Clone, Copy)]
 struct Rot3 {
     m: [[f32; 3]; 3],
@@ -157,7 +120,6 @@ impl Rot3 {
         let (sy, cy) = yaw.sin_cos();
         let (sp, cp) = pitch.sin_cos();
         let (sr, cr) = roll.sin_cos();
-        // R = Ry(yaw) * Rx(pitch) * Rz(roll)
         Self {
             m: [
                 [cy * cr + sy * sp * sr, -cy * sr + sy * sp * cr, sy * cp],
@@ -174,18 +136,9 @@ impl Rot3 {
             self.m[2][0] * v.x + self.m[2][1] * v.y + self.m[2][2] * v.z,
         )
     }
-
-    /// Transpose multiplication (inverse rotation for orthonormal matrix).
-    fn mul_vec_inv(self, v: Vec3) -> Vec3 {
-        Vec3::new(
-            self.m[0][0] * v.x + self.m[1][0] * v.y + self.m[2][0] * v.z,
-            self.m[0][1] * v.x + self.m[1][1] * v.y + self.m[2][1] * v.z,
-            self.m[0][2] * v.x + self.m[1][2] * v.y + self.m[2][2] * v.z,
-        )
-    }
 }
 
-// --- 2nd-Order Spring & 3D Verlet Hair --------------------------------------
+// --- 2nd-Order Spring & 3D Verlet Tentacles ---------------------------------
 
 #[derive(Clone, Copy)]
 struct Spring {
@@ -213,91 +166,59 @@ impl Spring {
 }
 
 #[derive(Clone, Copy)]
-struct Strand3D {
-    /// Local anchor on the head surface (head-local coordinates).
+struct Tentacle3D {
     anchor: Vec3,
-    /// Local rest growth direction (unit vector).
     rest_dir: Vec3,
     seg_len: f32,
-    root_radius: f32,
-    tip_radius: f32,
     phase: f32,
-    nodes: [Vec3; STRAND_NODES],
-    prev: [Vec3; STRAND_NODES],
+    nodes: [Vec3; TENTACLE_NODES],
+    prev: [Vec3; TENTACLE_NODES],
 }
 
-impl Strand3D {
-    fn new(
-        anchor: Vec3,
-        rest_dir: Vec3,
-        seg_len: f32,
-        root_radius: f32,
-        tip_radius: f32,
-        phase: f32,
-        head_center: Vec3,
-    ) -> Self {
+impl Tentacle3D {
+    fn new(anchor: Vec3, rest_dir: Vec3, seg_len: f32, phase: f32) -> Self {
         let dir = rest_dir.norm();
-        let mut nodes = [Vec3::default(); STRAND_NODES];
+        let mut nodes = [Vec3::default(); TENTACLE_NODES];
         for (i, node) in nodes.iter_mut().enumerate() {
-            *node = head_center.add(anchor).add(dir.scale(seg_len * i as f32));
+            *node = anchor.add(dir.scale(seg_len * i as f32));
         }
         Self {
             anchor,
             rest_dir: dir,
             seg_len,
-            root_radius,
-            tip_radius,
             phase,
             nodes,
             prev: nodes,
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn step(
-        &mut self,
-        head_center: Vec3,
-        rot: Rot3,
-        wind: Vec3,
-        gravity: f32,
-        stiff_scale: f32,
-        wind_damp: f32,
-        clock: f32,
-        dt: f32,
-    ) {
+    fn step(&mut self, head_center: Vec3, rot: Rot3, flow: Vec3, clock: f32, dt: f32) {
         let world_anchor = head_center.add(rot.mul_vec(self.anchor));
         let world_rest = rot.mul_vec(self.rest_dir);
         self.nodes[0] = world_anchor;
         self.prev[0] = world_anchor;
 
-        let damping = if stiff_scale > 1.5 { 0.80_f32 } else { 0.87_f32 };
         let dt2 = dt * dt;
-
-        for i in 1..STRAND_NODES {
+        for i in 1..TENTACLE_NODES {
             let cur = self.nodes[i];
             let prev = self.prev[i];
-            let vel = cur.sub(prev).scale(damping);
-
-            // Rest-pose spring preserves silhouette volume while allowing fluid sway.
+            let vel = cur.sub(prev).scale(0.84);
             let target = self.nodes[i - 1].add(world_rest.scale(self.seg_len));
-            let stiffness = ((22.0 - i as f32 * 2.2).max(9.0)) * stiff_scale;
-            let flutter = (clock * 3.1 + self.phase + i as f32 * 0.65).sin() * 4.5 * wind_damp;
-            let wind_scale = i as f32 * 0.42 * wind_damp;
+            let stiffness = (24.0 - i as f32 * 2.5).max(10.0);
+            let paddle = (clock * 2.8 + self.phase + i as f32 * 0.7).sin() * 4.2;
+            let flow_scale = i as f32 * 0.40;
             let force = Vec3::new(
-                (target.x - cur.x) * stiffness + (wind.x * wind_scale + flutter),
-                (target.y - cur.y) * stiffness + gravity + wind.y * wind_scale,
-                (target.z - cur.z) * stiffness + wind.z * wind_scale,
+                (target.x - cur.x) * stiffness + flow.x * flow_scale + paddle,
+                (target.y - cur.y) * stiffness + 18.0 + flow.y * flow_scale,
+                (target.z - cur.z) * stiffness + flow.z * flow_scale,
             );
-
             self.prev[i] = cur;
             self.nodes[i] = cur.add(vel).add(force.scale(dt2));
         }
 
-        // Iterative distance constraints + 3D head-ellipsoid collision.
-        let head_col_r = Vec3::new(4.9, 5.1, 4.6);
-        for _ in 0..4 {
+        for _ in 0..3 {
             self.nodes[0] = world_anchor;
-            for i in 1..STRAND_NODES {
+            for i in 1..TENTACLE_NODES {
                 let p0 = self.nodes[i - 1];
                 let p1 = self.nodes[i];
                 let delta = p1.sub(p0);
@@ -306,20 +227,8 @@ impl Strand3D {
                 if i == 1 {
                     self.nodes[i] = p1.sub(delta.scale(diff));
                 } else {
-                    self.nodes[i - 1] = p0.add(delta.scale(diff * 0.22));
-                    self.nodes[i] = p1.sub(delta.scale(diff * 0.78));
-                }
-
-                // Keep hair outside the 3D head core so strands drape around the face.
-                let rel = rot.mul_vec_inv(self.nodes[i].sub(head_center));
-                let ex = rel.x / head_col_r.x;
-                let ey = rel.y / head_col_r.y;
-                let ez = rel.z / head_col_r.z;
-                let d2 = ex * ex + ey * ey + ez * ez;
-                if d2 < 1.0 && d2 > 1e-5 {
-                    let inv = 1.0 / d2.sqrt();
-                    let pushed_local = Vec3::new(rel.x * inv, rel.y * inv, rel.z * inv);
-                    self.nodes[i] = head_center.add(rot.mul_vec(pushed_local));
+                    self.nodes[i - 1] = p0.add(delta.scale(diff * 0.25));
+                    self.nodes[i] = p1.sub(delta.scale(diff * 0.75));
                 }
             }
         }
@@ -334,16 +243,13 @@ enum MotionMode {
     GlanceAndHold,
     CuriousTilt,
     WarmNod,
-    SoftHairFlick,
+    PlayfulShake,
     ContentSigh,
     ShyGlance,
     SleepyDoze,
     MusicGroove,
 }
 
-/// A single human keyframe pose at time `t` (seconds).
-/// Offsets are relative to neutral posture; neck-pivot kinematics & breathing
-/// are layered on top automatically.
 #[derive(Clone, Copy)]
 struct KeyPose {
     t: f32,
@@ -352,8 +258,8 @@ struct KeyPose {
     yaw: f32,
     pitch: f32,
     roll: f32,
-    shoulder: f32,
-    wind_x: f32,
+    squash: f32,
+    flow_x: f32,
 }
 
 fn smoothstep5(u: f32) -> f32 {
@@ -383,8 +289,8 @@ fn eval_track(t: f32, keys: &[KeyPose], side: f32) -> KeyPose {
                     yaw: lerp(a.yaw, b.yaw),
                     pitch: lerp(a.pitch, b.pitch),
                     roll: lerp(a.roll, b.roll),
-                    shoulder: lerp(a.shoulder, b.shoulder),
-                    wind_x: lerp(a.wind_x, b.wind_x),
+                    squash: lerp(a.squash, b.squash),
+                    flow_x: lerp(a.flow_x, b.flow_x),
                 },
                 side,
             );
@@ -401,8 +307,8 @@ fn mirror_pose(p: KeyPose, side: f32) -> KeyPose {
         yaw: p.yaw * side,
         pitch: p.pitch,
         roll: p.roll * side,
-        shoulder: p.shoulder,
-        wind_x: p.wind_x * side,
+        squash: p.squash,
+        flow_x: p.flow_x * side,
     }
 }
 
@@ -419,223 +325,52 @@ pub(crate) struct AvatarStage {
     head_yaw: Spring,
     head_pitch: Spring,
     head_roll: Spring,
-    shoulder_lift: Spring,
-    strands: [Strand3D; STRAND_COUNT],
-    weather: WeatherKind,
-    weather_time: f32,
-    weather_duration: f32,
-    particles: [WeatherParticle; PARTICLE_COUNT],
-    transition: Option<(TransitionKind, f32, f32)>, // (kind, elapsed, duration)
+    body_squash: Spring,
+    /// Independent underdamped 2nd-order springs for left & right ears (root droop/airplane angle + distal bunny knee-fold).
+    ear_left: Spring,
+    ear_right: Spring,
+    ear_bend_left: Spring,
+    ear_bend_right: Spring,
+    ear_twitch_until: f32,
+    ear_twitch_next: f32,
+    ear_twitch_impulse: (f32, f32),
+    ear_bend_impulse: (f32, f32),
+    tentacles: [Tentacle3D; TENTACLE_COUNT],
     random: u64,
     accumulated: f32,
     push_interval_s: f32,
     last_visible: Option<Instant>,
 }
 
-fn build_strands(preset: AvatarPreset, base_center: Vec3) -> [Strand3D; STRAND_COUNT] {
-    match preset {
-        AvatarPreset::Female => [
-            // 4 left cascading locks (outer -> cheek-framing)
-            Strand3D::new(
-                Vec3::new(-5.4, -2.6, -1.2),
-                Vec3::new(-0.38, 0.91, -0.14),
-                2.25,
-                1.25,
-                0.55,
-                0.0,
-                base_center,
-            ),
-            Strand3D::new(
-                Vec3::new(-5.1, -1.2, -0.2),
-                Vec3::new(-0.26, 0.96, 0.05),
-                2.15,
-                1.15,
-                0.50,
-                0.9,
-                base_center,
-            ),
-            Strand3D::new(
-                Vec3::new(-4.5, 0.0, 1.4),
-                Vec3::new(-0.14, 0.98, 0.12),
-                1.95,
-                1.05,
-                0.45,
-                1.8,
-                base_center,
-            ),
-            Strand3D::new(
-                Vec3::new(-3.8, -3.6, 2.2),
-                Vec3::new(-0.20, 0.95, 0.22),
-                1.65,
-                0.95,
-                0.40,
-                2.6,
-                base_center,
-            ),
-            // 4 right cascading locks (outer -> cheek-framing)
-            Strand3D::new(
-                Vec3::new(5.4, -2.6, -1.2),
-                Vec3::new(0.38, 0.91, -0.14),
-                2.25,
-                1.25,
-                0.55,
-                0.4,
-                base_center,
-            ),
-            Strand3D::new(
-                Vec3::new(5.1, -1.2, -0.2),
-                Vec3::new(0.26, 0.96, 0.05),
-                2.15,
-                1.15,
-                0.50,
-                1.3,
-                base_center,
-            ),
-            Strand3D::new(
-                Vec3::new(4.5, 0.0, 1.4),
-                Vec3::new(0.14, 0.98, 0.12),
-                1.95,
-                1.05,
-                0.45,
-                2.2,
-                base_center,
-            ),
-            Strand3D::new(
-                Vec3::new(3.8, -3.6, 2.2),
-                Vec3::new(0.20, 0.95, 0.22),
-                1.65,
-                0.95,
-                0.40,
-                3.0,
-                base_center,
-            ),
-            // Expressive top ahoge crest + swept side-bang accent
-            Strand3D::new(
-                Vec3::new(0.3, -5.7, 0.4),
-                Vec3::new(0.45, -0.88, 0.14),
-                0.90,
-                0.85,
-                0.38,
-                3.7,
-                base_center,
-            ),
-            Strand3D::new(
-                Vec3::new(-1.8, -4.8, 3.3),
-                Vec3::new(-0.30, 0.90, 0.30),
-                1.25,
-                0.90,
-                0.38,
-                4.4,
-                base_center,
-            ),
-        ],
-        AvatarPreset::Male => [
-            // Clean, cohesive structured short hair — hugs head contour cleanly
-            // with zero messy outward antenna spikes.
-            // 1. Clean temple & sideburn locks (hugging face sides neatly)
-            Strand3D::new(
-                Vec3::new(-5.1, -2.0, 0.8),
-                Vec3::new(-0.08, 0.98, 0.14),
-                0.78,
-                1.05,
-                0.55,
-                0.0,
-                base_center,
-            ),
-            Strand3D::new(
-                Vec3::new(5.1, -2.0, 0.8),
-                Vec3::new(0.08, 0.98, 0.14),
-                0.78,
-                1.05,
-                0.55,
-                0.6,
-                base_center,
-            ),
-            // 2. Clean short nape hair (stays tucked behind neck, no outward spikes)
-            Strand3D::new(
-                Vec3::new(-3.9, 0.2, -1.8),
-                Vec3::new(-0.12, 0.97, -0.18),
-                0.72,
-                1.10,
-                0.55,
-                1.2,
-                base_center,
-            ),
-            Strand3D::new(
-                Vec3::new(3.9, 0.2, -1.8),
-                Vec3::new(0.12, 0.97, -0.18),
-                0.72,
-                1.10,
-                0.55,
-                1.8,
-                base_center,
-            ),
-            // 3. Sculpted side-parted swept front bangs (layered cleanly across forehead)
-            Strand3D::new(
-                Vec3::new(-2.8, -4.6, 3.2),
-                Vec3::new(0.25, 0.92, 0.28),
-                0.72,
-                1.10,
-                0.55,
-                2.4,
-                base_center,
-            ),
-            Strand3D::new(
-                Vec3::new(-0.6, -4.9, 3.6),
-                Vec3::new(0.32, 0.90, 0.28),
-                0.76,
-                1.15,
-                0.55,
-                3.0,
-                base_center,
-            ),
-            Strand3D::new(
-                Vec3::new(1.8, -4.7, 3.3),
-                Vec3::new(0.28, 0.92, 0.26),
-                0.74,
-                1.10,
-                0.55,
-                3.6,
-                base_center,
-            ),
-            // 4. Upper crown volume locks (sleekly swept right, hugging the crown)
-            Strand3D::new(
-                Vec3::new(-2.6, -5.2, 0.4),
-                Vec3::new(0.88, -0.42, 0.18),
-                0.68,
-                1.15,
-                0.60,
-                4.2,
-                base_center,
-            ),
-            Strand3D::new(
-                Vec3::new(0.2, -5.5, 0.2),
-                Vec3::new(0.92, -0.34, 0.15),
-                0.68,
-                1.15,
-                0.60,
-                4.8,
-                base_center,
-            ),
-            Strand3D::new(
-                Vec3::new(2.6, -4.9, -0.4),
-                Vec3::new(0.75, 0.62, -0.16),
-                0.68,
-                1.15,
-                0.55,
-                5.4,
-                base_center,
-            ),
-        ],
-    }
+fn build_tentacles() -> [Tentacle3D; TENTACLE_COUNT] {
+    [
+        Tentacle3D::new(Vec3::new(-3.05, 1.65, 0.2), Vec3::new(-0.35, 0.92, 0.1), 0.72, 0.0),
+        Tentacle3D::new(Vec3::new(-1.05, 1.75, 0.6), Vec3::new(-0.10, 0.98, 0.15), 0.74, 1.3),
+        Tentacle3D::new(Vec3::new(1.05, 1.75, 0.6), Vec3::new(0.10, 0.98, 0.15), 0.74, 2.6),
+        Tentacle3D::new(Vec3::new(3.05, 1.65, 0.2), Vec3::new(0.35, 0.92, 0.1), 0.72, 3.9),
+    ]
 }
 
 impl AvatarStage {
     pub(crate) fn new(seed: u64, mood: PetMood, preset: AvatarPreset) -> Self {
-        // Canonical 3D portrait space: head rests near origin `(0, 0, 0)` and
-        // scales cleanly to fill any `(cols, rows)` budget at raster time.
-        let base_center = Vec3::new(0.0, 0.0, 0.0);
-        let strands = build_strands(preset, base_center);
+        let (base_ear, base_bend) = match (preset, mood) {
+            (AvatarPreset::Bunny, PetMood::Shy) => (0.86, 0.0),
+            (AvatarPreset::Bunny, PetMood::Sleepy) => (1.00, 0.0),
+            (AvatarPreset::Bunny, PetMood::Happy) => (0.07, 0.14),
+            (AvatarPreset::Bunny, PetMood::Natural) => (0.00, 0.0),
+            (_, PetMood::Shy) => (0.70, 0.0),
+            (_, PetMood::Sleepy) => (0.66, 0.0),
+            (_, PetMood::Happy) => (-0.14, 0.0),
+            (_, PetMood::Natural) => (-0.10, 0.0),
+        };
+        let mut ear_left = Spring::new(48.0, 6.2);
+        let mut ear_right = Spring::new(48.0, 6.2);
+        ear_left.pos = base_ear;
+        ear_right.pos = base_ear;
+        let mut ear_bend_left = Spring::new(34.0, 4.8);
+        let mut ear_bend_right = Spring::new(34.0, 4.8);
+        ear_bend_left.pos = base_bend;
+        ear_bend_right.pos = base_bend;
 
         let mut stage = Self {
             mood,
@@ -645,31 +380,26 @@ impl AvatarStage {
             mode_time: 0.0,
             mode_duration: 4.5,
             clock: 0.0,
-            head_x: Spring::new(22.0, 6.2),
-            head_y: Spring::new(26.0, 6.6),
+            head_x: Spring::new(18.0, 5.6),
+            head_y: Spring::new(18.0, 5.6),
             head_yaw: Spring::new(20.0, 5.8),
             head_pitch: Spring::new(22.0, 6.0),
             head_roll: Spring::new(22.0, 6.0),
-            shoulder_lift: Spring::new(18.0, 5.6),
-            strands,
-            weather: WeatherKind::Clear,
-            weather_time: 0.0,
-            weather_duration: 14.0,
-            particles: [WeatherParticle {
-                x: 0.0,
-                y: 0.0,
-                vx: 0.0,
-                vy: 0.0,
-                phase: 0.0,
-                depth: 0.5,
-            }; PARTICLE_COUNT],
-            transition: None,
+            body_squash: Spring::new(24.0, 5.8),
+            ear_left,
+            ear_right,
+            ear_bend_left,
+            ear_bend_right,
+            ear_twitch_until: 0.0,
+            ear_twitch_next: 1.2,
+            ear_twitch_impulse: (0.0, 0.0),
+            ear_bend_impulse: (0.0, 0.0),
+            tentacles: build_tentacles(),
             random: seed.max(1),
             accumulated: 0.0,
             push_interval_s: REFRESH_INTERVAL.as_secs_f32(),
             last_visible: None,
         };
-        stage.init_weather(WeatherKind::Clear, false);
         stage.pick_mode(false);
         stage
     }
@@ -689,108 +419,19 @@ impl AvatarStage {
         (self.roll() % 1000) as f32 / 1000.0
     }
 
-    fn trigger_transition(&mut self) {
-        let kind = match self.roll() % 2 {
-            0 => TransitionKind::ScanlineWipe,
-            _ => TransitionKind::BlockDissolve,
-        };
-        let duration = match kind {
-            TransitionKind::ScanlineWipe => 0.72,
-            TransitionKind::BlockDissolve => 0.64,
-        };
-        self.transition = Some((kind, 0.0, duration));
-    }
-
-    fn init_weather(&mut self, kind: WeatherKind, with_transition: bool) {
-        self.weather = kind;
-        self.weather_time = 0.0;
-        self.weather_duration = match kind {
-            WeatherKind::Clear => 14.0 + self.roll_f32() * 6.0,
-            WeatherKind::Rain => 15.0 + self.roll_f32() * 6.0,
-            WeatherKind::Snow => 16.0 + self.roll_f32() * 6.0,
-            WeatherKind::Signal => 10.0 + self.roll_f32() * 4.0,
-        };
-        // Normalized `[0.0, 1.0]` particle coordinates adapt seamlessly to any canvas size.
-        for i in 0..PARTICLE_COUNT {
-            let rx = self.roll_f32();
-            let ry = self.roll_f32();
-            let rphase = self.roll_f32() * std::f32::consts::TAU;
-            let depth = 0.25 + 0.75 * self.roll_f32();
-            let (vx, vy) = match kind {
-                WeatherKind::Rain => (-0.22 - depth * 0.14, 0.85 + depth * 0.55),
-                WeatherKind::Snow => (-0.04 - depth * 0.03, 0.14 + depth * 0.11),
-                WeatherKind::Clear => (0.045 + depth * 0.03, -0.03 + (rx - 0.5) * 0.03),
-                WeatherKind::Signal => (0.0, -0.32 - depth * 0.26),
-            };
-            self.particles[i] = WeatherParticle {
-                x: rx,
-                y: ry,
-                vx,
-                vy,
-                phase: rphase,
-                depth,
-            };
-        }
-        if with_transition {
-            self.trigger_transition();
-        }
-    }
-
-    fn pick_next_weather(&mut self) {
-        const WEATHERS: &[WeatherKind] = &[
-            WeatherKind::Clear,
-            WeatherKind::Rain,
-            WeatherKind::Snow,
-            WeatherKind::Signal,
-        ];
-        let mut next = WEATHERS[(self.roll() as usize) % WEATHERS.len()];
-        if next == self.weather {
-            let idx = WEATHERS.iter().position(|&k| k == next).unwrap_or(0);
-            next = WEATHERS[(idx + 1) % WEATHERS.len()];
-        }
-        self.init_weather(next, true);
-    }
-
-    fn step_weather(&mut self, dt: f32) {
-        self.weather_time += dt;
-        if self.weather_time >= self.weather_duration {
-            self.pick_next_weather();
-        }
-        if let Some((kind, elapsed, duration)) = self.transition {
-            let next_t = elapsed + dt;
-            if next_t >= duration {
-                self.transition = None;
-            } else {
-                self.transition = Some((kind, next_t, duration));
-            }
-        }
-        let clock = self.clock;
-        for p in &mut self.particles {
-            let sway = match self.weather {
-                WeatherKind::Snow => (clock * 1.6 + p.phase).sin() * 0.07,
-                WeatherKind::Clear => (clock * 0.8 + p.phase).sin() * 0.03,
-                _ => 0.0,
-            };
-            p.x = (p.x + (p.vx + sway) * dt).rem_euclid(1.0);
-            p.y = (p.y + p.vy * dt).rem_euclid(1.0);
-        }
-    }
-
     fn pick_mode(&mut self, music: bool) {
-        // Realistic human idle & mood choreography: grounded stillness, natural
-        // breathing, intentional glances, poised holds, and occasional gestures.
         const HAPPY_IDLE_POOL: &[MotionMode] = &[
             MotionMode::CalmIdle,
             MotionMode::WarmNod,
             MotionMode::CuriousTilt,
             MotionMode::GlanceAndHold,
-            MotionMode::SoftHairFlick,
+            MotionMode::PlayfulShake,
             MotionMode::ContentSigh,
         ];
         const HAPPY_MUSIC_POOL: &[MotionMode] = &[
             MotionMode::MusicGroove,
             MotionMode::WarmNod,
-            MotionMode::SoftHairFlick,
+            MotionMode::PlayfulShake,
             MotionMode::CuriousTilt,
         ];
         const SHY_POOL: &[MotionMode] = &[
@@ -806,7 +447,7 @@ impl AvatarStage {
         const MUSIC_POOL: &[MotionMode] = &[
             MotionMode::MusicGroove,
             MotionMode::WarmNod,
-            MotionMode::SoftHairFlick,
+            MotionMode::PlayfulShake,
             MotionMode::GlanceAndHold,
         ];
         const NATURAL_POOL: &[MotionMode] = &[
@@ -814,7 +455,7 @@ impl AvatarStage {
             MotionMode::GlanceAndHold,
             MotionMode::CuriousTilt,
             MotionMode::WarmNod,
-            MotionMode::SoftHairFlick,
+            MotionMode::PlayfulShake,
             MotionMode::ContentSigh,
             MotionMode::ShyGlance,
         ];
@@ -842,7 +483,7 @@ impl AvatarStage {
             MotionMode::GlanceAndHold => 5.0,
             MotionMode::CuriousTilt => 4.8,
             MotionMode::WarmNod => 4.4,
-            MotionMode::SoftHairFlick => 4.6,
+            MotionMode::PlayfulShake => 4.6,
             MotionMode::ContentSigh => 5.0,
             MotionMode::ShyGlance => 5.4,
             MotionMode::SleepyDoze => 6.4,
@@ -855,78 +496,63 @@ impl AvatarStage {
         self.mode_time += STEP;
         let music_mode = matches!(
             self.mode,
-            MotionMode::MusicGroove | MotionMode::WarmNod | MotionMode::SoftHairFlick
+            MotionMode::MusicGroove | MotionMode::WarmNod | MotionMode::PlayfulShake
         );
         if self.mode_time >= self.mode_duration
             || (music && self.mood == PetMood::Natural && !music_mode)
         {
             self.pick_mode(music);
-            // Occasional light scanline/halftone transition on act shifts.
-            if self.transition.is_none() && (self.roll() % 3 == 0) {
-                self.trigger_transition();
-            }
         }
-        self.step_weather(STEP);
 
-        // Keyframe pose tracks with real human timing (anticipation, ease, hold, settle).
         const GLANCE_KEYS: &[KeyPose] = &[
-            KeyPose { t: 0.0, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, shoulder: 0.0, wind_x: 0.0 },
-            KeyPose { t: 0.85, lean_x: 0.5, lean_y: -0.1, yaw: 0.36, pitch: -0.04, roll: 0.07, shoulder: 0.0, wind_x: -6.0 },
-            KeyPose { t: 3.1, lean_x: 0.5, lean_y: -0.1, yaw: 0.34, pitch: -0.03, roll: 0.06, shoulder: 0.0, wind_x: 4.0 },
-            KeyPose { t: 4.1, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, shoulder: 0.0, wind_x: 5.0 },
-            KeyPose { t: 5.0, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, shoulder: 0.0, wind_x: 0.0 },
+            KeyPose { t: 0.0, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, squash: 0.0, flow_x: 0.0 },
+            KeyPose { t: 0.85, lean_x: 0.5, lean_y: -0.1, yaw: 0.36, pitch: -0.04, roll: 0.07, squash: -0.03, flow_x: -6.0 },
+            KeyPose { t: 3.1, lean_x: 0.5, lean_y: -0.1, yaw: 0.34, pitch: -0.03, roll: 0.06, squash: 0.0, flow_x: 4.0 },
+            KeyPose { t: 4.1, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, squash: 0.02, flow_x: 5.0 },
+            KeyPose { t: 5.0, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, squash: 0.0, flow_x: 0.0 },
         ];
         const CURIOUS_TILT_KEYS: &[KeyPose] = &[
-            KeyPose { t: 0.0, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, shoulder: 0.0, wind_x: 0.0 },
-            KeyPose { t: 0.9, lean_x: 0.8, lean_y: 0.1, yaw: 0.14, pitch: -0.07, roll: 0.23, shoulder: 0.15, wind_x: -8.0 },
-            KeyPose { t: 3.2, lean_x: 0.8, lean_y: 0.1, yaw: 0.14, pitch: -0.06, roll: 0.22, shoulder: 0.15, wind_x: 5.0 },
-            KeyPose { t: 4.2, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, shoulder: 0.0, wind_x: 4.0 },
-            KeyPose { t: 4.8, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, shoulder: 0.0, wind_x: 0.0 },
+            KeyPose { t: 0.0, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, squash: 0.0, flow_x: 0.0 },
+            KeyPose { t: 0.9, lean_x: 0.8, lean_y: 0.1, yaw: 0.14, pitch: -0.07, roll: 0.22, squash: -0.04, flow_x: -8.0 },
+            KeyPose { t: 3.2, lean_x: 0.8, lean_y: 0.1, yaw: 0.14, pitch: -0.06, roll: 0.21, squash: -0.02, flow_x: 5.0 },
+            KeyPose { t: 4.2, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, squash: 0.02, flow_x: 4.0 },
+            KeyPose { t: 4.8, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, squash: 0.0, flow_x: 0.0 },
         ];
         const WARM_NOD_KEYS: &[KeyPose] = &[
-            KeyPose { t: 0.0, lean_x: 0.0, lean_y: 0.0, yaw: 0.08, pitch: -0.03, roll: 0.05, shoulder: 0.0, wind_x: 0.0 },
-            KeyPose { t: 0.42, lean_x: 0.0, lean_y: 0.45, yaw: 0.08, pitch: 0.22, roll: 0.05, shoulder: 0.12, wind_x: 0.0 },
-            KeyPose { t: 0.92, lean_x: 0.0, lean_y: -0.15, yaw: 0.08, pitch: -0.05, roll: 0.06, shoulder: -0.08, wind_x: 3.0 },
-            KeyPose { t: 1.32, lean_x: 0.0, lean_y: 0.32, yaw: 0.08, pitch: 0.16, roll: 0.05, shoulder: 0.08, wind_x: 0.0 },
-            KeyPose { t: 1.85, lean_x: 0.0, lean_y: -0.1, yaw: 0.10, pitch: -0.03, roll: 0.08, shoulder: -0.05, wind_x: 4.0 },
-            KeyPose { t: 4.4, lean_x: 0.0, lean_y: -0.05, yaw: 0.08, pitch: -0.02, roll: 0.06, shoulder: 0.0, wind_x: 2.0 },
+            KeyPose { t: 0.0, lean_x: 0.0, lean_y: 0.0, yaw: 0.08, pitch: -0.03, roll: 0.05, squash: 0.0, flow_x: 0.0 },
+            KeyPose { t: 0.42, lean_x: 0.0, lean_y: 0.45, yaw: 0.08, pitch: 0.22, roll: 0.05, squash: 0.08, flow_x: 0.0 },
+            KeyPose { t: 0.92, lean_x: 0.0, lean_y: -0.15, yaw: 0.08, pitch: -0.05, roll: 0.06, squash: -0.05, flow_x: 3.0 },
+            KeyPose { t: 1.32, lean_x: 0.0, lean_y: 0.32, yaw: 0.08, pitch: 0.16, roll: 0.05, squash: 0.06, flow_x: 0.0 },
+            KeyPose { t: 1.85, lean_x: 0.0, lean_y: -0.1, yaw: 0.10, pitch: -0.03, roll: 0.08, squash: -0.02, flow_x: 4.0 },
+            KeyPose { t: 4.4, lean_x: 0.0, lean_y: -0.05, yaw: 0.08, pitch: -0.02, roll: 0.06, squash: 0.0, flow_x: 2.0 },
         ];
-        const HAIR_FLICK_KEYS: &[KeyPose] = &[
-            KeyPose { t: 0.0, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, shoulder: 0.0, wind_x: 0.0 },
-            // Subtle anticipation
-            KeyPose { t: 0.65, lean_x: -0.5, lean_y: 0.2, yaw: -0.18, pitch: 0.08, roll: -0.10, shoulder: 0.1, wind_x: -5.0 },
-            // One clean flick
-            KeyPose { t: 1.25, lean_x: 0.9, lean_y: -0.35, yaw: 0.28, pitch: -0.10, roll: 0.18, shoulder: -0.18, wind_x: 28.0 },
-            // Smooth settle into calm pose while Verlet hair finishes swinging
-            KeyPose { t: 2.2, lean_x: 0.35, lean_y: -0.1, yaw: 0.16, pitch: -0.04, roll: 0.09, shoulder: -0.05, wind_x: 6.0 },
-            KeyPose { t: 4.6, lean_x: 0.15, lean_y: 0.0, yaw: 0.08, pitch: 0.0, roll: 0.04, shoulder: 0.0, wind_x: 2.0 },
+        const PLAYFUL_SHAKE_KEYS: &[KeyPose] = &[
+            KeyPose { t: 0.0, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, squash: 0.0, flow_x: 0.0 },
+            KeyPose { t: 0.65, lean_x: -0.5, lean_y: 0.2, yaw: -0.18, pitch: 0.08, roll: -0.10, squash: 0.06, flow_x: -5.0 },
+            KeyPose { t: 1.25, lean_x: 0.9, lean_y: -0.35, yaw: 0.28, pitch: -0.10, roll: 0.18, squash: -0.08, flow_x: 26.0 },
+            KeyPose { t: 2.2, lean_x: 0.35, lean_y: -0.1, yaw: 0.16, pitch: -0.04, roll: 0.09, squash: 0.03, flow_x: 6.0 },
+            KeyPose { t: 4.6, lean_x: 0.15, lean_y: 0.0, yaw: 0.08, pitch: 0.0, roll: 0.04, squash: 0.0, flow_x: 2.0 },
         ];
         const CONTENT_SIGH_KEYS: &[KeyPose] = &[
-            KeyPose { t: 0.0, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, shoulder: 0.0, wind_x: 0.0 },
-            // Deep inhale: shoulders rise gently, chin lifts slightly
-            KeyPose { t: 1.5, lean_x: 0.0, lean_y: -0.65, yaw: 0.05, pitch: -0.15, roll: 0.05, shoulder: -0.85, wind_x: 5.0 },
-            KeyPose { t: 2.0, lean_x: 0.0, lean_y: -0.60, yaw: 0.05, pitch: -0.14, roll: 0.06, shoulder: -0.80, wind_x: 4.0 },
-            // Relaxed exhale & settle
-            KeyPose { t: 3.3, lean_x: 0.2, lean_y: 0.35, yaw: 0.08, pitch: 0.06, roll: 0.09, shoulder: 0.30, wind_x: 2.0 },
-            KeyPose { t: 5.0, lean_x: 0.0, lean_y: 0.05, yaw: 0.04, pitch: 0.02, roll: 0.04, shoulder: 0.05, wind_x: 0.0 },
+            KeyPose { t: 0.0, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, squash: 0.0, flow_x: 0.0 },
+            KeyPose { t: 1.5, lean_x: 0.0, lean_y: -0.55, yaw: 0.05, pitch: -0.14, roll: 0.05, squash: -0.09, flow_x: 5.0 },
+            KeyPose { t: 2.0, lean_x: 0.0, lean_y: -0.50, yaw: 0.05, pitch: -0.13, roll: 0.06, squash: -0.08, flow_x: 4.0 },
+            KeyPose { t: 3.3, lean_x: 0.2, lean_y: 0.35, yaw: 0.08, pitch: 0.06, roll: 0.09, squash: 0.08, flow_x: 2.0 },
+            KeyPose { t: 5.0, lean_x: 0.0, lean_y: 0.05, yaw: 0.04, pitch: 0.02, roll: 0.04, squash: 0.01, flow_x: 0.0 },
         ];
         const SHY_GLANCE_KEYS: &[KeyPose] = &[
-            KeyPose { t: 0.0, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, shoulder: 0.0, wind_x: 0.0 },
-            KeyPose { t: 1.0, lean_x: -0.6, lean_y: 0.65, yaw: -0.32, pitch: 0.20, roll: -0.14, shoulder: -0.55, wind_x: 3.0 },
-            KeyPose { t: 3.1, lean_x: -0.6, lean_y: 0.68, yaw: -0.30, pitch: 0.21, roll: -0.14, shoulder: -0.50, wind_x: 2.0 },
-            // Quick shy peek back toward camera
-            KeyPose { t: 4.1, lean_x: -0.2, lean_y: 0.40, yaw: -0.06, pitch: 0.12, roll: -0.08, shoulder: -0.30, wind_x: 0.0 },
-            KeyPose { t: 5.4, lean_x: -0.1, lean_y: 0.20, yaw: -0.04, pitch: 0.06, roll: -0.04, shoulder: -0.15, wind_x: 0.0 },
+            KeyPose { t: 0.0, lean_x: 0.0, lean_y: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, squash: 0.0, flow_x: 0.0 },
+            KeyPose { t: 1.0, lean_x: -0.6, lean_y: 0.55, yaw: -0.32, pitch: 0.18, roll: -0.14, squash: 0.07, flow_x: 3.0 },
+            KeyPose { t: 3.1, lean_x: -0.6, lean_y: 0.58, yaw: -0.30, pitch: 0.19, roll: -0.14, squash: 0.06, flow_x: 2.0 },
+            KeyPose { t: 4.1, lean_x: -0.2, lean_y: 0.30, yaw: -0.06, pitch: 0.10, roll: -0.08, squash: 0.03, flow_x: 0.0 },
+            KeyPose { t: 5.4, lean_x: -0.1, lean_y: 0.15, yaw: -0.04, pitch: 0.05, roll: -0.04, squash: 0.01, flow_x: 0.0 },
         ];
         const SLEEPY_DOZE_KEYS: &[KeyPose] = &[
-            KeyPose { t: 0.0, lean_x: 0.0, lean_y: 0.2, yaw: 0.04, pitch: 0.08, roll: 0.05, shoulder: 0.1, wind_x: 0.0 },
-            // Gradual heavy-headed droop
-            KeyPose { t: 3.4, lean_x: 0.35, lean_y: 1.45, yaw: 0.12, pitch: 0.34, roll: 0.20, shoulder: 0.35, wind_x: 0.0 },
-            // Realistic sudden reflex catch
-            KeyPose { t: 3.78, lean_x: -0.1, lean_y: -0.35, yaw: -0.02, pitch: -0.08, roll: -0.02, shoulder: -0.25, wind_x: -6.0 },
-            // Groggy pause then start drooping again
-            KeyPose { t: 4.7, lean_x: 0.0, lean_y: 0.15, yaw: 0.02, pitch: 0.06, roll: 0.04, shoulder: 0.05, wind_x: 0.0 },
-            KeyPose { t: 6.4, lean_x: 0.2, lean_y: 0.85, yaw: 0.08, pitch: 0.20, roll: 0.12, shoulder: 0.20, wind_x: 0.0 },
+            KeyPose { t: 0.0, lean_x: 0.0, lean_y: 0.2, yaw: 0.04, pitch: 0.08, roll: 0.05, squash: 0.02, flow_x: 0.0 },
+            KeyPose { t: 3.4, lean_x: 0.35, lean_y: 1.30, yaw: 0.12, pitch: 0.30, roll: 0.18, squash: 0.09, flow_x: 0.0 },
+            KeyPose { t: 3.78, lean_x: -0.1, lean_y: -0.35, yaw: -0.02, pitch: -0.08, roll: -0.02, squash: -0.08, flow_x: -6.0 },
+            KeyPose { t: 4.7, lean_x: 0.0, lean_y: 0.15, yaw: 0.02, pitch: 0.06, roll: 0.04, squash: 0.01, flow_x: 0.0 },
+            KeyPose { t: 6.4, lean_x: 0.2, lean_y: 0.75, yaw: 0.08, pitch: 0.18, roll: 0.11, squash: 0.06, flow_x: 0.0 },
         ];
 
         let pose = match self.mode {
@@ -937,18 +563,19 @@ impl AvatarStage {
                 yaw: (self.clock * 0.28).sin() * 0.08,
                 pitch: (self.clock * 0.22).cos() * 0.03,
                 roll: (self.clock * 0.24).sin() * 0.04,
-                shoulder: 0.0,
-                wind_x: 0.0,
+                squash: 0.0,
+                flow_x: 0.0,
             },
             MotionMode::GlanceAndHold => eval_track(self.mode_time, GLANCE_KEYS, self.mode_side),
             MotionMode::CuriousTilt => eval_track(self.mode_time, CURIOUS_TILT_KEYS, self.mode_side),
             MotionMode::WarmNod => eval_track(self.mode_time, WARM_NOD_KEYS, self.mode_side),
-            MotionMode::SoftHairFlick => eval_track(self.mode_time, HAIR_FLICK_KEYS, self.mode_side),
+            MotionMode::PlayfulShake => {
+                eval_track(self.mode_time, PLAYFUL_SHAKE_KEYS, self.mode_side)
+            }
             MotionMode::ContentSigh => eval_track(self.mode_time, CONTENT_SIGH_KEYS, self.mode_side),
             MotionMode::ShyGlance => eval_track(self.mode_time, SHY_GLANCE_KEYS, self.mode_side),
             MotionMode::SleepyDoze => eval_track(self.mode_time, SLEEPY_DOZE_KEYS, self.mode_side),
             MotionMode::MusicGroove => {
-                // Downbeat-accented realistic musical nod + gentle shoulder groove.
                 let phase = (self.mode_time % 0.92) / 0.92;
                 let downbeat = if phase < 0.28 {
                     smoothstep5(phase / 0.28)
@@ -958,72 +585,236 @@ impl AvatarStage {
                 let bar = (self.mode_time * std::f32::consts::TAU / 3.68).sin();
                 KeyPose {
                     t: self.mode_time,
-                    lean_x: bar * 1.15,
-                    lean_y: downbeat * 0.75 - 0.15,
+                    lean_x: bar * 1.10,
+                    lean_y: downbeat * 0.70 - 0.15,
                     yaw: bar * 0.18,
-                    pitch: -0.04 + downbeat * 0.19,
+                    pitch: -0.04 + downbeat * 0.18,
                     roll: bar * 0.13,
-                    shoulder: downbeat * 0.35 - 0.1,
-                    wind_x: -bar * 10.0,
+                    squash: downbeat * 0.10 - 0.04,
+                    flow_x: -bar * 10.0,
                 }
             }
         };
 
-        // Natural physiological breathing (~3.9s cycle): chest/shoulders lead, head follows subtly.
-        let breath_chest = (self.clock * std::f32::consts::TAU / 3.9).sin();
-        let breath_head = ((self.clock - 0.25) * std::f32::consts::TAU / 3.9).sin();
+        let breath = (self.clock * std::f32::consts::TAU / 3.8).sin();
+        let pivot_x = pose.roll.sin() * 1.6 + pose.yaw.sin() * 0.45;
+        let pivot_y = (1.0 - pose.roll.cos()) * 0.8 + pose.pitch.sin() * 0.65;
 
-        // Biomechanical neck-pivot coupling: rolling/pitching arcs the head around the neck base.
-        let neck_arc_x = pose.roll.sin() * 2.1 + pose.yaw.sin() * 0.55;
-        let neck_arc_y = (1.0 - pose.roll.cos()) * 1.1 + pose.pitch.sin() * 0.85;
+        self.head_x.step(pose.lean_x + pivot_x, STEP);
+        self.head_y.step(pose.lean_y + pivot_y - breath * 0.22, STEP);
+        self.head_yaw.step(pose.yaw, STEP);
+        self.head_pitch.step(pose.pitch - breath * 0.02, STEP);
+        self.head_roll.step(pose.roll, STEP);
+        self.body_squash.step(pose.squash + breath * 0.035, STEP);
 
-        let tx = pose.lean_x + neck_arc_x;
-        let ty = pose.lean_y + neck_arc_y - breath_head * 0.24;
-        let tyaw = pose.yaw;
-        let tpitch = pose.pitch - breath_head * 0.025;
-        let troll = pose.roll;
-        let tshoulder = pose.shoulder - breath_chest * 0.30;
+        // --- Independent Lively 3D Cat / Bunny Ear Kinematics & Twitches -----
+        if self.preset == AvatarPreset::Bunny {
+            if self.clock >= self.ear_twitch_next {
+                let pattern = self.roll() % 5;
+                let fold_amp = 0.82 + self.roll_f32() * 0.16;
+                // Spontaneous single-ear mid-joint fold (`折耳`) or quick asymmetric ear flick
+                self.ear_bend_impulse = match pattern {
+                    0 | 1 => (fold_amp, 0.0),
+                    2 | 3 => (0.0, fold_amp),
+                    _ => (fold_amp * 0.65, fold_amp * 0.25),
+                };
+                self.ear_twitch_impulse = match pattern {
+                    0 | 1 => (0.03, 0.0),
+                    2 | 3 => (0.0, 0.03),
+                    _ => (-0.04, 0.04),
+                };
+                self.ear_twitch_until = self.clock + 0.55 + self.roll_f32() * 0.65;
+                self.ear_twitch_next = self.clock + 1.9 + self.roll_f32() * 2.4;
+            }
+            let ((tw_l, tw_r), (bw_l, bw_r)) = if self.clock < self.ear_twitch_until {
+                (self.ear_twitch_impulse, self.ear_bend_impulse)
+            } else {
+                ((0.0, 0.0), (0.0, 0.0))
+            };
 
-        // Gentle organic ambient breeze coupled with current weather.
-        let weather_wind = match self.weather {
-            WeatherKind::Rain => -12.0 + (self.clock * 2.1).sin() * 5.0,
-            WeatherKind::Snow => -4.0 + (self.clock * 0.7).sin() * 3.0,
-            WeatherKind::Signal => (self.clock * 1.3).sin() * 5.5,
-            WeatherKind::Clear => 0.0,
-        };
-        let ambient_breeze =
-            (self.clock * 0.65).sin() * 6.5 + (self.clock * 1.45 + 1.1).sin() * 3.5 + weather_wind;
-        let wind = Vec3::new(
-            ambient_breeze + pose.wind_x,
-            -1.0 + (self.clock * 0.9).cos() * 1.2,
-            (self.clock * 0.5).cos() * 2.5,
-        );
+            let (mut droop_l, mut droop_r, mut bend_l, mut bend_r): (f32, f32, f32, f32) =
+                match self.mood {
+                PetMood::Shy => (0.86, 0.86, 0.0, 0.0),
+                PetMood::Sleepy => (1.00, 1.00, 0.0, 0.0),
+                PetMood::Happy => (0.07, 0.07, 0.14, 0.14),
+                PetMood::Natural => (0.00, 0.00, 0.0, 0.0),
+            };
 
-        self.head_x.step(tx, STEP);
-        self.head_y.step(ty, STEP);
-        self.head_yaw.step(tyaw, STEP);
-        self.head_pitch.step(tpitch, STEP);
-        self.head_roll.step(troll, STEP);
-        self.shoulder_lift.step(tshoulder, STEP);
+            match self.mode {
+                MotionMode::CuriousTilt => {
+                    // Classic 1-Ear Fold: tilted side folds halfway over while other ear stands tall!
+                    if self.mode_side > 0.0 {
+                        droop_l = 0.0;
+                        bend_l = 0.0;
+                        droop_r = droop_r.max(0.02);
+                        bend_r = 0.95;
+                    } else {
+                        droop_r = 0.0;
+                        bend_r = 0.0;
+                        droop_l = droop_l.max(0.02);
+                        bend_l = 0.95;
+                    }
+                }
+                MotionMode::GlanceAndHold if (0.7..=3.5).contains(&self.mode_time) => {
+                    if self.mode_side > 0.0 {
+                        bend_r = bend_r.max(0.88);
+                    } else {
+                        bend_l = bend_l.max(0.88);
+                    }
+                }
+                MotionMode::MusicGroove | MotionMode::WarmNod => {
+                    let wave = (self.clock * 6.2).sin();
+                    droop_l = (droop_l + wave.max(0.0) * 0.16).min(0.45);
+                    droop_r = (droop_r + (-wave).max(0.0) * 0.16).min(0.45);
+                    bend_l = (bend_l + wave.max(0.0) * 0.62).clamp(0.0, 0.85);
+                    bend_r = (bend_r + (-wave).max(0.0) * 0.62).clamp(0.0, 0.85);
+                }
+                MotionMode::PlayfulShake => {
+                    let whip = (self.mode_time * 8.6).sin() * (-self.mode_time * 0.65).exp();
+                    bend_l = (bend_l + whip.max(0.0) * 0.82).clamp(0.0, 0.95);
+                    bend_r = (bend_r + (-whip).max(0.0) * 0.82).clamp(0.0, 0.95);
+                    droop_l += whip.max(0.0) * 0.18;
+                    droop_r += (-whip).max(0.0) * 0.18;
+                }
+                MotionMode::ShyGlance => {
+                    droop_l = droop_l.max(0.86);
+                    droop_r = droop_r.max(0.86);
+                    if (3.4..=4.7).contains(&self.mode_time) {
+                        // Shy 1-ear peek: lift one ear halfway up with a cute bent tip!
+                        if self.mode_side >= 0.0 {
+                            droop_r = 0.08;
+                            bend_r = 0.82;
+                        } else {
+                            droop_l = 0.08;
+                            bend_l = 0.82;
+                        }
+                    }
+                }
+                MotionMode::SleepyDoze => {
+                    if (3.68..=4.18).contains(&self.mode_time) {
+                        // Startled wake-catch: one ear snaps upright, one half-folded!
+                        droop_l = 0.02;
+                        droop_r = 0.06;
+                        bend_l = 0.0;
+                        bend_r = 0.85;
+                    } else {
+                        droop_l = droop_l.max(0.98);
+                        droop_r = droop_r.max(0.98);
+                    }
+                }
+                MotionMode::ContentSigh => {
+                    if (1.2..=2.7).contains(&self.mode_time) {
+                        droop_l = droop_l.max(0.82);
+                        droop_r = droop_r.max(0.82);
+                    }
+                }
+                MotionMode::CalmIdle | MotionMode::GlanceAndHold => {
+                    droop_l += (self.clock * 1.1).sin() * 0.025;
+                    droop_r += (self.clock * 1.3 + 1.4).sin() * 0.025;
+                }
+            }
 
+            let roll_inertia = (-self.head_roll.vel * 0.15 - self.head_x.vel * 0.03).clamp(-0.22, 0.22);
+            let vert_whip = (-self.head_y.vel * 0.08).clamp(-0.20, 0.30);
+            self.ear_left
+                .step((droop_l + tw_l + roll_inertia * 0.5).clamp(-0.06, 1.02), STEP);
+            self.ear_right
+                .step((droop_r + tw_r - roll_inertia * 0.5).clamp(-0.06, 1.02), STEP);
+            self.ear_bend_left
+                .step((bend_l + bw_l + vert_whip + roll_inertia).clamp(-0.15, 1.0), STEP);
+            self.ear_bend_right
+                .step((bend_r + bw_r + vert_whip - roll_inertia).clamp(-0.15, 1.0), STEP);
+        } else {
+            if self.clock >= self.ear_twitch_next {
+                // Spontaneous feline ear flick: left ear, right ear, or quick asymmetric pair!
+                let pattern = self.roll() % 5;
+                let amp = 0.52 + self.roll_f32() * 0.24;
+                self.ear_twitch_impulse = match pattern {
+                    0 | 1 => (amp, -0.06),
+                    2 | 3 => (-0.06, amp),
+                    _ => (amp * 0.85, -amp * 0.30),
+                };
+                self.ear_twitch_until = self.clock + 0.22 + self.roll_f32() * 0.14;
+                self.ear_twitch_next = self.clock + 1.6 + self.roll_f32() * 2.4;
+            }
+            let (tw_l, tw_r) = if self.clock < self.ear_twitch_until {
+                self.ear_twitch_impulse
+            } else {
+                (0.0, 0.0)
+            };
+
+            let (mut base_l, mut base_r) = match self.mood {
+                PetMood::Shy => (0.70, 0.70), // Airplane ears (`飞机耳`)
+                PetMood::Sleepy => (0.66, 0.66),
+                PetMood::Happy => (-0.14, -0.14),
+                PetMood::Natural => (-0.10, -0.10),
+            };
+
+            match self.mode {
+                MotionMode::CuriousTilt => {
+                    if self.mode_side > 0.0 {
+                        base_l -= 0.12;
+                        base_r += 0.22;
+                    } else {
+                        base_r -= 0.12;
+                        base_l += 0.22;
+                    }
+                }
+                MotionMode::MusicGroove | MotionMode::WarmNod => {
+                    let bop = (self.clock * 6.8).sin() * 0.24;
+                    base_l += bop;
+                    base_r -= bop;
+                }
+                MotionMode::PlayfulShake => {
+                    let shake = (self.mode_time * 9.5).sin() * (-self.mode_time * 0.7).exp() * 0.45;
+                    base_l += shake;
+                    base_r -= shake;
+                }
+                MotionMode::ShyGlance => {
+                    base_l = base_l.max(0.64);
+                    base_r = base_r.max(0.64);
+                    if (3.8..=4.6).contains(&self.mode_time) {
+                        base_r -= 0.35;
+                    }
+                }
+                MotionMode::SleepyDoze => {
+                    if (3.68..=4.15).contains(&self.mode_time) {
+                        base_l = -0.18;
+                        base_r = -0.18;
+                    } else {
+                        base_l = base_l.max(0.62);
+                        base_r = base_r.max(0.62);
+                    }
+                }
+                MotionMode::ContentSigh => {
+                    if (1.3..=2.6).contains(&self.mode_time) {
+                        base_l += 0.32;
+                        base_r += 0.32;
+                    }
+                }
+                MotionMode::CalmIdle | MotionMode::GlanceAndHold => {
+                    base_l += (self.clock * 1.15).sin() * 0.05;
+                    base_r += (self.clock * 1.35 + 1.4).sin() * 0.05;
+                }
+            }
+
+            let inertia = (-self.head_roll.vel * 0.16 - self.head_x.vel * 0.035).clamp(-0.35, 0.35);
+            let target_l = (base_l + tw_l + inertia).clamp(-0.26, 0.84);
+            let target_r = (base_r + tw_r - inertia).clamp(-0.26, 0.84);
+            self.ear_left.step(target_l, STEP);
+            self.ear_right.step(target_r, STEP);
+        }
+
+        // Step 3D Verlet octopus tentacles.
         let center = Vec3::new(self.head_x.pos, self.head_y.pos, 0.0);
         let rot = Rot3::from_euler(self.head_yaw.pos, self.head_pitch.pos, self.head_roll.pos);
-        let (gravity, stiff_scale, wind_damp) = match self.preset {
-            AvatarPreset::Female => (30.0, 1.0, 1.0),
-            // Structured short hair: holds clean silhouette with subtle springiness.
-            AvatarPreset::Male => (5.5, 4.4, 0.26),
-        };
-        for strand in &mut self.strands {
-            strand.step(
-                center,
-                rot,
-                wind,
-                gravity,
-                stiff_scale,
-                wind_damp,
-                self.clock,
-                STEP,
-            );
+        let flow = Vec3::new(
+            (self.clock * 0.7).sin() * 5.5 + pose.flow_x,
+            (self.clock * 0.9).cos() * 1.5,
+            (self.clock * 0.5).cos() * 2.0,
+        );
+        for tent in &mut self.tentacles {
+            tent.step(center, rot, flow, self.clock, STEP);
         }
     }
 
@@ -1059,586 +850,537 @@ impl AvatarStage {
             self.tick(music);
         }
 
-        Some(self.rasterize(cols, rows))
+        Some(self.rasterize_sketch(cols, rows, music))
     }
 
-    fn rasterize(&self, cols: usize, rows: usize) -> String {
+    /// Evaluates the current 3D cartoon creature (`Octopus` or `Catgirl`) as a
+    /// continuous 2D signed distance field (`d <= 0.0` inside) in subpixel coordinates.
+    fn evaluate_creature_sdf(
+        &self,
+        cols: usize,
+        rows: usize,
+        music: bool,
+    ) -> (Vec<f32>, CreatureFrame) {
         let w_px = cols * 2;
-        let h_px = rows * 4;
-        let n = w_px * h_px;
-        let mut luma = vec![0.0_f32; n];
-        let mut zbuf = vec![-1.0e6_f32; n];
+        let h_px = rows * 2;
+        let dx_s = 0.50_f32;
+        let dy_s = ROW_PITCH_EM * 0.5;
+        let s = ((rows as f32 / 7.4).min(cols as f32 / 15.0)).clamp(0.52, 1.15);
 
-        // Scale canonical 3D bust space to fill the full dynamic canvas cleanly.
-        let scale = (h_px as f32 / 21.0).min(w_px as f32 / 25.0).max(0.85);
-        let origin_x = w_px as f32 * 0.5;
-        let origin_y = h_px as f32 * 0.44;
+        let yaw = self.head_yaw.pos;
+        let pitch = self.head_pitch.pos;
+        let roll = self.head_roll.pos;
+        let (sr, cr) = roll.sin_cos();
 
-        let head_center = Vec3::new(self.head_x.pos, self.head_y.pos, 0.0);
-        let rot = Rot3::from_euler(self.head_yaw.pos, self.head_pitch.pos, self.head_roll.pos);
-        let shoulder_x = self.head_x.pos * 0.28;
-        let shoulder_y = (h_px as f32 - origin_y) / scale + 1.0 + self.shoulder_lift.pos;
-        let neck_x = head_center.x * 0.55 + shoulder_x * 0.45;
-        let hair_shear =
-            (-self.head_x.vel * 0.05 - self.head_roll.pos * 0.75).clamp(-0.65, 0.65);
+        let squash =
+            (self.body_squash.pos - self.head_y.vel * 0.02).clamp(-0.13, 0.13);
+        let sx_scale = (1.0 + squash * 0.48) * s;
+        let sy_scale = (1.0 - squash * 0.38) * s;
 
-        // 3-point studio lighting (+X right, +Y down, +Z toward camera).
-        let key_light = Vec3::new(-0.52, -0.58, 0.63).norm();
-        let rim_light = Vec3::new(0.76, -0.32, -0.56).norm();
-        let view_dir = Vec3::new(0.0, 0.0, 1.0);
-        let half_key = key_light.add(view_dir).norm();
+        let canvas_cx = w_px as f32 * 0.5 * dx_s;
+        let cx0 = canvas_cx + (self.head_x.pos * 0.28 + yaw * 0.42) * s;
+        let bunny_avg_droop = 0.5 * (self.ear_left.pos.max(0.0) + self.ear_right.pos.max(0.0));
+        let cy_ratio = match self.preset {
+            AvatarPreset::Octopus => 0.42,
+            // Lower head center gives the large dynamic cat ears full headroom on top!
+            AvatarPreset::Cat => 0.61,
+            // Peeking mochi bunny: low head leaves a huge upper stage for long tall/folded ears,
+            // gliding slightly higher as lop-ears droop down the sides!
+            AvatarPreset::Bunny => {
+                let peek_boost = if music || self.mood == PetMood::Happy {
+                    -0.04
+                } else {
+                    0.0
+                };
+                0.94 - 0.14 * bunny_avg_droop + peek_boost
+            }
+        };
+        let cy0 = h_px as f32 * cy_ratio * dy_s + (self.head_y.pos * 0.22 + pitch * 0.22) * s;
 
-        // 2x2 sub-pixel supersampling offsets for clean AA into ordered dithering.
-        const SS_OFFSETS: [(f32, f32); 4] =
-            [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
+        let mut sdf = vec![10.0_f32; w_px * h_px];
 
+        match self.preset {
+            AvatarPreset::Octopus => {
+                const TENT_ANCHORS: [f32; 4] = [-3.05, -1.05, 1.05, 3.05];
+                let swim_speed = if music || self.mood == PetMood::Happy {
+                    3.2
+                } else if self.mood == PetMood::Sleepy {
+                    1.1
+                } else {
+                    1.9
+                };
+                let phase = self.clock * swim_speed;
+                let mut tent_curves = [([0.0_f32; 3], [0.0_f32; 3]); 4];
+                for (ti, &ax) in TENT_ANCHORS.iter().enumerate() {
+                    let sgn = if ax < 0.0 { -1.0 } else { 1.0 };
+                    let outer = ax.abs() > 2.0;
+                    let tent = &self.tentacles[ti];
+                    let verlet_lag = ((tent.nodes[TENTACLE_NODES - 1].x - tent.nodes[0].x) * 0.32)
+                        .clamp(-0.75, 0.75);
+                    let sway = (phase + ti as f32 * 1.35).sin() * 0.48 + verlet_lag;
+                    let bob = (phase * 1.1 + ti as f32 * 1.15).cos() * 0.20;
+
+                    let p0x = ax * 0.92;
+                    let p0y = 1.65;
+                    let p1x = ax * if outer { 1.08 } else { 1.02 } + sway * 0.45;
+                    let p1y = 2.95;
+                    let curl = sgn * if outer { 1.05 } else { 0.25 } + sway * 0.80;
+                    let p2x = ax + curl;
+                    let p2y = if outer { 3.85 } else { 4.05 } + bob;
+                    tent_curves[ti] = ([p0x, p1x, p2x], [p0y, p1y, p2y]);
+                }
+
+                for py in 0..h_px {
+                    let y = (py as f32 + 0.5) * dy_s;
+                    for px in 0..w_px {
+                        let x = (px as f32 + 0.5) * dx_s;
+                        let dx = x - cx0;
+                        let dy = y - cy0;
+                        let lx = (dx * cr + dy * sr) / sx_scale;
+                        let ly = (-dx * sr + dy * cr) / sy_scale;
+
+                        let bell_w = 4.35 + 0.35 * (ly / 2.5).clamp(-0.4, 0.9);
+                        let bell_h = 3.45;
+                        let d_dome = (((lx / bell_w).powi(2) + ((ly + 0.25) / bell_h).powi(2))
+                            .sqrt()
+                            - 1.0)
+                            * 3.6;
+                        let mut d_body = smax(d_dome, ly - 2.25, 0.65);
+
+                        for &(xs, ys) in &tent_curves {
+                            let mut best_dt = 10.0_f32;
+                            for step_u in 0..=5 {
+                                let u = step_u as f32 * 0.2;
+                                let iu = 1.0 - u;
+                                let bx = iu * iu * xs[0] + 2.0 * iu * u * xs[1] + u * u * xs[2];
+                                let by = iu * iu * ys[0] + 2.0 * iu * u * ys[1] + u * u * ys[2];
+                                let rad = 0.82 * (1.0 - 0.38 * u);
+                                let dist = ((lx - bx).powi(2) + (ly - by).powi(2)).sqrt() - rad;
+                                if dist < best_dt {
+                                    best_dt = dist;
+                                }
+                            }
+                            d_body = smin(d_body, best_dt, 0.42);
+                        }
+                        sdf[py * w_px + px] = d_body;
+                    }
+                }
+            }
+            AvatarPreset::Cat => {
+                // Pure head-only cartoon cat: plump mochi face + two large, lively 3D cat ears
+                // (zero body, zero tail, zero hands, zero whiskers, zero forehead clutter).
+                let head_rx = 4.65_f32;
+                let head_ry = 3.08_f32;
+                let mut ears = [(0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32); 2];
+                for (idx, (side, fold)) in
+                    [(-1.0_f32, self.ear_left.pos), (1.0_f32, self.ear_right.pos)]
+                        .into_iter()
+                        .enumerate()
+                {
+                    let foreshort = 1.0 - side * yaw * 0.14;
+                    let in_x = side * 1.35 * foreshort + yaw * 0.34;
+                    let in_y = -(head_ry - 0.42);
+                    let out_x = side * (head_rx - 0.22) * foreshort + yaw * 0.24;
+                    let out_y = -0.78;
+                    let mid_x = 0.5 * (in_x + out_x);
+                    let mid_y = 0.5 * (in_y + out_y);
+                    let ang = side * (0.28 + fold * 0.88);
+                    let ear_len = 4.00 * (1.0 - 0.08 * fold.abs());
+                    let tip_x = mid_x + ang.sin() * ear_len;
+                    let tip_y = mid_y - ang.cos() * ear_len;
+                    ears[idx] = (in_x, in_y, out_x, out_y, tip_x, tip_y);
+                }
+
+                for py in 0..h_px {
+                    let y = (py as f32 + 0.5) * dy_s;
+                    for px in 0..w_px {
+                        let x = (px as f32 + 0.5) * dx_s;
+                        let dx = x - cx0;
+                        let dy = y - cy0;
+                        let lx = (dx * cr + dy * sr) / sx_scale;
+                        let ly = (-dx * sr + dy * cr) / sy_scale;
+
+                        let cheek_w = head_rx + 0.24 * (-((ly - 0.62) / 1.35).powi(2)).exp();
+                        let ny = ly / head_ry;
+                        let exp_y = if ny > 0.0 { 2.55 } else { 2.0 };
+                        let r_norm =
+                            ((lx / cheek_w).powi(2) + ny.abs().powf(exp_y)).sqrt();
+                        let mut d = (r_norm - 1.0) * 3.2;
+
+                        for &(in_x, in_y, out_x, out_y, tip_x, tip_y) in &ears {
+                            let d_ear =
+                                sd_triangle(lx, ly, in_x, in_y, out_x, out_y, tip_x, tip_y) - 0.16;
+                            d = smin(d, d_ear, 0.24);
+                        }
+                        sdf[py * w_px + px] = d;
+                    }
+                }
+            }
+            AvatarPreset::Bunny => {
+                // Peeking round mochi bunny with two long, hollow, 2-DOF articulated ears
+                // capable of standing tall, folding halfway over (`折耳`), or fountain-arching
+                // into long hanging lop ears (`垂耳`) cleanly separated from the cheeks.
+                const EAR_STEPS: usize = 20;
+                let head_rx = 4.30 - 0.15 * bunny_avg_droop;
+                let head_ry = 3.35_f32;
+
+                let mut ear_polylines = [[(0.0_f32, 0.0_f32, 0.0_f32); EAR_STEPS + 1]; 2];
+                for (idx, (side, droop, bend)) in [
+                    (-1.0_f32, self.ear_left.pos, self.ear_bend_left.pos),
+                    (1.0_f32, self.ear_right.pos, self.ear_bend_right.pos),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let d_clamped = droop.clamp(-0.08, 1.05);
+                    let d_pos = d_clamped.max(0.0);
+                    let b_pos = bend.clamp(-0.25, 1.05);
+                    let foreshort = 1.0 - side * yaw * 0.10;
+
+                    let root_x = side * (1.68 + 0.84 * d_pos) * foreshort + yaw * 0.22;
+                    let nx = (root_x.abs() / head_rx).min(0.90);
+                    let surface_y = -head_ry * (1.0 - nx * nx).max(0.05).sqrt();
+                    let mut bx = root_x;
+                    let mut by = surface_y + 0.30;
+
+                    let total_len = 7.55 + 1.15 * d_pos;
+                    let ds = total_len / EAR_STEPS as f32;
+                    let d_curve = d_pos.powf(0.82);
+
+                    for step_i in 0..=EAR_STEPS {
+                        let u = step_i as f32 / EAR_STEPS as f32;
+                        let hinge_t = ((u - 0.35) / 0.30).clamp(0.0, 1.0);
+                        let hinge_s = hinge_t * hinge_t * (3.0 - 2.0 * hinge_t);
+
+                        let upright_theta =
+                            0.06 * (1.0 - 0.5 * u * u) + d_clamped.min(0.0) * 0.35;
+                        let lop_t = (u / 0.46).min(1.0);
+                        let lop_s = lop_t * lop_t * (3.0 - 2.0 * lop_t);
+                        let lop_theta = 0.84 + 2.20 * lop_s;
+
+                        let base_theta = upright_theta * (1.0 - d_curve) + lop_theta * d_curve;
+                        let fold_add = b_pos * (1.0 - d_curve) * 2.22 * hinge_s;
+                        let theta = side * (base_theta + fold_add).clamp(-0.25, 3.06);
+
+                        let rad = 0.88
+                            + 0.07 * (u * std::f32::consts::PI * 0.80).sin()
+                            - 0.30 * u.powi(4);
+                        ear_polylines[idx][step_i] = (bx, by, rad);
+                        if step_i < EAR_STEPS {
+                            bx += theta.sin() * ds;
+                            by -= theta.cos() * ds;
+                        }
+                    }
+                }
+
+                for py in 0..h_px {
+                    let y = (py as f32 + 0.5) * dy_s;
+                    for px in 0..w_px {
+                        let x = (px as f32 + 0.5) * dx_s;
+                        let dx = x - cx0;
+                        let dy = y - cy0;
+                        let lx = (dx * cr + dy * sr) / sx_scale;
+                        let ly = (-dx * sr + dy * cr) / sy_scale;
+
+                        let cheek_w = head_rx + 0.22 * (-((ly - 0.85) / 1.55).powi(2)).exp();
+                        let ny = ly / head_ry;
+                        let exp_y = if ny > 0.0 { 2.3 } else { 2.0 };
+                        let r_norm =
+                            ((lx / cheek_w).powi(2) + ny.abs().powf(exp_y)).sqrt();
+                        let mut d = (r_norm - 1.0) * 3.3;
+
+                        for pts in &ear_polylines {
+                            for &(bx, by, rad) in pts {
+                                let d_pt = ((lx - bx).powi(2) + (ly - by).powi(2)).sqrt() - rad;
+                                if d_pt < d {
+                                    d = d_pt;
+                                }
+                            }
+                        }
+                        sdf[py * w_px + px] = d;
+                    }
+                }
+            }
+        }
+
+        (
+            sdf,
+            CreatureFrame {
+                dx_s,
+                dy_s,
+                cx0,
+                cy0,
+                sx_scale,
+                sy_scale,
+                cr,
+                sr,
+                yaw,
+                pitch,
+            },
+        )
+    }
+
+    /// Clean 1-bit cartoon line-art (`简笔画`) using `2x2` quadrant blocks strictly
+    /// as geometric pixel brushes.
+    fn rasterize_sketch(&self, cols: usize, rows: usize, music: bool) -> String {
+        let w_px = cols * 2;
+        let h_px = rows * 2;
+        let (sdf, tf) = self.evaluate_creature_sdf(cols, rows, music);
+        let mut inside: Vec<bool> = sdf.iter().map(|&d| d <= 0.0).collect();
+
+        // Keep bottom mochi chin completely free of isolated 1-subpixel spikes on head tilts.
+        if self.preset == AvatarPreset::Cat {
+            for py in ((h_px / 2)..h_px).rev() {
+                for px in 1..(w_px.saturating_sub(1)) {
+                    let idx = py * w_px + px;
+                    if inside[idx] && !inside[idx - 1] && !inside[idx + 1] {
+                        inside[idx] = false;
+                    }
+                }
+            }
+        }
+
+        // Extract crisp 1-subpixel continuous inner silhouette outline.
+        // For peeking Bunny, keep the bottom edge open (`open_bottom`) when the lower face extends below the frame.
+        let open_bottom = self.preset == AvatarPreset::Bunny;
+        let mut ink = vec![false; w_px * h_px];
         for py in 0..h_px {
             for px in 0..w_px {
-                let mut acc_luma = 0.0_f32;
-                let mut best_z = -1.0e6_f32;
-
-                for &(ox, oy) in &SS_OFFSETS {
-                    let fx = (px as f32 + ox - origin_x) / scale;
-                    let fy = (py as f32 + oy - origin_y) / scale;
-                    let (s_luma, s_z) = sample_bust_3d(
-                        self.preset,
-                        fx,
-                        fy,
-                        head_center,
-                        rot,
-                        shoulder_x,
-                        shoulder_y,
-                        neck_x,
-                        hair_shear,
-                        key_light,
-                        rim_light,
-                        view_dir,
-                        half_key,
-                    );
-                    acc_luma += s_luma;
-                    if s_z > best_z {
-                        best_z = s_z;
-                    }
+                if !inside[py * w_px + px] {
+                    continue;
                 }
-
-                let idx = py * w_px + px;
-                luma[idx] = acc_luma * 0.25;
-                zbuf[idx] = best_z;
-            }
-        }
-
-        // Depth-tested 3D Verlet hair ribbons projected from canonical space -> pixel space.
-        for strand in &self.strands {
-            let seg_count = (STRAND_NODES - 1) as f32;
-            for i in 0..(STRAND_NODES - 1) {
-                let a_c = strand.nodes[i];
-                let b_c = strand.nodes[i + 1];
-                let a = Vec3::new(origin_x + a_c.x * scale, origin_y + a_c.y * scale, a_c.z);
-                let b = Vec3::new(origin_x + b_c.x * scale, origin_y + b_c.y * scale, b_c.z);
-                let t0 = i as f32 / seg_count;
-                let t1 = (i + 1) as f32 / seg_count;
-                let r0 = (strand.root_radius + (strand.tip_radius - strand.root_radius) * t0) * scale;
-                let r1 = (strand.root_radius + (strand.tip_radius - strand.root_radius) * t1) * scale;
-                splat_hair_ribbon(
-                    &mut luma,
-                    &mut zbuf,
-                    w_px,
-                    h_px,
-                    a,
-                    b,
-                    r0,
-                    r1,
-                    key_light,
-                    rim_light,
-                    half_key,
-                );
-            }
-        }
-
-        // Overlay weather particles & light-only screen transitions.
-        self.apply_weather_overlay(&mut luma, &zbuf, w_px, h_px);
-        self.apply_transition(&mut luma, w_px, h_px);
-
-        encode_braille_bayer(&luma, cols, rows)
-    }
-
-    /// Renders weather particles cleanly in open background & soft foreground
-    /// edges without muddying the face interior or key bust contours.
-    fn apply_weather_overlay(&self, luma: &mut [f32], zbuf: &[f32], w_px: usize, h_px: usize) {
-        let count = match self.weather {
-            WeatherKind::Clear => 6,
-            WeatherKind::Rain => 20,
-            WeatherKind::Snow => 18,
-            WeatherKind::Signal => 12,
-        };
-        for p in self.particles.iter().take(count) {
-            let ix = (p.x * w_px as f32).round() as isize;
-            let iy = (p.y * h_px as f32).round() as isize;
-            match self.weather {
-                WeatherKind::Rain => {
-                    // Crisp 3-pixel diagonal rain streaks.
-                    for step in 0..3_isize {
-                        let px = ix + step / 2;
-                        let py = iy - step;
-                        if px >= 0 && (px as usize) < w_px && py >= 0 && (py as usize) < h_px {
-                            let idx = py as usize * w_px + px as usize;
-                            if zbuf[idx] < -1.0e5 {
-                                luma[idx] = luma[idx].max(0.55 + 0.35 * p.depth);
-                            }
-                        }
-                    }
-                    // Tiny raindrop splash ripple along the very bottom row.
-                    if iy >= h_px as isize - 2 && ix >= 1 && (ix as usize) < w_px - 1 {
-                        let row = h_px - 1;
-                        let idx = row * w_px + ix as usize;
-                        if zbuf[idx] < -1.0e5 {
-                            luma[idx] = luma[idx].max(0.75);
-                        }
-                    }
-                }
-                WeatherKind::Snow => {
-                    // Crisp floating snowflakes: single bright speck or tiny 2-dot cluster.
-                    if ix >= 0 && (ix as usize) < w_px && iy >= 0 && (iy as usize) < h_px {
-                        let idx = iy as usize * w_px + ix as usize;
-                        if zbuf[idx] < -1.0e5 || p.depth > 0.88 {
-                            luma[idx] = luma[idx].max(0.70 + 0.28 * p.depth);
-                        }
-                        if p.depth > 0.65 && ix + 1 < w_px as isize && iy + 1 < h_px as isize {
-                            let idx2 = (iy as usize + 1) * w_px + (ix as usize + 1);
-                            if zbuf[idx2] < -1.0e5 {
-                                luma[idx2] = luma[idx2].max(0.62);
-                            }
-                        }
-                    }
-                }
-                WeatherKind::Clear => {
-                    // Subtle floating ambient light motes in the far margins.
-                    if ix >= 0 && (ix as usize) < w_px && iy >= 0 && (iy as usize) < h_px {
-                        let idx = iy as usize * w_px + ix as usize;
-                        if zbuf[idx] < -1.0e5 {
-                            let pulse = 0.45 + 0.45 * (self.clock * 2.2 + p.phase).sin();
-                            luma[idx] = luma[idx].max(0.32 * pulse);
-                        }
-                    }
-                }
-                WeatherKind::Signal => {
-                    // Rising digital telemetry dashes in the side margins.
-                    let in_margin = ix < 7 || ix >= w_px as isize - 7;
-                    if in_margin && ix >= 0 && (ix as usize) < w_px && iy >= 0 && (iy as usize) < h_px
+                let neighbors: [(isize, isize); 4] = [
+                    (py as isize - 1, px as isize),
+                    (py as isize + 1, px as isize),
+                    (py as isize, px as isize - 1),
+                    (py as isize, px as isize + 1),
+                ];
+                for (npy, npx) in neighbors {
+                    let out_nb = if npy >= 0
+                        && (npy as usize) < h_px
+                        && npx >= 0
+                        && (npx as usize) < w_px
                     {
-                        let idx = iy as usize * w_px + ix as usize;
-                        if zbuf[idx] < -1.0e5 {
-                            luma[idx] = luma[idx].max(0.60);
-                            if ix + 1 < w_px as isize && zbuf[idx + 1] < -1.0e5 {
-                                luma[idx + 1] = luma[idx + 1].max(0.45);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Light-only screen transitions: dotted scanline sweep or geometric halftone pulse.
-    fn apply_transition(&self, luma: &mut [f32], w_px: usize, h_px: usize) {
-        let Some((kind, elapsed, duration)) = self.transition else {
-            return;
-        };
-        let p = (elapsed / duration.max(1e-4)).clamp(0.0, 1.0);
-        let intensity = (p * std::f32::consts::PI).sin(); // smooth 0 -> 1 -> 0 envelope
-
-        match kind {
-            TransitionKind::ScanlineWipe => {
-                // Clean dotted scanline sweeping top-to-bottom (zero horizontal shift).
-                let scan_y = (p * (h_px as f32 + 2.0)) as isize - 1;
-                if scan_y >= 0 && (scan_y as usize) < h_px {
-                    let py = scan_y as usize;
-                    for px in 0..w_px {
-                        if (px + py) % 2 == 0 {
-                            luma[py * w_px + px] = luma[py * w_px + px].max(0.88);
-                        }
-                    }
-                }
-            }
-            TransitionKind::BlockDissolve => {
-                // Geometric 4x4 halftone shutter pulse.
-                for py in 0..h_px {
-                    for px in 0..w_px {
-                        let cell_hash = ((px / 4) * 13 + (py / 4) * 29) % 11;
-                        let gate = cell_hash as f32 / 11.0;
-                        if (gate - p).abs() < 0.14 * intensity {
-                            let idx = py * w_px + px;
-                            let checker = if (px + py) % 2 == 0 { 0.72 } else { 0.0 };
-                            luma[idx] = luma[idx].max(checker * intensity);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Analytical 3D raycast against shoulders, neck, back hair, sculpted head/face,
-/// and swept crown bangs, returning `(luminance, depth)`.
-#[allow(clippy::too_many_arguments)]
-fn sample_bust_3d(
-    preset: AvatarPreset,
-    fx: f32,
-    fy: f32,
-    head_center: Vec3,
-    rot: Rot3,
-    shoulder_x: f32,
-    shoulder_y: f32,
-    neck_x: f32,
-    hair_shear: f32,
-    key_light: Vec3,
-    rim_light: Vec3,
-    view_dir: Vec3,
-    half_key: Vec3,
-) -> (f32, f32) {
-    let mut best_z = -1.0e6_f32;
-    let mut best_luma = 0.0_f32;
-    let is_male = preset == AvatarPreset::Male;
-
-    // 1. 3D Shoulders (broader/squarer jacket-collar line for male; softer rounded for female).
-    let shoulder_r = if is_male {
-        Vec3::new(11.6, 4.7, 5.2)
-    } else {
-        Vec3::new(10.0, 4.3, 4.8)
-    };
-    if let Some((z, n)) = hit_ellipsoid_ortho(
-        Vec3::new(fx - shoulder_x, fy - shoulder_y, 0.0),
-        shoulder_r,
-        -2.2,
-    ) {
-        if z > best_z {
-            let diff = n.dot(key_light).max(0.0);
-            let rim = (1.0 - n.dot(view_dir).max(0.0)).powf(2.2)
-                * (0.45 + 0.55 * n.dot(rim_light).max(0.0));
-            // Subtle open jacket/collar V-notch shadow for male bust.
-            let collar_shade = if is_male
-                && (fx - neck_x).abs() < 2.3
-                && fy > shoulder_y - 4.4
-                && fy < shoulder_y - 1.0
-            {
-                0.52
-            } else {
-                1.0
-            };
-            let chin_dx = (fx - (head_center.x + 1.0)) / 5.4;
-            let chin_dy = (fy - (head_center.y + 6.4)) / 3.2;
-            let shadow = if chin_dx * chin_dx + chin_dy * chin_dy < 1.0 {
-                0.55
-            } else {
-                1.0
-            };
-            best_z = z;
-            best_luma =
-                ((0.20 + 0.52 * diff) * shadow * collar_shade + 0.44 * rim).clamp(0.0, 1.0);
-        }
-    }
-
-    // 2. 3D Neck cylinder (stronger & broader for male, slender for female).
-    let neck_r = if is_male { 2.35 } else { 1.85 };
-    let nx_rel = (fx - neck_x) / neck_r;
-    if nx_rel.abs() <= 1.0 && fy >= head_center.y + 3.2 && fy <= shoulder_y - 1.2 {
-        let nz_rel = (1.0 - nx_rel * nx_rel).sqrt();
-        let z = -1.6 + nz_rel * neck_r;
-        if z > best_z {
-            let n = Vec3::new(nx_rel, 0.12, nz_rel).norm();
-            let diff = n.dot(key_light).max(0.0);
-            let under_chin = ((fy - (head_center.y + 4.4)) / 2.2).clamp(0.0, 1.0);
-            let shadow = 0.42 + 0.58 * under_chin;
-            best_z = z;
-            best_luma = ((0.22 + 0.50 * diff) * shadow).clamp(0.0, 1.0);
-        }
-    }
-
-    // Transform view ray `(fx, fy, t)` into rotated head-local 3D space.
-    let rel_xy = Vec3::new(fx - head_center.x, fy - head_center.y, 0.0);
-    let ro = rot.mul_vec_inv(rel_xy);
-    let rd = rot.mul_vec_inv(Vec3::new(0.0, 0.0, 1.0)); // +Z camera axis in local space
-
-    // 3. 3D Back-hair volume (long flowing drape for female; crisp layered short nape for male).
-    let (back_r, shear_offset, back_y_cut) = if is_male {
-        (
-            Vec3::new(6.15, 5.75, 5.2),
-            Vec3::new(hair_shear * 0.45, -0.75, -1.35),
-            head_center.y + 3.4,
-        )
-    } else {
-        (
-            Vec3::new(7.4, 7.6, 5.4),
-            Vec3::new(hair_shear * 1.15, 0.75, -1.7),
-            shoulder_y - 1.5,
-        )
-    };
-    if let Some((t_hit, local_p, local_n)) = ray_ellipsoid_max_t(ro.sub(shear_offset), rd, back_r) {
-        if fy <= back_y_cut && t_hit > best_z {
-            let world_n = rot.mul_vec(local_n).norm();
-            let hair_luma = shade_hair_surface(
-                world_n,
-                local_p,
-                key_light,
-                rim_light,
-                view_dir,
-                half_key,
-                0.88,
-            );
-            best_z = t_hit;
-            best_luma = hair_luma;
-        }
-    }
-
-    // 4. Clean 3D Head & Jawline Silhouette (no interior facial clutter).
-    let face_r = if is_male {
-        Vec3::new(5.25, 5.65, 5.0)
-    } else {
-        Vec3::new(5.1, 5.5, 4.9)
-    };
-    if let Some((t_hit, local_p, local_n)) = ray_ellipsoid_max_t(ro, rd, face_r) {
-        // Male jaw stays squarer/broader to the angle before tapering to chin;
-        // female jaw tapers earlier into a delicate V-chin.
-        let jaw_factor = if is_male {
-            if local_p.y > 2.2 {
-                1.0 - ((local_p.y - 2.2) / 9.5).clamp(0.0, 0.22)
-            } else {
-                1.0
-            }
-        } else if local_p.y > 0.4 {
-            1.0 - ((local_p.y - 0.4) / 10.0).clamp(0.0, 0.28)
-        } else {
-            1.0
-        };
-        let contour_r2 =
-            (local_p.x / (face_r.x * jaw_factor)).powi(2) + (local_p.y / face_r.y).powi(2);
-        if contour_r2 <= 1.06 && t_hit > best_z {
-            let world_n = rot.mul_vec(local_n).norm();
-            let grazing = 1.0 - world_n.dot(view_dir).max(0.0);
-            let rim_contour = if contour_r2 >= 0.72 || grazing > 0.56 {
-                let edge = ((contour_r2 - 0.72) / 0.34)
-                    .clamp(0.0, 1.0)
-                    .max(grazing.powf(1.8));
-                let key_side = 0.72 + 0.28 * world_n.dot(key_light).max(0.0);
-                (edge * key_side).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-
-            best_z = t_hit;
-            best_luma = rim_contour;
-        }
-    }
-
-    // 5. Front Hair Crown & Swept Bangs shell (asymmetrical layered bangs for male).
-    let crown_r = if is_male {
-        Vec3::new(5.85, 6.05, 5.55)
-    } else {
-        Vec3::new(5.65, 5.85, 5.45)
-    };
-    if let Some((t_hit, local_p, local_n)) =
-        ray_ellipsoid_max_t(ro.sub(Vec3::new(0.0, -0.45, 0.25)), rd, crown_r)
-    {
-        let bang_line = bang_edge_y(preset, local_p.x, hair_shear);
-        let side_lock = if is_male {
-            local_p.x.abs() > 4.25 && local_p.y < 0.75
-        } else {
-            local_p.x.abs() > 3.85 && local_p.y < 2.2
-        };
-        let in_crown = local_p.y < bang_line || side_lock;
-        if in_crown && t_hit > best_z {
-            let world_n = rot.mul_vec(local_n).norm();
-            let hair_luma =
-                shade_hair_surface(world_n, local_p, key_light, rim_light, view_dir, half_key, 1.0);
-            best_z = t_hit;
-            best_luma = hair_luma;
-        }
-    }
-
-    (best_luma, best_z)
-}
-
-/// Scalloped multi-lock forehead bang boundary in head-local Y.
-fn bang_edge_y(preset: AvatarPreset, lx: f32, hair_shear: f32) -> f32 {
-    let shift = lx + hair_shear * 1.25;
-    match preset {
-        AvatarPreset::Female => {
-            -1.15
-                + (shift * 0.85).sin() * 0.72
-                + (shift * 1.75).cos() * 0.34
-                - (lx * 0.16).abs() * 0.35
-        }
-        AvatarPreset::Male => {
-            // Clean diagonal side-parted swept bangs (neat & structured).
-            -1.35 + lx * 0.16 + (shift * 0.75).sin() * 0.45
-        }
-    }
-}
-
-/// Kajiya-Kay-inspired hair shader with anisotropic "angel ring" specular band
-/// and strong Fresnel rim separation against dark chatbox backgrounds.
-fn shade_hair_surface(
-    world_n: Vec3,
-    local_p: Vec3,
-    key_light: Vec3,
-    rim_light: Vec3,
-    view_dir: Vec3,
-    half_key: Vec3,
-    brightness: f32,
-) -> f32 {
-    let diff = world_n.dot(key_light).max(0.0);
-    // Approximate vertical hair strand tangent along the crown surface.
-    let tangent = Vec3::new(local_p.x * 0.08, 1.0, -local_p.y * 0.08).norm();
-    let th = tangent.dot(half_key).clamp(-1.0, 1.0);
-    let sin_th = (1.0 - th * th).max(0.0).sqrt();
-    // Angel-ring highlight concentrated around the upper crown band.
-    let crown_mask = (-((local_p.y + 2.3) / 1.85).powi(2)).exp();
-    let angel_ring = sin_th.powf(14.0) * (0.28 + 0.72 * crown_mask);
-
-    let fresnel = (1.0 - world_n.dot(view_dir).max(0.0)).powf(2.0);
-    let rim = fresnel * (0.45 + 0.55 * world_n.dot(rim_light).max(0.0));
-
-    ((0.28 + 0.42 * diff + 0.56 * angel_ring + 0.48 * rim) * brightness).clamp(0.0, 1.0)
-}
-
-/// Orthographic hit test against an axis-aligned ellipsoid centered at `z_center`.
-fn hit_ellipsoid_ortho(xy: Vec3, r: Vec3, z_center: f32) -> Option<(f32, Vec3)> {
-    let nx = xy.x / r.x;
-    let ny = xy.y / r.y;
-    let d2 = nx * nx + ny * ny;
-    if d2 > 1.0 {
-        return None;
-    }
-    let nz = (1.0 - d2).sqrt();
-    let z = z_center + nz * r.z;
-    let normal = Vec3::new(nx / r.x, ny / r.y, nz / r.z).norm();
-    Some((z, normal))
-}
-
-/// Ray-ellipsoid intersection for `P(t) = ro + rd * t`, returning the front-most
-/// (maximum `t`) hit along with local hit point and outward unit normal.
-fn ray_ellipsoid_max_t(ro: Vec3, rd: Vec3, r: Vec3) -> Option<(f32, Vec3, Vec3)> {
-    let q = Vec3::new(ro.x / r.x, ro.y / r.y, ro.z / r.z);
-    let d = Vec3::new(rd.x / r.x, rd.y / r.y, rd.z / r.z);
-    let a = d.dot(d);
-    let b = q.dot(d);
-    let c = q.dot(q) - 1.0;
-    let disc = b * b - a * c;
-    if disc < 0.0 || a < 1e-6 {
-        return None;
-    }
-    let t = (-b + disc.sqrt()) / a;
-    let hit = ro.add(rd.scale(t));
-    let n = Vec3::new(
-        hit.x / (r.x * r.x),
-        hit.y / (r.y * r.y),
-        hit.z / (r.z * r.z),
-    )
-    .norm();
-    Some((t, hit, n))
-}
-
-/// Depth-tested 3D hair ribbon splatting with Kajiya-Kay strand lighting.
-#[allow(clippy::too_many_arguments)]
-fn splat_hair_ribbon(
-    luma: &mut [f32],
-    zbuf: &mut [f32],
-    w_px: usize,
-    h_px: usize,
-    a: Vec3,
-    b: Vec3,
-    r0: f32,
-    r1: f32,
-    key_light: Vec3,
-    rim_light: Vec3,
-    half_key: Vec3,
-) {
-    let seg = b.sub(a);
-    let tangent = seg.norm();
-    // Kajiya-Kay strand diffuse + anisotropic specular.
-    let tl = tangent.dot(key_light).clamp(-1.0, 1.0);
-    let sin_tl = (1.0 - tl * tl).max(0.0).sqrt();
-    let th = tangent.dot(half_key).clamp(-1.0, 1.0);
-    let sin_th = (1.0 - th * th).max(0.0).sqrt();
-    let tr = tangent.dot(rim_light).clamp(-1.0, 1.0);
-    let sin_tr = (1.0 - tr * tr).max(0.0).sqrt();
-    let base_luma = (0.24 + 0.42 * sin_tl + 0.44 * sin_th.powf(12.0) + 0.22 * sin_tr).clamp(0.0, 1.0);
-
-    let max_r = r0.max(r1);
-    let min_x = ((a.x.min(b.x) - max_r).floor() as isize).max(0) as usize;
-    let max_x = ((a.x.max(b.x) + max_r).ceil() as isize).min(w_px as isize - 1) as usize;
-    let min_y = ((a.y.min(b.y) - max_r).floor() as isize).max(0) as usize;
-    let max_y = ((a.y.max(b.y) + max_r).ceil() as isize).min(h_px as isize - 1) as usize;
-
-    let ab_x = b.x - a.x;
-    let ab_y = b.y - a.y;
-    let ab_len2 = (ab_x * ab_x + ab_y * ab_y).max(1e-4);
-
-    for py in min_y..=max_y {
-        let fy = py as f32 + 0.5;
-        for px in min_x..=max_x {
-            let fx = px as f32 + 0.5;
-            let t = (((fx - a.x) * ab_x + (fy - a.y) * ab_y) / ab_len2).clamp(0.0, 1.0);
-            let cx = a.x + ab_x * t;
-            let cy = a.y + ab_y * t;
-            let cz = a.z + (b.z - a.z) * t;
-            let rad = r0 + (r1 - r0) * t;
-            let dist = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
-            if dist <= rad {
-                // Cylindrical cross-section depth bump + smooth edge coverage.
-                let profile = (1.0 - (dist / rad).powi(2)).max(0.0).sqrt();
-                let z = cz + profile * rad * 0.85;
-                let idx = py * w_px + px;
-                if z >= zbuf[idx] - 0.35 {
-                    let shade = (base_luma * (0.72 + 0.28 * profile)).clamp(0.0, 1.0);
-                    let alpha = ((rad - dist) / 0.55).clamp(0.0, 1.0);
-                    if z > zbuf[idx] {
-                        zbuf[idx] = z;
-                        luma[idx] = luma[idx] * (1.0 - alpha) + shade * alpha;
+                        !inside[npy as usize * w_px + npx as usize]
+                    } else if open_bottom && npy >= h_px as isize {
+                        false
                     } else {
-                        luma[idx] = luma[idx].max(shade * alpha);
+                        true
+                    };
+                    if out_nb {
+                        ink[py * w_px + px] = true;
+                        break;
                     }
                 }
             }
         }
+
+        // 3D-projected geometric cartoon eyes on the face sphere (zero symbolic ASCII glyphs).
+        let blink_phase = (self.clock * 0.23 + ((self.random & 0xff) as f32) * 0.007).fract();
+        let blinking = blink_phase < 0.045;
+        #[derive(Clone, Copy)]
+        enum SketchEye {
+            OpenPill,
+            SmileArch,
+            RestingLid,
+            ShyPill,
+        }
+        let eye_kind = match self.mood {
+            PetMood::Happy => SketchEye::SmileArch,
+            PetMood::Sleepy => SketchEye::RestingLid,
+            PetMood::Shy if blinking => SketchEye::RestingLid,
+            PetMood::Shy => SketchEye::ShyPill,
+            PetMood::Natural if blinking => SketchEye::RestingLid,
+            PetMood::Natural
+                if music
+                    || matches!(self.mode, MotionMode::MusicGroove | MotionMode::WarmNod) =>
+            {
+                SketchEye::SmileArch
+            }
+            PetMood::Natural if self.mode == MotionMode::SleepyDoze => SketchEye::RestingLid,
+            PetMood::Natural
+                if self.mode == MotionMode::ContentSigh
+                    && (1.2..=2.4).contains(&self.mode_time) =>
+            {
+                SketchEye::RestingLid
+            }
+            PetMood::Natural if self.mode == MotionMode::ShyGlance => SketchEye::ShyPill,
+            PetMood::Natural => SketchEye::OpenPill,
+        };
+
+        let (ey_base, sphere_r, min_bottom_pad) = match self.preset {
+            AvatarPreset::Octopus => (0.36, 3.65, 3_usize),
+            AvatarPreset::Cat => (0.45, 3.80, 2_usize),
+            AvatarPreset::Bunny => (-0.92, 3.35, 1_usize),
+        };
+        let ey_local = ey_base + tf.pitch * 0.88;
+        let eye_world = |side: f32| -> (f32, f32) {
+            let theta = side * 0.44 + tf.yaw * 0.85;
+            let ex = sphere_r * theta.sin();
+            (
+                tf.cx0 + ex * tf.sx_scale * tf.cr - ey_local * tf.sy_scale * tf.sr,
+                tf.cy0 + ex * tf.sx_scale * tf.sr + ey_local * tf.sy_scale * tf.cr,
+            )
+        };
+        let (wx_l, wy_l) = eye_world(-1.0);
+        let (wx_r, wy_r) = eye_world(1.0);
+        let wy_mid = 0.5 * (wy_l + wy_r);
+        let r_eye = ((wy_mid / tf.dy_s - 1.0) * 0.5)
+            .round()
+            .clamp(1.0, rows.saturating_sub(min_bottom_pad).max(1) as f32)
+            as usize;
+        let py_top = r_eye * 2;
+        let py_bot = py_top + 1;
+
+        let mut set_face_ink = |yy: usize, xx: isize| {
+            if yy < h_px && xx >= 0 && (xx as usize) < w_px {
+                let idx = yy * w_px + xx as usize;
+                if inside[idx] && !ink[idx] {
+                    ink[idx] = true;
+                }
+            }
+        };
+
+        for (side, wx) in [(-1.0_f32, wx_l), (1.0_f32, wx_r)] {
+            let px_e = (wx / tf.dx_s - 0.5).round() as isize;
+            match eye_kind {
+                SketchEye::OpenPill => {
+                    set_face_ink(py_top, px_e);
+                    set_face_ink(py_bot, px_e);
+                }
+                SketchEye::SmileArch => {
+                    set_face_ink(py_bot, px_e - 1);
+                    set_face_ink(py_top, px_e);
+                    set_face_ink(py_bot, px_e + 1);
+                }
+                SketchEye::RestingLid => {
+                    let dx_in = if side < 0.0 { 1 } else { -1 };
+                    set_face_ink(py_bot, px_e);
+                    set_face_ink(py_bot, px_e + dx_in);
+                }
+                SketchEye::ShyPill => {
+                    set_face_ink(py_top, px_e);
+                    set_face_ink(py_bot, px_e);
+                    let blush_x = px_e + if side > 0.0 { 2 } else { -2 };
+                    set_face_ink(py_bot, blush_x);
+                }
+            }
+        }
+
+        encode_vrc_quadrant_bits(&ink, cols, rows)
     }
 }
 
-/// Ordered 4x4 Bayer dithering from continuous `[0.0, 1.0]` luminance into pure
-/// fixed-width Unicode Braille (`U+2800..U+28FF`).
-fn encode_braille_bayer(luma: &[f32], cols: usize, rows: usize) -> String {
-    const BITS: [[u8; 2]; 4] = [
-        [0x01, 0x08],
-        [0x02, 0x10],
-        [0x04, 0x20],
-        [0x40, 0x80],
-    ];
+#[derive(Clone, Copy)]
+struct CreatureFrame {
+    dx_s: f32,
+    dy_s: f32,
+    cx0: f32,
+    cy0: f32,
+    sx_scale: f32,
+    sy_scale: f32,
+    cr: f32,
+    sr: f32,
+    yaw: f32,
+    pitch: f32,
+}
+
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
+    b * (1.0 - h) + a * h - k * h * (1.0 - h)
+}
+
+fn smax(a: f32, b: f32, k: f32) -> f32 {
+    let h = (0.5 - 0.5 * (b - a) / k).clamp(0.0, 1.0);
+    b * (1.0 - h) + a * h + k * h * (1.0 - h)
+}
+
+/// Exact 2D signed distance to triangle `(ax, ay)-(bx, by)-(cx, cy)`.
+fn sd_triangle(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
+    let (e0x, e0y) = (bx - ax, by - ay);
+    let (e1x, e1y) = (cx - bx, cy - by);
+    let (e2x, e2y) = (ax - cx, ay - cy);
+    let (v0x, v0y) = (px - ax, py - ay);
+    let (v1x, v1y) = (px - bx, py - by);
+    let (v2x, v2y) = (px - cx, py - cy);
+
+    let t0 = ((v0x * e0x + v0y * e0y) / (e0x * e0x + e0y * e0y + 1e-6)).clamp(0.0, 1.0);
+    let t1 = ((v1x * e1x + v1y * e1y) / (e1x * e1x + e1y * e1y + 1e-6)).clamp(0.0, 1.0);
+    let t2 = ((v2x * e2x + v2y * e2y) / (e2x * e2x + e2y * e2y + 1e-6)).clamp(0.0, 1.0);
+
+    let (pq0x, pq0y) = (v0x - e0x * t0, v0y - e0y * t0);
+    let (pq1x, pq1y) = (v1x - e1x * t1, v1y - e1y * t1);
+    let (pq2x, pq2y) = (v2x - e2x * t2, v2y - e2y * t2);
+
+    let s = (e0x * e2y - e0y * e2x).signum();
+    let d_min = (pq0x * pq0x + pq0y * pq0y)
+        .min(pq1x * pq1x + pq1y * pq1y)
+        .min(pq2x * pq2x + pq2y * pq2y);
+
+    let c0 = s * (v0x * e0y - v0y * e0x);
+    let c1 = s * (v1x * e1y - v1y * e1x);
+    let c2 = s * (v2x * e2y - v2y * e2x);
+    let sgn = if c0.min(c1).min(c2) >= 0.0 { -1.0 } else { 1.0 };
+    d_min.sqrt() * sgn
+}
+
+/// All 16 `2x2` Quadrant Block Elements (`1.000 em` square cells in VRChat's `Noto Sans CJK`).
+/// Bit layout: `0x01` = UL, `0x02` = UR, `0x04` = LL, `0x08` = LR.
+const QUADRANT_GLYPHS: [char; 16] = [
+    '\u{3000}', // 0b0000: Ideographic Space (Noto Sans CJK width = 1000)
+    '▘',        // 0b0001: UL
+    '▝',        // 0b0010: UR
+    '▀',        // 0b0011: UL + UR
+    '▖',        // 0b0100: LL
+    '▌',        // 0b0101: UL + LL
+    '▞',        // 0b0110: UR + LL
+    '▛',        // 0b0111: UL + UR + LL
+    '▗',        // 0b1000: LR
+    '▚',        // 0b1001: UL + LR
+    '▐',        // 0b1010: UR + LR
+    '▜',        // 0b1011: UL + UR + LR
+    '▄',        // 0b1100: LL + LR
+    '▙',        // 0b1101: UL + LL + LR
+    '▟',        // 0b1110: UR + LL + LR
+    '█',        // 0b1111: Full Block
+];
+
+/// Empty-contour zero-width anchor (`Noto Sans Regular` `gid = 2750`, `advance = 0`,
+/// `glyf = 0 bytes`, non-whitespace) that prevents TextMeshPro center-alignment from
+/// trimming outer `U+3000` cells without drawing any visible stroke.
+const LINE_EDGE_GUARD: char = '\u{2069}';
+
+fn push_guarded_row(out: &mut String, row_cells: &[char]) {
+    if row_cells.first() == Some(&'\u{3000}') {
+        out.push(LINE_EDGE_GUARD);
+    }
+    out.extend(row_cells.iter().copied());
+    if row_cells.last() == Some(&'\u{3000}') {
+        out.push(LINE_EDGE_GUARD);
+    }
+}
+
+fn encode_vrc_quadrant_bits(ink: &[bool], cols: usize, rows: usize) -> String {
     let w_px = cols * 2;
-    let mut out = String::with_capacity((cols + 1) * rows);
+    let mut out = String::with_capacity((cols + 3) * rows);
+    let mut row_cells = Vec::with_capacity(cols);
     for row in 0..rows {
         if row > 0 {
             out.push('\n');
         }
+        row_cells.clear();
+        let py0 = row * 2;
+        let py1 = py0 + 1;
         for col in 0..cols {
-            let mut mask = 0u8;
-            for (dy, bit_row) in BITS.iter().enumerate() {
-                let py = row * 4 + dy;
-                for (dx, &bit) in bit_row.iter().enumerate() {
-                    let px = col * 2 + dx;
-                    let raw = luma[py * w_px + px];
-                    if raw <= 0.02 {
-                        continue;
-                    }
-                    // Gentle contrast boost so lit skin/angel-ring pop while hair stays rich halftone.
-                    let mapped = raw.powf(0.82).clamp(0.0, 1.0);
-                    let threshold = BAYER_4X4[py & 3][px & 3];
-                    if mapped >= threshold {
-                        mask |= bit;
-                    }
-                }
-            }
-            out.push(char::from_u32(0x2800 + u32::from(mask)).unwrap_or('\u{2800}'));
+            let px0 = col * 2;
+            let px1 = px0 + 1;
+            let mask = u8::from(ink[py0 * w_px + px0])
+                | (u8::from(ink[py0 * w_px + px1]) << 1)
+                | (u8::from(ink[py1 * w_px + px0]) << 2)
+                | (u8::from(ink[py1 * w_px + px1]) << 3);
+            row_cells.push(QUADRANT_GLYPHS[usize::from(mask)]);
         }
+        push_guarded_row(&mut out, &row_cells);
     }
     out
 }
@@ -1646,65 +1388,88 @@ fn encode_braille_bayer(luma: &[f32], cols: usize, rows: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::osc::pet::PetStyle;
 
     #[test]
-    fn braille_portrait_stays_within_budget_pure_braille_and_animates() {
-        let mut stage = AvatarStage::new(42, PetMood::Natural, AvatarPreset::Female);
-        let start = Instant::now();
-        let mut frames = Vec::new();
-        for step in 0..8 {
-            let now = start + Duration::from_millis(step * 1200);
-            let frame = stage
-                .render(
-                    PetSettings {
-                        style: super::super::PetStyle::DigitalAvatar,
-                        avatar: AvatarPreset::Female,
-                        mood: PetMood::Natural,
-                    },
-                    144,
-                    7,
-                    true,
-                    now,
-                )
-                .expect("avatar should render on full stage");
-            assert!(frame.chars().count() <= 144);
-            assert!(frame.chars().count() >= 135);
-            assert!(frame.lines().count() >= 6);
-            assert!(
-                frame
-                    .chars()
-                    .all(|ch| ch == '\n' || ('\u{2800}'..='\u{28FF}').contains(&ch)),
-                "frame must contain only pure Braille glyphs and newlines"
-            );
-            frames.push(frame);
+    fn legacy_presets_and_styles_deserialize_cleanly_to_sketch_creatures() {
+        let octo: AvatarPreset = serde_json::from_str("\"Female\"").unwrap();
+        let cat_from_male: AvatarPreset = serde_json::from_str("\"Male\"").unwrap();
+        let cat_from_catgirl: AvatarPreset = serde_json::from_str("\"Catgirl\"").unwrap();
+        let style: PetStyle = serde_json::from_str("\"DigitalAvatar\"").unwrap();
+        assert_eq!(octo, AvatarPreset::Octopus);
+        assert_eq!(cat_from_male, AvatarPreset::Cat);
+        assert_eq!(cat_from_catgirl, AvatarPreset::Cat);
+        assert_eq!(style, PetStyle::Sketch);
+    }
+
+    #[test]
+    fn sketch_creatures_use_pure_quadrant_brushes_and_lively_ears() {
+        for preset in [
+            AvatarPreset::Octopus,
+            AvatarPreset::Cat,
+            AvatarPreset::Bunny,
+        ] {
+            for mood in [
+                PetMood::Natural,
+                PetMood::Happy,
+                PetMood::Shy,
+                PetMood::Sleepy,
+            ] {
+                let mut stage = AvatarStage::new(99, mood, preset);
+                let start = Instant::now();
+                let mut frames = Vec::new();
+                let mut saw_asymmetric_ears = false;
+                for step in 0..10 {
+                    let frame = stage
+                        .render(
+                            PetSettings {
+                                style: PetStyle::Sketch,
+                                avatar: preset,
+                                mood,
+                            },
+                            144,
+                            7,
+                            mood == PetMood::Happy,
+                            start + Duration::from_millis(step * 1100),
+                        )
+                        .expect("sketch creature should render");
+                    assert!(frame.chars().count() <= 144);
+                    assert!(frame.chars().all(|ch| {
+                        ch == '\n' || ch == LINE_EDGE_GUARD || QUADRANT_GLYPHS.contains(&ch)
+                    }));
+                    let ear_diff = (stage.ear_left.pos - stage.ear_right.pos).abs()
+                        + (stage.ear_bend_left.pos - stage.ear_bend_right.pos).abs();
+                    if ear_diff > 0.08 {
+                        saw_asymmetric_ears = true;
+                    }
+                    frames.push(frame);
+                }
+                match preset {
+                    AvatarPreset::Cat | AvatarPreset::Bunny => {
+                        println!("--- {preset:?} Sketch ({mood:?}) ---\n{}", frames[2]);
+                        assert!(
+                            saw_asymmetric_ears,
+                            "{preset:?} ears should exhibit independent asymmetric folds/twitches/bounces"
+                        );
+                    }
+                    AvatarPreset::Octopus if mood == PetMood::Natural => {
+                        println!("--- Octopus Sketch ({mood:?}) ---\n{}", frames[2]);
+                    }
+                    AvatarPreset::Octopus => {}
+                }
+                assert!(frames.windows(2).any(|pair| pair[0] != pair[1]));
+            }
         }
-        for (i, frame) in frames.iter().take(4).enumerate() {
-            println!("--- 3D Bayer Braille frame {i} ---\n{frame}");
-        }
-        // Verify rich halftone shading variety (not just binary empty/solid).
-        let unique_glyphs: std::collections::HashSet<char> = frames[2]
-            .chars()
-            .filter(|&c| c != '\n' && c != '\u{2800}')
-            .collect();
-        assert!(
-            unique_glyphs.len() >= 10,
-            "expected rich Bayer-dithered shading variety, got {} unique glyphs",
-            unique_glyphs.len()
-        );
-        assert!(
-            frames.windows(2).any(|pair| pair[0] != pair[1]),
-            "3D avatar should visibly animate across OSC pushes"
-        );
     }
 
     #[test]
     fn fast_and_slow_osc_cadences_both_advance_smoothly() {
-        let mut slow = AvatarStage::new(7, PetMood::Happy, AvatarPreset::Male);
-        let mut fast = AvatarStage::new(7, PetMood::Happy, AvatarPreset::Male);
+        let mut slow = AvatarStage::new(7, PetMood::Happy, AvatarPreset::Cat);
+        let mut fast = AvatarStage::new(7, PetMood::Happy, AvatarPreset::Cat);
         let t0 = Instant::now();
         let settings = PetSettings {
-            style: super::super::PetStyle::DigitalAvatar,
-            avatar: AvatarPreset::Male,
+            style: PetStyle::Sketch,
+            avatar: AvatarPreset::Cat,
             mood: PetMood::Happy,
         };
         let mut slow_last = String::new();

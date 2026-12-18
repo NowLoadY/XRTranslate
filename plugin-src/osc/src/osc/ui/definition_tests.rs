@@ -307,3 +307,31 @@ fn pet_can_be_chosen_and_customized_independently_in_either_banner() {
         assert!(egui::Popup::is_any_open(&ctx));
     }
 }
+
+#[test]
+fn sketch_block_grid_renders_square_vrc_cells_within_preview_bounds() {
+    let text = "\u{2069}\u{3000}▘▀▝\u{3000}\u{2069}\n\u{2069}▌█▞█▐\u{2069}\n\u{2069}\u{3000}▖▄▗\u{3000}\u{2069}";
+    for width in [360.0, 620.0, 900.0] {
+        let grid = SketchGrid::from_text(text, width - 220.0 - 16.0 - 28.0)
+            .expect("sketch block grid should parse");
+        assert_eq!(grid.rows.len(), 3);
+        assert!(grid.rows.iter().all(|r| r.len() == 5));
+        assert!((grid.size.x - 5.0 * grid.cell_em).abs() < 1e-3);
+        assert!((grid.size.y - (2.0 * grid.row_pitch + grid.cell_em)).abs() < 1e-3);
+
+        let ctx = egui::Context::default();
+        let mut settings = OscSettings::default();
+        settings.footer_config.content_type = BannerContentType::TextPet;
+        let preview = ChatboxPreview {
+            regions: ChatboxRegions {
+                body: text.into(),
+                pet_stage: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let shapes = frame(&ctx, width, &mut settings, &preview, Vec::new());
+        let selector = bounds(&shapes, "Message area: · None");
+        assert!(selector.left() > grid.size.x);
+    }
+}

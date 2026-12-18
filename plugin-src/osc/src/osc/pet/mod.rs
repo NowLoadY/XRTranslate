@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 pub const MAX_WIDTH: usize = 10;
 pub const REFRESH_INTERVAL: Duration = Duration::from_millis(1200);
+pub(crate) use avatar::ROW_PITCH_EM;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PetMood {
@@ -25,14 +26,15 @@ pub enum PetMood {
 pub enum PetStyle {
     #[default]
     Theater,
-    DigitalAvatar,
+    #[serde(alias = "DigitalAvatar")]
+    Sketch,
 }
 
 impl PetStyle {
     pub fn label(self) -> &'static str {
         match self {
             Self::Theater => "Theater",
-            Self::DigitalAvatar => "Holo",
+            Self::Sketch => "Sketch",
         }
     }
 }
@@ -40,15 +42,19 @@ impl PetStyle {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AvatarPreset {
     #[default]
-    Female,
-    Male,
+    #[serde(alias = "Female")]
+    Octopus,
+    #[serde(alias = "Male", alias = "Catgirl")]
+    Cat,
+    Bunny,
 }
 
 impl AvatarPreset {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Female => "Female",
-            Self::Male => "Male",
+            Self::Octopus => "Octopus",
+            Self::Cat => "Cat",
+            Self::Bunny => "Bunny",
         }
     }
 }
@@ -188,7 +194,7 @@ impl Pet {
         let elapsed = now.saturating_duration_since(self.scene_started.unwrap());
         match settings.style {
             PetStyle::Theater => poses::frame(scene, elapsed),
-            PetStyle::DigitalAvatar => PetFrame::default(),
+            PetStyle::Sketch => PetFrame::default(),
         }
     }
 }

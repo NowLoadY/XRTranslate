@@ -1,5 +1,6 @@
-use super::super::runtime::{
-    BannerConfig, BannerContentType, ChatboxPreview, IdleContent, OscSettings,
+use super::super::{
+    pet::ROW_PITCH_EM,
+    runtime::{BannerConfig, BannerContentType, ChatboxPreview, IdleContent, OscSettings},
 };
 use crate::{
     i18n::{UiLanguage, tr},
@@ -35,10 +36,14 @@ pub(super) fn render(
                 &preview.regions.footer,
             ];
             let labels = ["Header:", "Message area:", "Footer:"];
-            let galleys = regions
+            let visuals = regions
                 .iter()
                 .enumerate()
                 .map(|(index, text)| {
+                    if let Some(grid) = SketchGrid::from_text(text, (preview_width - 28.0).max(48.0))
+                    {
+                        return RegionVisual::Sketch(grid);
+                    }
                     let display = if text.is_empty() {
                         tr(language, if index == 1 { "Empty" } else { labels[index] })
                     } else {
@@ -68,7 +73,7 @@ pub(super) fn render(
                             }
                         }
                     }
-                    ui.painter().layout_job(job)
+                    RegionVisual::Text(ui.painter().layout_job(job))
                 })
                 .collect::<Vec<_>>();
             let controls_height = 2.0 * ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
@@ -88,11 +93,11 @@ pub(super) fn render(
                 job.halign = egui::Align::Center;
                 ui.painter().layout_job(job)
             });
-            let mut heights = galleys
+            let mut heights = visuals
                 .iter()
                 .enumerate()
-                .map(|(index, galley)| {
-                    (galley.size().y + 16.0).max(if index == 1 {
+                .map(|(index, visual)| {
+                    (visual.size().y + 16.0).max(if index == 1 {
                         controls_height + 12.0
                     } else {
                         ui.spacing().interact_size.y + 12.0
@@ -128,17 +133,31 @@ pub(super) fn render(
                 );
             }
             let mut top = rect.top();
-            for (index, (galley, height)) in galleys.into_iter().zip(heights).enumerate() {
+            for (index, (visual, height)) in visuals.into_iter().zip(heights).enumerate() {
                 let row = egui::Rect::from_min_size(
                     egui::pos2(rect.left(), top),
                     egui::vec2(width, height),
                 );
                 if merged.is_none() {
-                    ui.painter().galley(
-                        egui::pos2(bubble.center().x, row.center().y - galley.rect.center().y),
-                        galley,
-                        color,
-                    );
+                    match visual {
+                        RegionVisual::Text(galley) => {
+                            ui.painter().galley(
+                                egui::pos2(
+                                    bubble.center().x,
+                                    row.center().y - galley.rect.center().y,
+                                ),
+                                galley,
+                                color,
+                            );
+                        }
+                        RegionVisual::Sketch(grid) => {
+                            grid.paint(
+                                ui.painter(),
+                                egui::pos2(bubble.center().x, row.center().y),
+                                color,
+                            );
+                        }
+                    }
                 }
                 let definition_rect = egui::Rect::from_min_size(
                     egui::pos2(bubble.right() + gap, top),
@@ -620,4 +639,143 @@ fn text_editor(ui: &mut egui::Ui, id: &str, label: &str, text: &mut String, hint
         }
     });
     changed
+}
+
+enum RegionVisual {
+    Text(std::sync::Arc<egui::Galley>),
+    Sketch(SketchGrid),
+}
+
+impl RegionVisual {
+    fn size(&self) -> egui::Vec2 {
+        match self {
+            Self::Text(galley) => galley.size(),
+            Self::Sketch(grid) => grid.size,
+        }
+    }
+}
+
+/// Renders VRChat `Noto Sans CJK` `2x2` quadrant block grids (`1.000 em` square cells
+/// on `ROW_PITCH_EM` line spacing) directly in vector space so desktop system fallback
+/// font width differences (`msyh.ttc` `1.00 em` vs `CascadiaCode.ttf` `0.586 em`) cannot
+/// distort preview proportions relative to VRChat's in-game Chatbox.
+struct SketchGrid {
+    rows: Vec<Vec<u8>>,
+    cell_em: f32,
+    row_pitch: f32,
+    size: egui::Vec2,
+}
+
+impl SketchGrid {
+    fn from_text(text: &str, max_width: f32) -> Option<Self> {
+        if text.is_empty() {
+            return None;
+        }
+        let mut has_block = false;
+        let mut rows = Vec::new();
+        for line in text.lines() {
+            let mut cells = Vec::new();
+            for ch in line.chars() {
+                if ch == '\u{2069}' {
+                    continue;
+                }
+                let mask = quadrant_mask(ch)?;
+                if mask != 0 {
+                    has_block = true;
+                }
+                cells.push(mask);
+            }
+            rows.push(cells);
+        }
+        let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+        if !has_block || cols == 0 {
+            return None;
+        }
+        let cell_em = (11.5_f32).min((max_width / cols as f32).max(4.0));
+        let row_pitch = cell_em * ROW_PITCH_EM;
+        let size = egui::vec2(
+            cols as f32 * cell_em,
+            rows.len().saturating_sub(1) as f32 * row_pitch + cell_em,
+        );
+        Some(Self {
+            rows,
+            cell_em,
+            row_pitch,
+            size,
+        })
+    }
+
+    fn paint(&self, painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
+        let origin = center - self.size * 0.5;
+        let c = self.cell_em;
+        let h = c * 0.5;
+        let fill = |rect: egui::Rect| {
+            painter.rect_filled(rect, 0.0, color);
+        };
+        for (r, row) in self.rows.iter().enumerate() {
+            let y0 = origin.y + r as f32 * self.row_pitch;
+            for (col, &mask) in row.iter().enumerate() {
+                if mask == 0 {
+                    continue;
+                }
+                let x0 = origin.x + col as f32 * c;
+                match mask {
+                    0x0F => fill(egui::Rect::from_min_size(egui::pos2(x0, y0), egui::vec2(c, c))),
+                    0x03 => fill(egui::Rect::from_min_size(egui::pos2(x0, y0), egui::vec2(c, h))),
+                    0x0C => {
+                        fill(egui::Rect::from_min_size(egui::pos2(x0, y0 + h), egui::vec2(c, h)))
+                    }
+                    0x05 => fill(egui::Rect::from_min_size(egui::pos2(x0, y0), egui::vec2(h, c))),
+                    0x0A => {
+                        fill(egui::Rect::from_min_size(egui::pos2(x0 + h, y0), egui::vec2(h, c)))
+                    }
+                    _ => {
+                        if mask & 0x01 != 0 {
+                            fill(egui::Rect::from_min_size(egui::pos2(x0, y0), egui::vec2(h, h)));
+                        }
+                        if mask & 0x02 != 0 {
+                            fill(egui::Rect::from_min_size(
+                                egui::pos2(x0 + h, y0),
+                                egui::vec2(h, h),
+                            ));
+                        }
+                        if mask & 0x04 != 0 {
+                            fill(egui::Rect::from_min_size(
+                                egui::pos2(x0, y0 + h),
+                                egui::vec2(h, h),
+                            ));
+                        }
+                        if mask & 0x08 != 0 {
+                            fill(egui::Rect::from_min_size(
+                                egui::pos2(x0 + h, y0 + h),
+                                egui::vec2(h, h),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn quadrant_mask(ch: char) -> Option<u8> {
+    Some(match ch {
+        '\u{3000}' => 0x00,
+        '▘' => 0x01,
+        '▝' => 0x02,
+        '▀' => 0x03,
+        '▖' => 0x04,
+        '▌' => 0x05,
+        '▞' => 0x06,
+        '▛' => 0x07,
+        '▗' => 0x08,
+        '▚' => 0x09,
+        '▐' => 0x0A,
+        '▜' => 0x0B,
+        '▄' => 0x0C,
+        '▙' => 0x0D,
+        '▟' => 0x0E,
+        '█' => 0x0F,
+        _ => return None,
+    })
 }

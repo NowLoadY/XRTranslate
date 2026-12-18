@@ -58,7 +58,7 @@ impl Theater {
         Self {
             cast: [None; 2],
             world: World::default(),
-            avatar: AvatarStage::new(seed, PetMood::Natural, AvatarPreset::Female),
+            avatar: AvatarStage::new(seed, PetMood::Natural, AvatarPreset::Octopus),
             recent: [None; 4],
             goal: None,
             random: seed.max(1),
@@ -139,7 +139,7 @@ impl Theater {
             .iter()
             .flatten()
             .copied()
-            .find(|settings| settings.style == PetStyle::DigitalAvatar)
+            .find(|settings| settings.style == PetStyle::Sketch)
         {
             let rendered = self
                 .avatar
