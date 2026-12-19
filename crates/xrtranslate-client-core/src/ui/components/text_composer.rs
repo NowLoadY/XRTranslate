@@ -94,10 +94,11 @@ impl TextComposer {
         let editor_id = ui.make_persistent_id((id, "editor"));
         let enter = self.submit_key.pressed(ui.ctx(), editor_id);
         let focused = ui.memory(|memory| memory.has_focus(editor_id));
+        let has_content = !self.text.trim().is_empty();
         let expansion = AnimationSystem::animate_bool(
             ui.ctx(),
             editor_id.with("expansion"),
-            focused || collecting,
+            focused || collecting || has_content,
             theme::animation_timings(ui.ctx()).window_resize,
         );
         let expansion = AnimationSystem::ease_out_cubic(expansion);
