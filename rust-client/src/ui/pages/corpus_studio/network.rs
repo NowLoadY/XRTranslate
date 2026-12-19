@@ -100,7 +100,7 @@ impl Network {
         let mut groups: Vec<_> = (0..self.nodes.len()).collect();
         self.total = 0;
 
-        // Explicit dashed `+` action node right on the graph (zero mystery inputs).
+        // Explicit `+` action nodes right on the graph (zero mystery inputs).
         if query.1.is_empty() {
             if scope.is_none() {
                 let idx = self.nodes.len();
@@ -108,9 +108,13 @@ impl Network {
                 self.edges.push((0, idx));
                 groups.push(idx);
             } else if scope.is_some_and(|id| !is_wordbook_id(id)) {
-                let idx = self.nodes.len();
+                let term_idx = self.nodes.len();
                 self.nodes.push(Node::AddTerm);
-                self.edges.push((0, idx));
+                self.edges.push((0, term_idx));
+                groups.push(0);
+                let domain_idx = self.nodes.len();
+                self.nodes.push(Node::AddDomain);
+                self.edges.push((0, domain_idx));
                 groups.push(0);
             }
         }
@@ -422,7 +426,9 @@ pub(super) fn render(
         }
         let mut direct_indices: Vec<usize> = Vec::new();
         for (m, &node) in network.nodes.iter().enumerate().skip(1) {
-            if matches!(node, Node::Term(_) | Node::AddTerm) && network.owners.get(m) == Some(&0) {
+            if matches!(node, Node::Term(_) | Node::AddTerm | Node::AddDomain)
+                && network.owners.get(m) == Some(&0)
+            {
                 direct_indices.push(m);
             }
         }
@@ -980,7 +986,11 @@ pub(super) fn render(
                 let label = tr(
                     language,
                     if matches!(node, Node::AddDomain) {
-                        "New domain"
+                        if in_domain {
+                            "New group"
+                        } else {
+                            "New domain"
+                        }
                     } else {
                         "Add term"
                     },
@@ -1052,6 +1062,7 @@ pub(super) fn render(
                     match node {
                         Node::AddDomain => {
                             controller.adding_domain = true;
+                            controller.focus_new_domain = true;
                             controller.new_domain_title.clear();
                         }
                         Node::AddTerm => {

@@ -190,6 +190,7 @@ pub(crate) struct CorpusStudioController {
     new_domain_title: String,
     domain_title_edit: String,
     adding_domain: bool,
+    focus_new_domain: bool,
     editing_domain: bool,
     confirm_delete_domain: bool,
     confirm_delete: bool,
@@ -240,6 +241,7 @@ impl Default for CorpusStudioController {
             new_domain_title: String::new(),
             domain_title_edit: String::new(),
             adding_domain: false,
+            focus_new_domain: false,
             editing_domain: false,
             confirm_delete_domain: false,
             confirm_delete: false,
@@ -556,7 +558,7 @@ impl CorpusStudioController {
             priority: 20,
             values: vec![String::new(); LANGUAGE_CODES.len()],
         });
-        self.draft_dirty = true;
+        self.draft_dirty = false;
     }
 
     fn set_node_enabled(&mut self, node: &GraphNode, enabled: bool) {
@@ -1269,6 +1271,14 @@ fn render_workspace(
                             .hint_text(tr(language, "Domain name"))
                             .char_limit(256),
                     );
+                    if controller.focus_new_domain {
+                        resp.request_focus();
+                        controller.focus_new_domain = false;
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        controller.adding_domain = false;
+                        controller.new_domain_title.clear();
+                    }
                     let can_create = !controller.pending
                         && !controller.draft_dirty
                         && !controller.new_domain_title.trim().is_empty()

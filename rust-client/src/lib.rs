@@ -712,6 +712,7 @@ struct XRTranslateApp {
     model_task_manager: model_install::NativeModelTaskManager,
     runtime_installer: runtime_install::RuntimeInstaller,
     app_update_manager: app_update::AppUpdateManager,
+    update_dialog_open: bool,
     notified_update_version: Option<String>,
     notified_ready_update_version: Option<String>,
     backend_start_deadline: Option<std::time::Instant>,
@@ -1939,6 +1940,7 @@ impl Default for XRTranslateApp {
             model_task_manager,
             runtime_installer,
             app_update_manager,
+            update_dialog_open: false,
             notified_update_version: None,
             notified_ready_update_version: None,
             backend_start_deadline: None,
@@ -2210,8 +2212,6 @@ impl XRTranslateApp {
         self.modal_dialog.render(ctx, self.ui_language);
         let modal_action = self.modal_dialog.take_action();
         match modal_action {
-            Some(ui::modal::ModalAction::DownloadUpdate) => self.download_update(),
-            Some(ui::modal::ModalAction::InstallUpdate) => self.install_update_and_restart(),
             Some(ui::modal::ModalAction::RestartApplication) => {
                 #[cfg(not(target_os = "android"))]
                 self.restart(ctx);
@@ -2244,6 +2244,321 @@ impl XRTranslateApp {
                 self.pending_data_move = None;
             }
         }
+        self.render_update_dialog(ctx);
+    }
+
+    fn render_update_dialog(&mut self, ctx: &egui::Context) {
+        if !self.update_dialog_open || self.modal_dialog.open {
+            return;
+        }
+        let state = self.app_update_manager.state().clone();
+        if matches!(
+            state,
+            app_update::AppUpdateState::Idle
+                | app_update::AppUpdateState::Checking
+                | app_update::AppUpdateState::Current
+        ) {
+            self.update_dialog_open = false;
+            return;
+        }
+        let language = self.ui_language;
+        let title = match &state {
+            app_update::AppUpdateState::Available(_) => {
+                crate::i18n::tr(language, "A new version is here")
+            }
+            app_update::AppUpdateState::Downloading { .. } => {
+                crate::i18n::tr(language, "Downloading")
+            }
+            app_update::AppUpdateState::Ready(_) | app_update::AppUpdateState::Installing => {
+                crate::i18n::tr(language, "Update ready")
+            }
+            app_update::AppUpdateState::Failed(_) => crate::i18n::tr(language, "Update"),
+            _ => "",
+        };
+
+        let mut start_download = false;
+        let mut start_install = false;
+        let mut retry_download = false;
+
+        let closed = ui::modal::dialog_with_width(
+            ctx,
+            egui::Id::unique("app_update_dialog"),
+            language,
+            title,
+            360.0,
+            |ui| match &state {
+                app_update::AppUpdateState::Available(info) => {
+                    ui.label(
+                        egui::RichText::new(format!("v{}", info.version))
+                            .size(13.0)
+                            .strong()
+                            .color(ui::theme::primary_dark()),
+                    );
+                }
+                app_update::AppUpdateState::Downloading {
+                    info,
+                    downloaded,
+                    total,
+                } => {
+                    ui.label(
+                        egui::RichText::new(format!("v{}", info.version))
+                            .size(13.0)
+                            .strong()
+                            .color(ui::theme::primary_dark()),
+                    );
+                    ui.add_space(10.0);
+                    let fraction = if *total > 0 {
+                        (*downloaded as f32 / *total as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    ui.add(
+                        egui::ProgressBar::new(fraction)
+                            .desired_width(ui.available_width())
+                            .desired_height(8.0),
+                    );
+                    ui.add_space(6.0);
+                    let pct = (fraction * 100.0).round() as u32;
+                    let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
+                    let text = if *total > 0 {
+                        format!("{pct}% · {:.1} / {:.1} MB", mb(*downloaded), mb(*total))
+                    } else {
+                        format!("{:.1} MB", mb(*downloaded))
+                    };
+                    ui.weak(text);
+                }
+                app_update::AppUpdateState::Ready(info) => {
+                    ui.label(
+                        egui::RichText::new(format!("v{}", info.version))
+                            .size(13.0)
+                            .strong()
+                            .color(ui::theme::primary_dark()),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(crate::i18n::tr(language, "Install the update now?"))
+                            .size(13.5)
+                            .color(ui::theme::text_normal()),
+                    );
+                }
+                app_update::AppUpdateState::Installing => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(crate::i18n::tr(language, "Installing..."));
+                    });
+                }
+                app_update::AppUpdateState::Failed(error) => {
+                    ui.label(
+                        egui::RichText::new(crate::i18n::tr(
+                            language,
+                            "Could not complete the update. Please try again.",
+                        ))
+                        .size(13.5)
+                        .color(ui::theme::text_normal()),
+                    );
+                    if !error.trim().is_empty() {
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(error)
+                                    .size(12.0)
+                                    .color(ui::theme::text_weak()),
+                            )
+                            .wrap(),
+                        );
+                    }
+                }
+                _ => {}
+            },
+            |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    match &state {
+                        app_update::AppUpdateState::Available(_) => {
+                            if ui::components::icon_button(
+                                ui,
+                                crate::i18n::tr(language, "Update"),
+                                egui::include_image!(
+                                    "../../crates/xrtranslate-client-core/resources/icons/import.svg"
+                                ),
+                            )
+                            .clicked()
+                            {
+                                start_download = true;
+                            }
+                        }
+                        app_update::AppUpdateState::Ready(_) => {
+                            let label = crate::i18n::tr(
+                                language,
+                                if cfg!(target_os = "android") {
+                                    "Install"
+                                } else {
+                                    "Install and restart"
+                                },
+                            );
+                            if ui::components::icon_button(
+                                ui,
+                                label,
+                                egui::include_image!(
+                                    "../../crates/xrtranslate-client-core/resources/icons/reset.svg"
+                                ),
+                            )
+                            .clicked()
+                            {
+                                start_install = true;
+                            }
+                        }
+                        app_update::AppUpdateState::Failed(_) => {
+                            if ui::components::icon_button(
+                                ui,
+                                crate::i18n::tr(language, "Retry"),
+                                egui::include_image!(
+                                    "../../crates/xrtranslate-client-core/resources/icons/reset.svg"
+                                ),
+                            )
+                            .clicked()
+                            {
+                                retry_download = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                });
+            },
+        );
+
+        if closed {
+            self.update_dialog_open = false;
+        }
+        if start_download || retry_download {
+            self.download_update();
+            self.update_dialog_open = true;
+        } else if start_install {
+            self.install_update_and_restart();
+        }
+    }
+
+    fn render_bottom_update_progress_bar(&mut self, ctx: &egui::Context, content_rect: egui::Rect) {
+        if self.update_dialog_open {
+            return;
+        }
+        let app_update::AppUpdateState::Downloading {
+            info,
+            downloaded,
+            total,
+        } = self.app_update_manager.state().clone()
+        else {
+            return;
+        };
+        let bar_height = 12.0_f32;
+        let amplitude = 2.0_f32;
+        let wavelength = 44.0_f32;
+        let bar_rect = egui::Rect::from_min_max(
+            egui::pos2(content_rect.left(), content_rect.bottom() - bar_height),
+            egui::pos2(content_rect.right(), content_rect.bottom()),
+        );
+        let fraction = if total > 0 {
+            (downloaded as f32 / total as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let pct = (fraction * 100.0).round() as u32;
+        let phase_offset = (ctx.input(|i| i.time) as f32) * 3.2;
+        ctx.request_repaint();
+
+        egui::Area::new(egui::Id::unique("bottom_update_progress_bar"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(bar_rect.min)
+            .movable(false)
+            .constrain(false)
+            .show(ctx, |ui| {
+                let (rect, response) =
+                    ui.allocate_exact_size(bar_rect.size(), egui::Sense::click());
+                let painter = ui.painter();
+                let y_wave = |x: f32| {
+                    let phase = ((x - rect.left()) / wavelength) * std::f32::consts::TAU
+                        - phase_offset;
+                    rect.top() + amplitude + phase.sin() * amplitude
+                };
+                let paint_wavy_band = |width: f32, round_right: bool, color: egui::Color32| {
+                    if width <= 0.5 {
+                        return;
+                    }
+                    let right_x = rect.left() + width;
+                    let y_bot = rect.bottom();
+                    let cap_r = if round_right {
+                        let y_end = y_wave(right_x);
+                        ((y_bot - y_end) * 0.5).min(width * 0.5).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    let body_end = (right_x - cap_r).max(rect.left());
+                    let body_w = (body_end - rect.left()).max(0.0);
+                    let steps = (body_w / 2.0).ceil().max(1.0) as usize;
+
+                    let mut mesh = egui::Mesh::default();
+                    let mut edge = Vec::with_capacity(steps + 16);
+                    if body_w > 0.0 {
+                        for i in 0..=steps {
+                            let x = rect.left() + body_w * (i as f32 / steps as f32);
+                            let y = y_wave(x);
+                            edge.push(egui::pos2(x, y));
+                            let base = mesh.vertices.len() as u32;
+                            mesh.colored_vertex(egui::pos2(x, y), color);
+                            mesh.colored_vertex(egui::pos2(x, y_bot), color);
+                            if i > 0 {
+                                let prev = base - 2;
+                                mesh.add_triangle(prev, prev + 1, base);
+                                mesh.add_triangle(prev + 1, base + 1, base);
+                            }
+                        }
+                    }
+                    if round_right && cap_r > 0.25 {
+                        let y_top_end = y_wave(body_end);
+                        let mid_y = 0.5 * (y_top_end + y_bot);
+                        let ry = 0.5 * (y_bot - y_top_end);
+                        let center = egui::pos2(body_end, mid_y);
+                        let center_idx = mesh.vertices.len() as u32;
+                        mesh.colored_vertex(center, color);
+                        let arc_steps = 12usize;
+                        for j in 0..=arc_steps {
+                            let angle = -std::f32::consts::FRAC_PI_2
+                                + std::f32::consts::PI * (j as f32 / arc_steps as f32);
+                            let pt = egui::pos2(
+                                body_end + angle.cos() * cap_r,
+                                mid_y + angle.sin() * ry,
+                            );
+                            edge.push(pt);
+                            let idx = mesh.vertices.len() as u32;
+                            mesh.colored_vertex(pt, color);
+                            if j > 0 {
+                                mesh.add_triangle(center_idx, idx - 1, idx);
+                            }
+                        }
+                    }
+                    painter.add(egui::Shape::mesh(mesh));
+                    if edge.len() >= 2 {
+                        painter.add(egui::Shape::line(edge, egui::Stroke::new(1.0, color)));
+                    }
+                };
+
+                paint_wavy_band(
+                    rect.width(),
+                    false,
+                    ui::theme::border().gamma_multiply(0.32),
+                );
+                paint_wavy_band(
+                    rect.width() * fraction,
+                    fraction < 0.999,
+                    ui::theme::primary(),
+                );
+                if response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("v{} · {pct}%", info.version))
+                    .clicked()
+                {
+                    self.update_dialog_open = true;
+                }
+            });
     }
 
     pub(crate) fn plugin_enabled(&self, id: PluginId) -> bool {
@@ -3533,6 +3848,10 @@ impl XRTranslateApp {
             self.app_update_manager.state(),
             app_update::AppUpdateState::Checking
         );
+        let was_downloading = matches!(
+            self.app_update_manager.state(),
+            app_update::AppUpdateState::Downloading { .. }
+        );
         let was_failed = matches!(
             self.app_update_manager.state(),
             app_update::AppUpdateState::Failed(_)
@@ -3541,14 +3860,17 @@ impl XRTranslateApp {
         if !was_failed
             && let app_update::AppUpdateState::Failed(error) = self.app_update_manager.state()
         {
-            self.notify_error(
-                if was_checking {
-                    "Could not check for updates. Try again later."
-                } else {
-                    "Could not complete the update. Please try again."
-                },
-                error,
-            );
+            if was_downloading {
+                // Report download failure inside the same update dialog.
+                self.update_dialog_open = true;
+            } else if was_checking {
+                self.notify_error(
+                    "Could not check for updates. Try again later.",
+                    error.clone(),
+                );
+            } else {
+                self.update_dialog_open = true;
+            }
         }
     }
 
@@ -3581,8 +3903,7 @@ impl XRTranslateApp {
             return;
         }
         self.notified_update_version = Some(info.version.clone());
-        self.modal_dialog =
-            ui::modal::ModalDialog::update_available(&info.version, self.ui_language);
+        self.update_dialog_open = true;
     }
 
     fn show_ready_update(&mut self) {
@@ -3596,7 +3917,7 @@ impl XRTranslateApp {
             return;
         }
         self.notified_ready_update_version = Some(info.version.clone());
-        self.modal_dialog = ui::modal::ModalDialog::update_ready(&info.version, self.ui_language);
+        self.update_dialog_open = true;
     }
 
     pub fn download_update(&mut self) {
@@ -6080,6 +6401,7 @@ impl eframe::App for XRTranslateApp {
             self.audio_system.set_audio_studio_metering(false);
             let companion_layout = ui::render_onboarding_fullscreen(self, ui);
             self.render_modal_layer(ui.ctx());
+            self.render_bottom_update_progress_bar(ui.ctx(), ui.ctx().content_rect());
             self.observe_companion_errors();
             ui::companion::show(
                 ui.ctx(),
@@ -6377,6 +6699,7 @@ impl eframe::App for XRTranslateApp {
             window_backdrop::set_material(window, backdrop);
         }
         self.render_modal_layer(ui.ctx());
+        self.render_bottom_update_progress_bar(ui.ctx(), content.response.rect);
         self.observe_companion_errors();
         ui::tutorial::controls(ui.ctx(), content.response.rect, self.ui_language);
         if !is_history_presentation || ui::tutorial::active(ui.ctx()) {

@@ -50,9 +50,9 @@ pub(super) fn picker(
     search: &mut String,
 ) -> bool {
     let label = if selected.is_empty() {
-        tr(language, "Choose a domain").to_owned()
+        format!("{} ▾", tr(language, "Choose a domain"))
     } else {
-        domain_path_label(snapshot, selected, language)
+        format!("{} ▾", domain_path_label(snapshot, selected, language))
     };
     let mut changed = false;
     egui::menu::MenuButton::new(label)

@@ -26,10 +26,6 @@ impl Draft {
             .id_salt(("recognition_aliases", &node.id))
             .default_open(!node.recognition_aliases.is_empty())
             .show(ui, |ui| {
-                ui.weak(tr(
-                    language,
-                    "Enter multiple spellings separated by line breaks or commas. Hotwords use the correct spelling.",
-                ));
                 let available: Vec<_> = (0..LANGUAGE_CODES.len())
                     .filter(|&index| {
                         !node.values[index].trim().is_empty()
@@ -39,7 +35,6 @@ impl Draft {
                     })
                     .collect();
                 if available.is_empty() {
-                    ui.weak(tr(language, "Enter the correct word first."));
                     return;
                 }
                 if self
@@ -63,19 +58,21 @@ impl Draft {
                 }
                 let selected = self.selected.as_mut().unwrap();
                 ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_id_salt(("alias_language", &node.id))
-                        .selected_text(editor::language_name(language, *selected))
-                        .show_ui(ui, |ui| {
-                            for &index in &available {
-                                components::selectable_value(
-                                    ui,
-                                    selected,
-                                    index,
-                                    editor::language_name(language, index),
-                                );
-                            }
-                        });
-                    ui.label(format!("→ {}", node.values[*selected].trim()));
+                    if available.len() > 1 {
+                        egui::ComboBox::from_id_salt(("alias_language", &node.id))
+                            .selected_text(editor::language_name(language, *selected))
+                            .show_ui(ui, |ui| {
+                                for &index in &available {
+                                    components::selectable_value(
+                                        ui,
+                                        selected,
+                                        index,
+                                        editor::language_name(language, index),
+                                    );
+                                }
+                            });
+                    }
+                    ui.weak(format!("→ {}", node.values[*selected].trim()));
                 });
                 let code = LANGUAGE_CODES[*selected];
                 let value = text.entry(code.into()).or_default();

@@ -9612,6 +9612,14 @@ pub(super) const DICTIONARY: &[(&str, &str, &str, &str, &str)] = &[
     ("Octopus", "小章鱼", "タコ", "꼬마 문어", "Осьминожка"),
     ("Cat", "猫", "猫", "고양이", "Кот"),
     ("Bunny", "小兔子", "ウサギ", "토끼", "Кролик"),
+    (
+        "Idiomatic Chinese",
+        "说地道中文",
+        "自然な中国語",
+        "자연스러운 중국어",
+        "Естественный китайский",
+    ),
+    ("Add language", "添加语种", "言語を追加", "언어 추가", "Добавить язык"),
     ("Love you", "爱你", "愛してる", "사랑해", "Люблю"),
     (
         "Mask multilingual profanity in OSC messages.",

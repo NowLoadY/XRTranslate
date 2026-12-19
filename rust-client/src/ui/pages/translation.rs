@@ -82,16 +82,28 @@ pub fn render(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
         return;
     }
 
+    let dock_bg = ui.painter().add(egui::Shape::Noop);
     let bottom_panel = egui::Panel::bottom("translation_text_composer")
         .show_separator_line(false)
         .frame(egui::Frame::new().inner_margin(egui::Margin {
-            top: 8,
-            bottom: 8,
+            top: 10,
+            bottom: 10,
             ..egui::Margin::ZERO
         }))
         .show(ui, |ui| {
             app.render_text_composer(ui);
         });
+
+    let full_x = ui.clip_rect().x_range();
+    let dock_fill = crate::ui::theme::modal_backdrop();
+    ui.painter().set(
+        dock_bg,
+        egui::Shape::rect_filled(
+            egui::Rect::from_x_y_ranges(full_x, bottom_panel.response.rect.min.y..=ui.clip_rect().max.y),
+            0.0,
+            dock_fill,
+        ),
+    );
 
     egui::ScrollArea::vertical()
         .id_salt("translation_page_scroll")
@@ -100,8 +112,9 @@ pub fn render(app: &mut crate::XRTranslateApp, ui: &mut egui::Ui) {
 
     components::paint_wavy_clip_divider(
         ui,
-        bottom_panel.response.rect.x_range(),
+        full_x,
         bottom_panel.response.rect.min.y,
+        dock_fill,
     );
 }
 

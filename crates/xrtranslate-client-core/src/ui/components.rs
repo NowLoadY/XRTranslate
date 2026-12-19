@@ -519,21 +519,24 @@ pub fn wavy_divider_black_shadow(ui: &mut Ui) {
     }
 }
 
-/// Paints a wavy divider along `y_seam` that visually clips scrollable content
-/// above it to the sine curve: content reaches down into the wave troughs
-/// (`y_seam`), while a curved triangle-strip mask hides everything below the
-/// wave arches before stroking the shadowed wavy line on top.
+/// Paints a calm wavy top edge along `y_seam` that seamlessly extends a
+/// bottom dock (`fill`) over the clipped bottom edge of scrollable content.
 ///
 /// Call this *after* rendering the scrollable content above the bottom panel so
-/// the mask and wave stroke layer cleanly over the clipped edge.
-pub fn paint_wavy_clip_divider(ui: &egui::Ui, x_range: egui::Rangef, y_seam: f32) {
+/// the wave arches mask the clipped edge cleanly into the dock surface below.
+pub fn paint_wavy_clip_divider(
+    ui: &egui::Ui,
+    x_range: egui::Rangef,
+    y_seam: f32,
+    fill: Color32,
+) {
     let width = x_range.span();
     if width <= 1.0 {
         return;
     }
 
-    let amplitude = 2.0_f32;
-    let wavelength = 12.0_f32;
+    let amplitude = 2.5_f32;
+    let wavelength = 52.0_f32;
     let stroke_width = 1.5_f32;
     let y_center = y_seam - amplitude;
     let clip_rect = egui::Rect::from_x_y_ranges(
@@ -544,22 +547,11 @@ pub fn paint_wavy_clip_divider(ui: &egui::Ui, x_range: egui::Rangef, y_seam: f32
         return;
     }
 
-    let focused = ui.input(|i| i.focused);
-    let backdrop = theme::content_backdrop(focused);
-    let a = backdrop.a() as f32 / 255.0;
-    // `Color32` stores premultiplied RGB, so composite directly over light Mica.
-    let mica = 242.0_f32;
-    let r = (backdrop.r() as f32 + mica * (1.0 - a)).round().min(255.0) as u8;
-    let g = (backdrop.g() as f32 + mica * (1.0 - a)).round().min(255.0) as u8;
-    let b = (backdrop.b() as f32 + mica * (1.0 - a)).round().min(255.0) as u8;
-    let mask_color = Color32::from_rgb(r, g, b);
-
     let steps = (width.ceil() as usize).max(1);
     let mut mesh = egui::Mesh::default();
     mesh.vertices.reserve((steps + 1) * 2);
     mesh.indices.reserve(steps * 6);
 
-    let mut points_shadow = Vec::with_capacity(steps / 2 + 2);
     let mut points_main = Vec::with_capacity(steps / 2 + 2);
 
     for i in 0..=steps {
@@ -569,8 +561,8 @@ pub fn paint_wavy_clip_divider(ui: &egui::Ui, x_range: egui::Rangef, y_seam: f32
         let y = y_center + phase.sin() * amplitude;
 
         let base = mesh.vertices.len() as u32;
-        mesh.colored_vertex(egui::pos2(x, y), mask_color);
-        mesh.colored_vertex(egui::pos2(x, y_seam + 1.5), mask_color);
+        mesh.colored_vertex(egui::pos2(x, y), fill);
+        mesh.colored_vertex(egui::pos2(x, y_seam + 0.5), fill);
         if i > 0 {
             let prev = base - 2;
             mesh.add_triangle(prev, prev + 1, base);
@@ -578,20 +570,16 @@ pub fn paint_wavy_clip_divider(ui: &egui::Ui, x_range: egui::Rangef, y_seam: f32
         }
 
         if i % 2 == 0 || i == steps {
-            points_shadow.push(egui::pos2(x, y + 0.8));
             points_main.push(egui::pos2(x, y));
         }
     }
 
+    let stroke_color = Color32::from_rgb(15, 23, 42);
     let painter = ui.painter();
     painter.add(egui::Shape::mesh(mesh));
     painter.add(egui::Shape::line(
-        points_shadow,
-        Stroke::new(stroke_width, Color32::from_black_alpha(35)),
-    ));
-    painter.add(egui::Shape::line(
         points_main,
-        Stroke::new(stroke_width, Color32::from_rgb(15, 23, 42)),
+        Stroke::new(stroke_width, stroke_color),
     ));
 }
 

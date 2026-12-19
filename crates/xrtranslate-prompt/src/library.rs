@@ -132,6 +132,7 @@ impl PromptTemplateProfile {
         graph.remove_invalid_socket_links();
         graph.restore_translation_style_binding();
         graph.upgrade_known_translation_style_order();
+        graph.upgrade_known_translation_style_presets();
         graph.auto_layout();
 
         if let Err(err) = graph.validate_for_activation() {
@@ -302,6 +303,7 @@ impl PromptTemplateLibrary {
                 profile.graph.remove_invalid_socket_links();
                 profile.graph.restore_translation_style_binding();
                 profile.graph.upgrade_known_translation_style_order();
+                profile.graph.upgrade_known_translation_style_presets();
             }
             profile.read_only = false;
         }

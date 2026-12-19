@@ -43,8 +43,6 @@ pub struct ModalDialog {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModalAction {
-    DownloadUpdate,
-    InstallUpdate,
     RestartApplication,
     MoveUserData,
     ConfirmResourceDeletion,
@@ -98,46 +96,6 @@ impl ModalDialog {
             show_cancel_button: true,
             cancel_label: crate::i18n::tr(language, "Later").into(),
             ok_action: Some(ModalAction::RestartApplication),
-            ..Self::default()
-        }
-    }
-
-    pub fn update_available(version: &str, language: crate::i18n::UiLanguage) -> Self {
-        Self {
-            open: true,
-            pages: vec![ModalPage::new(
-                crate::i18n::tr(language, "A new version is here"),
-                "",
-            )],
-            update_version: Some(format!("v{version}")),
-            ok_label: crate::i18n::tr(language, "Update").into(),
-            show_cancel_button: true,
-            cancel_label: crate::i18n::tr(language, "Later").into(),
-            ok_action: Some(ModalAction::DownloadUpdate),
-            ..Self::default()
-        }
-    }
-
-    pub fn update_ready(version: &str, language: crate::i18n::UiLanguage) -> Self {
-        Self {
-            open: true,
-            pages: vec![ModalPage::new(
-                crate::i18n::tr(language, "Update ready"),
-                crate::i18n::tr(language, "Install the update now?"),
-            )],
-            update_version: Some(format!("v{version}")),
-            ok_label: crate::i18n::tr(
-                language,
-                if cfg!(target_os = "android") {
-                    "Install"
-                } else {
-                    "Install and restart"
-                },
-            )
-            .into(),
-            show_cancel_button: true,
-            cancel_label: crate::i18n::tr(language, "Later").into(),
-            ok_action: Some(ModalAction::InstallUpdate),
             ..Self::default()
         }
     }
@@ -510,7 +468,7 @@ pub fn dialog_with_width(
                 },
             );
         });
-    close || response.should_close()
+    close || response.should_close() || response.backdrop_response.clicked()
 }
 
 /// Returns a decision only when the user confirms or dismisses the dialog.

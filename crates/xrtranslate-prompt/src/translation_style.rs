@@ -11,6 +11,8 @@ pub(crate) const DEFAULT_TRANSLATION_STYLE: &str = concat!(
     "When encountering slang, idioms, internet expressions, or conversational speech, convey the intended meaning using an expression that native speakers of the target language would naturally understand and use rather than translating it literally."
 );
 
+pub(crate) const IDIOMATIC_CHINESE_STYLE_NAME: &str = "Idiomatic Chinese";
+
 const CHINESE_TRANSLATION_STYLE: &str = concat!(
     "Translate the input into the most natural, idiomatic Simplified Chinese used by native speakers in Mainland China.\n\n",
     "The goal is for the output to sound as though it was originally spoken or written by a person from Mainland China, not translated from another language.\n\n",
@@ -210,6 +212,27 @@ impl PromptNodeGraph {
         }
     }
 
+    /// Rename unmodified legacy built-in style presets so saved copies and
+    /// imports collapse with the current built-in card instead of duplicating.
+    /// Any custom preset that merely shares the old name is left untouched.
+    pub(crate) fn upgrade_known_translation_style_presets(&mut self) {
+        let Some(style) = &mut self.translation_style else {
+            return;
+        };
+        let has_renamed = style
+            .presets
+            .iter()
+            .any(|preset| preset.name == IDIOMATIC_CHINESE_STYLE_NAME);
+        if has_renamed {
+            return;
+        }
+        for preset in &mut style.presets {
+            if preset.name == "Chinese" && preset.text == CHINESE_TRANSLATION_STYLE {
+                preset.name = IDIOMATIC_CHINESE_STYLE_NAME.into();
+            }
+        }
+    }
+
     fn node_reaches_target(&self, node_id: &str, target: PromptTarget) -> bool {
         let mut pending = vec![node_id];
         let mut visited = std::collections::HashSet::new();
@@ -248,7 +271,7 @@ impl PromptNodeGraph {
         self.save_style_preset("Default");
         self.translation_style.as_mut().unwrap().presets.extend(
             [
-                ("Chinese", CHINESE_TRANSLATION_STYLE),
+                (IDIOMATIC_CHINESE_STYLE_NAME, CHINESE_TRANSLATION_STYLE),
                 ("Cute", CUTE_TRANSLATION_STYLE),
             ]
             .into_iter()
@@ -287,5 +310,49 @@ impl PromptNodeGraph {
             self.connect(&style, &join, 1);
         }
         self.auto_layout();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_builtin_chinese_preset_upgrades_without_touching_custom_presets() {
+        let mut graph = PromptNodeGraph::builtin_default();
+        let presets = &mut graph.translation_style.as_mut().unwrap().presets;
+        assert!(
+            presets
+                .iter()
+                .any(|p| p.name == IDIOMATIC_CHINESE_STYLE_NAME && p.text == CHINESE_TRANSLATION_STYLE)
+        );
+        assert!(!presets.iter().any(|p| p.name == "Chinese"));
+
+        // Simulate a legacy saved copy holding the old built-in name.
+        presets
+            .iter_mut()
+            .find(|p| p.name == IDIOMATIC_CHINESE_STYLE_NAME)
+            .unwrap()
+            .name = "Chinese".into();
+        graph.upgrade_known_translation_style_presets();
+        let presets = &graph.translation_style.as_ref().unwrap().presets;
+        assert!(presets.iter().any(|p| p.name == IDIOMATIC_CHINESE_STYLE_NAME));
+        assert!(!presets.iter().any(|p| p.name == "Chinese"));
+
+        // A user-authored preset that happens to be named "Chinese" must stay untouched.
+        let mut custom = PromptNodeGraph::builtin_default();
+        let custom_presets = &mut custom.translation_style.as_mut().unwrap().presets;
+        custom_presets.retain(|p| p.name != IDIOMATIC_CHINESE_STYLE_NAME);
+        custom_presets.push(TranslationStylePreset {
+            name: "Chinese".into(),
+            text: "My custom Chinese translation rule.".into(),
+        });
+        custom.upgrade_known_translation_style_presets();
+        let custom_presets = &custom.translation_style.as_ref().unwrap().presets;
+        assert!(
+            custom_presets
+                .iter()
+                .any(|p| p.name == "Chinese" && p.text == "My custom Chinese translation rule.")
+        );
     }
 }

@@ -6,11 +6,51 @@ pub(super) struct TermForm {
     pub incoming_edges: Vec<GraphEdge>,
     pub new_domain: Option<GraphDomain>,
     pub languages: Option<[usize; 2]>,
+    manual_languages: [bool; 2],
+    extra_languages: Vec<usize>,
     pub focus_input: bool,
     domain_search: String,
     duplicate_query: Option<(String, Vec<String>, usize)>,
     duplicates: Vec<usize>,
     pub aliases: aliases::Draft,
+}
+
+/// Lightweight script-based language inference so users can just type without
+/// manually picking a language dropdown first.
+fn detect_script_language(text: &str) -> Option<usize> {
+    let mut has_hiragana_or_katakana = false;
+    let mut has_hangul = false;
+    let mut has_cyrillic = false;
+    let mut has_han = false;
+    let mut has_latin = false;
+    for ch in text.chars() {
+        match ch {
+            '\u{3040}'..='\u{309F}' | '\u{30A0}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' => {
+                has_hiragana_or_katakana = true;
+            }
+            '\u{AC00}'..='\u{D7AF}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' => {
+                has_hangul = true;
+            }
+            '\u{0400}'..='\u{04FF}' => has_cyrillic = true,
+            '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' => has_han = true,
+            'a'..='z' | 'A'..='Z' => has_latin = true,
+            _ => {}
+        }
+    }
+    let code = if has_hiragana_or_katakana {
+        "ja"
+    } else if has_hangul {
+        "ko"
+    } else if has_cyrillic {
+        "ru"
+    } else if has_han {
+        "zh"
+    } else if has_latin {
+        "en"
+    } else {
+        return None;
+    };
+    LANGUAGE_CODES.iter().position(|&c| c == code)
 }
 
 impl TermForm {
@@ -155,24 +195,208 @@ pub(super) fn render_inspector(
     });
     egui::ScrollArea::vertical().id_salt(("corpus_inspector", &node.id))
         .max_height((height - 36.0).max(80.0)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
+        let form_width = ui.available_width().min(620.0);
+        ui.set_max_width(form_width);
         ui.add_enabled_ui(!controller.pending, |ui| {
             let mut changed = false;
-            ui.strong(tr(language, "Domain"));
-            if form.new_domain.is_some() {
-                ui.horizontal(|ui| {
-                    ui.label(tr(language, "New domain"));
-                    if ui.small_button(tr(language, "Choose existing domain")).clicked() {
-                        form.new_domain = None;
-                        changed = true;
-                    }
+            let mut submit_enter = false;
+            // Lead with the word/translation pair so users can start typing immediately.
+            let primary = preferred_language_index(language);
+            let languages = form
+                .languages
+                .get_or_insert([primary, if primary == 1 { 0 } else { 1 }]);
+            let mut render_pair_slot = |ui: &mut egui::Ui, position: usize, slot_width: f32| {
+                ui.push_id(("term_language", position), |ui| {
+                    ui.horizontal(|ui| {
+                        let combo_w = 104.0;
+                        let before_lang = languages[position];
+                        egui::ComboBox::from_id_salt("language")
+                            .width(combo_w)
+                            .selected_text(language_name(language, languages[position]))
+                            .show_ui(ui, |ui| {
+                                for index in 0..LANGUAGE_CODES.len() {
+                                    if index != languages[1 - position] {
+                                        components::selectable_value(
+                                            ui,
+                                            &mut languages[position],
+                                            index,
+                                            language_name(language, index),
+                                        );
+                                    }
+                                }
+                            });
+                        if languages[position] != before_lang {
+                            form.manual_languages[position] = true;
+                        }
+                        let edit_w = (slot_width - combo_w - 8.0).max(110.0);
+                        let response = ui.add(
+                            egui::TextEdit::singleline(&mut node.values[languages[position]])
+                                .id_salt("value")
+                                .desired_width(edit_w)
+                                .char_limit(512)
+                                .hint_text(tr(
+                                    language,
+                                    if position == 0 {
+                                        "Enter a word or phrase"
+                                    } else {
+                                        "Translation (optional)"
+                                    },
+                                )),
+                        );
+                        if position == 0 && form.focus_input {
+                            response.request_focus();
+                            form.focus_input = false;
+                        }
+                        if response.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.command)
+                        {
+                            submit_enter = true;
+                        }
+                        if response.changed() {
+                            changed = true;
+                            // Auto-assign language from typed script when not manually pinned.
+                            if !form.manual_languages[position]
+                                && let Some(detected) =
+                                    detect_script_language(&node.values[languages[position]])
+                                && detected != languages[position]
+                            {
+                                let cur = languages[position];
+                                let other_pos = 1 - position;
+                                if detected == languages[other_pos] {
+                                    if !form.manual_languages[other_pos]
+                                        && node.values[detected].trim().is_empty()
+                                    {
+                                        let typed = std::mem::take(&mut node.values[cur]);
+                                        node.values[detected] = typed;
+                                        languages.swap(0, 1);
+                                    }
+                                } else if node.values[detected].trim().is_empty() {
+                                    let typed = std::mem::take(&mut node.values[cur]);
+                                    node.values[detected] = typed;
+                                    languages[position] = detected;
+                                }
+                            }
+                        }
+                    });
                 });
+            };
+            if form_width >= 480.0 {
+                let slot_w = ((form_width - 28.0) * 0.5).max(200.0);
+                ui.horizontal(|ui| {
+                    render_pair_slot(ui, 0, slot_w);
+                    ui.weak("↔");
+                    render_pair_slot(ui, 1, slot_w);
+                });
+            } else {
+                render_pair_slot(ui, 0, form_width);
+                render_pair_slot(ui, 1, form_width);
+            }
+
+            // Keep any populated secondary languages visible and let users add more on demand.
+            form.extra_languages
+                .retain(|idx| !languages.contains(idx));
+            for idx in 0..LANGUAGE_CODES.len() {
+                if !languages.contains(&idx)
+                    && !node.values[idx].trim().is_empty()
+                    && !form.extra_languages.contains(&idx)
+                {
+                    form.extra_languages.push(idx);
+                }
+            }
+            let mut remove_extra = None;
+            let extra_snapshot = form.extra_languages.clone();
+            for (row, &lang_idx) in extra_snapshot.iter().enumerate() {
+                let mut current = lang_idx;
+                ui.push_id(("extra_term_language", row), |ui| {
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_id_salt("extra_lang")
+                            .width(104.0)
+                            .selected_text(language_name(language, current))
+                            .show_ui(ui, |ui| {
+                                for candidate in 0..LANGUAGE_CODES.len() {
+                                    let taken = languages.contains(&candidate)
+                                        || (candidate != current
+                                            && form.extra_languages.contains(&candidate));
+                                    if !taken {
+                                        components::selectable_value(
+                                            ui,
+                                            &mut current,
+                                            candidate,
+                                            language_name(language, candidate),
+                                        );
+                                    }
+                                }
+                            });
+                        if current != lang_idx {
+                            let moved = std::mem::take(&mut node.values[lang_idx]);
+                            node.values[current] = moved;
+                            form.extra_languages[row] = current;
+                            changed = true;
+                        }
+                        let edit_w = (ui.available_width() - 30.0).max(120.0);
+                        changed |= ui
+                            .add(
+                                egui::TextEdit::singleline(&mut node.values[current])
+                                    .desired_width(edit_w)
+                                    .char_limit(512)
+                                    .hint_text(tr(language, "Translation (optional)")),
+                            )
+                            .changed();
+                        if ui.small_button("×").clicked() {
+                            remove_extra = Some(row);
+                        }
+                    });
+                });
+            }
+            if let Some(row) = remove_extra {
+                let removed = form.extra_languages.remove(row);
+                if !node.values[removed].is_empty() {
+                    node.values[removed].clear();
+                    changed = true;
+                }
+            }
+            if let Some(next_lang) = (0..LANGUAGE_CODES.len())
+                .find(|idx| !languages.contains(idx) && !form.extra_languages.contains(idx))
+                && ui
+                    .small_button(format!("+ {}", tr(language, "Add language")))
+                    .clicked()
+            {
+                form.extra_languages.push(next_lang);
+            }
+
+            ui.add_space(10.0);
+            if form.new_domain.is_some() {
+                let mut cancel_new_domain = false;
                 if let Some(domain) = &mut form.new_domain {
-                    changed |= ui.add(egui::TextEdit::singleline(&mut domain.title)
-                        .id_salt("new_term_domain").desired_width(ui.available_width())
-                        .hint_text(tr(language, "Domain name")).char_limit(256)).changed();
-                    let existing = snapshot.domains.iter().find(|existing|
-                        !is_wordbook_id(&existing.id) && existing.parent_id.is_none() && existing.title.trim().to_lowercase() == domain.title.trim().to_lowercase());
+                    ui.horizontal(|ui| {
+                        ui.weak(tr(language, "Domain"));
+                        let back_label = tr(language, "Choose existing domain");
+                        let input_width = (ui.available_width() - 210.0).max(140.0);
+                        changed |= ui
+                            .add(
+                                egui::TextEdit::singleline(&mut domain.title)
+                                    .id_salt("new_term_domain")
+                                    .desired_width(input_width)
+                                    .hint_text(tr(language, "Domain name"))
+                                    .char_limit(256),
+                            )
+                            .changed();
+                        if ui.small_button(back_label).clicked() {
+                            cancel_new_domain = true;
+                        }
+                    });
+                }
+                if cancel_new_domain {
+                    form.new_domain = None;
+                    changed = true;
+                }
+                if let Some(domain) = &form.new_domain {
+                    let existing = snapshot.domains.iter().find(|existing| {
+                        !is_wordbook_id(&existing.id)
+                            && existing.parent_id.is_none()
+                            && existing.title.trim().to_lowercase()
+                                == domain.title.trim().to_lowercase()
+                    });
                     if let Some(existing) = existing
                         && components::button(ui, tr(language, "Use existing domain")).clicked()
                     {
@@ -182,58 +406,45 @@ pub(super) fn render_inspector(
                     }
                 }
             } else {
-                changed |= domains::picker(ui, snapshot, language, &mut node.domain_id, &mut form.domain_search);
-                if ui.small_button(tr(language, "Create a domain")).clicked() {
-                    form.new_domain = Some(GraphDomain {
-                        id: uuid::Uuid::new_v4().to_string(), title: String::new(),
-                        enabled: true, parent_id: None, cue_words: None,
-                    });
-                    changed = true;
-                }
-                if !node.domain_id.is_empty() && !domain_effective_enabled(controller, snapshot, &node.domain_id) {
-                    ui.weak(tr(language, "This domain is disabled. Saved terms apply after it is enabled."));
-                }
-            }
-            ui.add_space(10.0);
-            ui.strong(tr(language, "Word and translations"));
-            let primary = preferred_language_index(language);
-            let languages = form.languages.get_or_insert([primary, if primary == 1 { 0 } else { 1 }]);
-            for position in 0..2 {
-                ui.push_id(("term_language", position), |ui| {
-                    ui.horizontal(|ui| {
-                        egui::ComboBox::from_id_salt("language")
-                            .width(116.0)
-                            .selected_text(language_name(language, languages[position]))
-                            .show_ui(ui, |ui| {
-                                for index in 0..LANGUAGE_CODES.len() {
-                                    if index != languages[1 - position] {
-                                        components::selectable_value(ui, &mut languages[position], index, language_name(language, index));
-                                    }
-                                }
-                            });
-                        let response = ui.add(egui::TextEdit::singleline(&mut node.values[languages[position]])
-                            .id_salt("value").desired_width(ui.available_width()).char_limit(512)
-                            .hint_text(tr(language, if position == 0 { "Enter a word or phrase" } else { "Translation (optional)" })));
-                        if position == 0 && form.focus_input {
-                            response.request_focus();
-                            form.focus_input = false;
-                        }
-                        changed |= response.changed();
-                    });
-                });
-            }
-            egui::CollapsingHeader::new(tr(language, "Other languages")).id_salt(("term_languages", &node.id))
-                .show(ui, |ui| {
-                    for index in 0..LANGUAGE_CODES.len() {
-                        if languages.contains(&index) { continue; }
-                        ui.horizontal(|ui| {
-                            ui.add_sized([116.0, 22.0], egui::Label::new(language_name(language, index)).truncate());
-                            changed |= ui.add(egui::TextEdit::singleline(&mut node.values[index])
-                                .desired_width(ui.available_width()).char_limit(512)).changed();
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak(tr(language, "Domain"));
+                    changed |= domains::picker(
+                        ui,
+                        snapshot,
+                        language,
+                        &mut node.domain_id,
+                        &mut form.domain_search,
+                    );
+                    if ui
+                        .small_button("+")
+                        .on_hover_text(tr(language, "Create a domain"))
+                        .clicked()
+                    {
+                        form.new_domain = Some(GraphDomain {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            title: String::new(),
+                            enabled: true,
+                            parent_id: None,
+                            cue_words: None,
                         });
+                        changed = true;
                     }
                 });
-            changed |= form.aliases.render(ui, &mut node, language);
+                if !node.domain_id.is_empty()
+                    && !domain_effective_enabled(controller, snapshot, &node.domain_id)
+                {
+                    ui.weak(tr(
+                        language,
+                        "This domain is disabled. Saved terms apply after it is enabled.",
+                    ));
+                }
+            }
+            ui.add_space(6.0);
+            if node.values.iter().any(|v| !v.trim().is_empty())
+                || !node.recognition_aliases.is_empty()
+            {
+                changed |= form.aliases.render(ui, &mut node, language);
+            }
             if form.new_domain.is_none() {
                 let matches = form.matching_words(&node, snapshot);
                 if !matches.is_empty() {
@@ -307,8 +518,17 @@ pub(super) fn render_inspector(
                     action = Some(Action::Discard);
                 }
             });
-            if can_save && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) {
+            if can_save && submit_enter {
                 action = Some(Action::Save(false));
+            }
+            if can_save && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) {
+                action = Some(Action::Save(controller.new_node));
+            }
+            if !controller.draft_dirty
+                && !controller.pending
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            {
+                action = Some(Action::Close);
             }
             if !controller.new_node && !controller.draft_dirty {
                 ui.add_space(8.0);

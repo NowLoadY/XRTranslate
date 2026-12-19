@@ -64,16 +64,31 @@ fn render_page(
     context: OscPageContext<'_>,
 ) -> Vec<OscUiAction> {
     let mut actions = Vec::new();
+    let dock_bg = ui.painter().add(egui::Shape::Noop);
     let bottom_panel = egui::Panel::bottom(ui.make_persistent_id("osc_bottom_input_bar"))
         .show_separator_line(false)
         .frame(egui::Frame::new().inner_margin(egui::Margin {
-            top: 8,
-            bottom: 8,
+            top: 10,
+            bottom: 10,
             ..egui::Margin::ZERO
         }))
         .show(ui, |ui| {
             canvas::render_bottom_input_bar(plugin, ui, context, &mut actions);
         });
+
+    let full_x = ui.clip_rect().x_range();
+    let dock_fill = crate::ui::theme::modal_backdrop();
+    ui.painter().set(
+        dock_bg,
+        egui::Shape::rect_filled(
+            egui::Rect::from_x_y_ranges(
+                full_x,
+                bottom_panel.response.rect.min.y..=ui.clip_rect().max.y,
+            ),
+            0.0,
+            dock_fill,
+        ),
+    );
 
     egui::ScrollArea::vertical()
         .id_salt("osc_page_scroll")
@@ -181,8 +196,9 @@ fn render_page(
 
     crate::ui::components::paint_wavy_clip_divider(
         ui,
-        bottom_panel.response.rect.x_range(),
+        full_x,
         bottom_panel.response.rect.min.y,
+        dock_fill,
     );
 
     actions
