@@ -9,7 +9,9 @@ use xrtranslate_prompt::{
     AsrPromptContext, PromptExecutionTrace, PromptNodeGraph, PromptNodeKind, PromptTarget,
 };
 
-use super::{InferenceFailure, language_name, normalized_code};
+use xrtranslate_protocol::ErrorEvent;
+
+use super::{language_name, normalized_code};
 
 #[derive(Clone, Debug)]
 pub(super) struct AsrPromptPolicy {
@@ -52,7 +54,7 @@ impl AsrPromptPolicy {
         source_language: &str,
         expected_languages: &str,
         context: &AsrPromptContext,
-    ) -> Result<AsrPromptDelivery, InferenceFailure> {
+    ) -> Result<AsrPromptDelivery, ErrorEvent> {
         let mut delivery = AsrPromptDelivery::default();
         if self.supports_vocabulary_bias {
             delivery.vocabulary_bias = context
@@ -134,7 +136,7 @@ impl AsrPromptPolicy {
                 render_context,
             )
             .map_err(|error| {
-                InferenceFailure::runtime(format!("cannot render {target:?} ASR prompt: {error}"))
+                ErrorEvent::actionable(format!("cannot render {target:?} ASR prompt: {error}"))
             })?;
         delivery.prompt_trace = Some(rendered.trace.clone());
         let text = rendered
@@ -146,7 +148,7 @@ impl AsrPromptPolicy {
             .collect::<Vec<_>>()
             .join("\n\n");
         if text.is_empty() {
-            return Err(InferenceFailure::runtime(format!(
+            return Err(ErrorEvent::actionable(format!(
                 "{target:?} ASR prompt rendered no text"
             )));
         }
@@ -155,7 +157,7 @@ impl AsrPromptPolicy {
                 .context_max_chars
                 .is_some_and(|limit| text.chars().count() > limit)
         {
-            return Err(InferenceFailure::runtime(format!(
+            return Err(ErrorEvent::actionable(format!(
                 "{target:?} ASR context exceeds the provider character limit"
             )));
         }

@@ -37,7 +37,7 @@ use xrtranslate_engine::{RevisableTranscript, RouteEpoch};
 use xrtranslate_inference::{AsyncHttpClient, HttpRequest, ReqwestClient, pcm16_mono_16khz_to_wav};
 use xrtranslate_prompt::{AsrPromptContext, PromptExecutionTrace, PromptMode, PromptNodeGraph};
 use xrtranslate_protocol::{
-    ActionControl, AudioSource, ClientControl, DrainReason, ErrorEvent, ErrorScope, EventControl,
+    ActionControl, AudioSource, ClientControl, DrainReason, ErrorEvent, EventControl,
     Feature, InferenceWorkload, LatencyMetrics, PcmFormat, PcmFrame, PipelineDrained,
     PromptGraphSet, RecognitionStreamEnded, RouteChanged, SegmentBoundary, SegmentTiming,
     ServerEvent, SessionReady, SpeakerSeparation, VadActivity, VoiceClonePhase, VoiceCloneState,
@@ -53,7 +53,7 @@ use crate::{
     },
     language::AdaptiveLanguageRoute,
     pipeline::{
-        InferenceFailure, LiveUtterance, NativeInference, NativePipeline, PipelineEvent,
+        LiveUtterance, NativeInference, NativePipeline, PipelineEvent,
         RecognizedOutput, TimedUtterance, TranslationOutput, validate_input_chunk_size,
         validate_input_sample_rate,
     },
@@ -246,11 +246,10 @@ enum InferenceWork {
     Prepared(sentence_assembly::PreparedRecognition),
     Unfinished(sentence_assembly::PreparedRecognition),
     AssemblyLimit(sentence_assembly::PreparedRecognition),
-    /// A terminal error follows all source/translation output already accepted
-    /// from this input. Consumers may retire the session when it arrives.
+    /// Report the failed interval after publishing earlier accepted output.
     ErrorFence {
         generation: PipelineGeneration,
-        message: String,
+        error: ErrorEvent,
     },
 }
 
@@ -294,7 +293,7 @@ enum InferenceEvent {
         asr_elapsed: Duration,
         total_elapsed: Duration,
         context: SegmentContext,
-        output: Result<TranslationOutput, InferenceFailure>,
+        output: Result<TranslationOutput, ErrorEvent>,
     },
     StreamEnded {
         generation: PipelineGeneration,
@@ -306,8 +305,7 @@ enum InferenceEvent {
     },
     Error {
         generation: PipelineGeneration,
-        message: String,
-        scope: ErrorScope,
+        error: ErrorEvent,
     },
 }
 
@@ -1514,8 +1512,7 @@ async fn serve_session(
                             if send_scoped_error(
                                 &outbound_sender,
                                 generation,
-                                format!("TTS failed: {error}"),
-                                ErrorScope::Request,
+                                pipeline::inference_error("TTS failed", error),
                             )
                             .await
                             .is_err()
@@ -2744,8 +2741,7 @@ async fn run_inference_worker(
             let _ = events
                 .send(InferenceEvent::Error {
                     generation: current_generation,
-                    scope: ErrorScope::Session,
-                    message: message.to_string(),
+                    error: ErrorEvent::session(message.to_string()),
                 })
                 .await;
             return;
@@ -2834,7 +2830,7 @@ async fn run_inference_worker(
             }
             InferenceWork::ErrorFence {
                 generation: event_generation,
-                message,
+                error,
             } => {
                 if event_generation != *generation.borrow() {
                     continue;
@@ -2855,8 +2851,7 @@ async fn run_inference_worker(
                 if events
                     .send(InferenceEvent::Error {
                         generation: event_generation,
-                        scope: ErrorScope::Request,
-                        message,
+                        error,
                     })
                     .await
                     .is_err()
@@ -2877,11 +2872,10 @@ async fn run_inference_worker(
                 let _ = wait_for_translations(&mut pending_translations, 0).await;
                 let _ = events.send(InferenceEvent::Error {
                     generation: visible.job.generation,
-                    scope: ErrorScope::Session,
-                    message: format!(
+                    error: ErrorEvent::session(format!(
                         "Recognition paused: an unfinished sentence exceeded {} characters. The source text is preserved; restart the session or choose a model that restores sentence punctuation.",
                         sentence_assembly::MAX_PENDING_CHARACTERS,
-                    ),
+                    )),
                 }).await;
                 break;
             }
@@ -2906,8 +2900,7 @@ async fn run_inference_worker(
                             let _ = events
                                 .send(InferenceEvent::Error {
                                     generation: job.generation,
-                                    scope: ErrorScope::Request,
-                                    message,
+                                    error: ErrorEvent::request(message),
                                 })
                                 .await;
                             continue;
@@ -2921,8 +2914,7 @@ async fn run_inference_worker(
                             let _ = events
                                 .send(InferenceEvent::Error {
                                     generation: job.generation,
-                                    scope: ErrorScope::Request,
-                                    message: error.to_string(),
+                                    error: ErrorEvent::request(error.to_string()),
                                 })
                                 .await;
                             continue;
@@ -2969,8 +2961,7 @@ async fn run_inference_worker(
                         let _ = events
                             .send(InferenceEvent::Error {
                                 generation: job.generation,
-                                scope: ErrorScope::Request,
-                                message,
+                                error: ErrorEvent::request(message),
                             })
                             .await;
                         continue;
@@ -2999,8 +2990,7 @@ async fn run_inference_worker(
                         if events
                             .send(InferenceEvent::Error {
                                 generation: job.generation,
-                                scope: ErrorScope::Request,
-                                message: message.to_string(),
+                                error: ErrorEvent::request(message.to_string()),
                             })
                             .await
                             .is_err()
@@ -3065,8 +3055,7 @@ async fn run_inference_worker(
                         if events
                             .send(InferenceEvent::Error {
                                 generation: job.generation,
-                                scope: ErrorScope::Request,
-                                message: message.to_string(),
+                                error: ErrorEvent::request(message.to_string()),
                             })
                             .await
                             .is_err()
@@ -3125,8 +3114,7 @@ async fn run_inference_worker(
                         let _ = events
                             .send(InferenceEvent::Error {
                                 generation: job.generation,
-                                scope: ErrorScope::Request,
-                                message,
+                                error: ErrorEvent::request(message),
                             })
                             .await;
                         continue;
@@ -3423,8 +3411,7 @@ async fn run_inference_worker(
                     let _ = events
                         .send(InferenceEvent::Error {
                             generation: job.generation,
-                            scope: ErrorScope::Request,
-                            message: message.to_string(),
+                            error: ErrorEvent::request(message.to_string()),
                         })
                         .await;
                     continue;
@@ -3458,7 +3445,7 @@ async fn run_inference_worker(
                 Err(message) => {
                     prepared_work.push_back(InferenceWork::ErrorFence {
                         generation: job.generation,
-                        message: message.to_string(),
+                        error: ErrorEvent::request(message.to_string()),
                     });
                     continue;
                 }
@@ -3580,8 +3567,8 @@ async fn run_inference_worker(
                             },
                         )
                         .await?;
-                    let timed = input.finished.await.map_err(|_| InferenceFailure {
-                        message: "Live ASR input ended without a completed audio turn".into(),
+                    let timed = input.finished.await.map_err(|_| {
+                        ErrorEvent::request("Live ASR input ended without a completed audio turn")
                     })?;
                     let Some(timed) = timed else {
                         return Ok(None);
@@ -3676,7 +3663,7 @@ async fn run_inference_worker(
                 );
                 prepared_work.push_back(InferenceWork::ErrorFence {
                     generation: job.generation,
-                    message: failure.message,
+                    error: failure,
                 });
                 continue;
             }
@@ -4006,8 +3993,7 @@ async fn run_inference_worker(
                 if events
                     .send(InferenceEvent::Error {
                         generation: job.generation,
-                        scope: ErrorScope::Request,
-                        message: message.to_string(),
+                        error: ErrorEvent::request(message.to_string()),
                     })
                     .await
                     .is_err()
@@ -4080,8 +4066,7 @@ async fn run_inference_worker(
                 let _ = events
                     .send(InferenceEvent::Error {
                         generation: job.generation,
-                        scope: ErrorScope::Request,
-                        message,
+                        error: ErrorEvent::request(message),
                     })
                     .await;
                 continue;
@@ -4599,8 +4584,7 @@ async fn handle_inference_event(
             let output = match output {
                 Ok(output) => output,
                 Err(error) if generation.route_epoch == session.route_epoch() => {
-                    send_scoped_error(writer, generation, error.message, ErrorScope::Request)
-                        .await?;
+                    send_scoped_error(writer, generation, error).await?;
                     return Ok(false);
                 }
                 Err(_) => return Ok(false),
@@ -4635,8 +4619,9 @@ async fn handle_inference_event(
                     send_scoped_error(
                         writer,
                         generation,
-                        "No speech voice is ready. Select a voice in the speech settings.".into(),
-                        ErrorScope::Request,
+                        ErrorEvent::actionable(
+                            "No speech voice is ready. Select a voice in the speech settings.",
+                        ),
                     )
                     .await?;
                     return Ok(false);
@@ -4646,7 +4631,13 @@ async fn handle_inference_event(
                     && let Some(tts_jobs) = tts_jobs
                 {
                     if !adapter.supports_language(&target_language) {
-                        send_scoped_error(writer, generation, format!("The selected TTS model does not support {target_language}. Choose another model on the Welcome Page."), ErrorScope::Request).await?;
+                        send_scoped_error(
+                            writer,
+                            generation,
+                            ErrorEvent::actionable(format!(
+                                "The selected TTS model does not support {target_language}. Choose another model on the Welcome Page."
+                            )),
+                        ).await?;
                         return Ok(false);
                     }
                     let text_chunks = split_tts_text(&tts_text, max_input_chars);
@@ -4679,12 +4670,10 @@ async fn handle_inference_event(
             .await?;
         }
         InferenceEvent::Drained { .. } => {}
-        InferenceEvent::Error {
-            generation,
-            message,
-            scope,
-        } if generation.route_epoch == session.route_epoch() => {
-            send_scoped_error(writer, generation, message, scope).await?
+        InferenceEvent::Error { generation, error }
+            if generation.route_epoch == session.route_epoch() =>
+        {
+            send_scoped_error(writer, generation, error).await?
         }
         InferenceEvent::Error { .. } => {}
     }
@@ -4857,10 +4846,7 @@ async fn send_error(
     send_event(
         writer,
         None,
-        ServerEvent::Error(ErrorEvent {
-            message,
-            scope: ErrorScope::Session,
-        }),
+        ServerEvent::Error(ErrorEvent::session(message)),
     )
     .await
 }
@@ -4868,16 +4854,10 @@ async fn send_error(
 async fn send_scoped_error(
     writer: &mpsc::Sender<OutboundMessage>,
     generation: PipelineGeneration,
-    message: String,
-    scope: ErrorScope,
+    error: ErrorEvent,
 ) -> Result<(), axum::Error> {
-    warn!(?generation, ?scope, %message, "inference error");
-    send_event(
-        writer,
-        Some(generation),
-        ServerEvent::Error(ErrorEvent { message, scope }),
-    )
-    .await
+    warn!(?generation, scope = ?error.scope, message = %error.message, "inference error");
+    send_event(writer, Some(generation), ServerEvent::Error(error)).await
 }
 
 async fn send_event(

@@ -7,12 +7,12 @@ use xr_corpus_protocol::{ContextBudgets, PrepareAsrRequest, PrepareTranslationRe
 use xrtranslate_engine::TranslationSegmentPair;
 use xrtranslate_engine::language::SupportedLanguage;
 use xrtranslate_prompt::{PromptExecutionTrace, PromptNodeGraph, TranslationPromptContext};
-use xrtranslate_protocol::{AdditionalTranslation, InferenceWorkload};
+use xrtranslate_protocol::{AdditionalTranslation, ErrorEvent, InferenceWorkload};
 
 use crate::{
     PipelineGeneration, align_translation_contexts,
     conversation_context::{ContextBinding, completed_turn, context_evidence},
-    pipeline::{InferenceFailure, NativeInference, RecognizedOutput, TranslationOutput},
+    pipeline::{NativeInference, RecognizedOutput, TranslationOutput},
     prompt_context::prompt_context_for_segment,
     scheduler::InferenceScheduler,
     terminology::{rewrite_recognition_terms, rewrite_translation_terms},
@@ -200,7 +200,7 @@ pub(crate) async fn translate<F, Fut, T>(
     asr_only: bool,
     on_update: F,
     on_trace: T,
-) -> Result<TranslationOutput, InferenceFailure>
+) -> Result<TranslationOutput, ErrorEvent>
 where
     F: FnMut(String) -> Fut + Send,
     Fut: Future<Output = ()> + Send,
@@ -263,7 +263,7 @@ where
             &additional.context.prompt_terms,
         );
         output.translated_text = rewrite.translated_text;
-        Ok::<_, InferenceFailure>(Some((
+        Ok::<_, ErrorEvent>(Some((
             source_for_terms,
             AdditionalTranslation {
                 target_lang: additional.target,

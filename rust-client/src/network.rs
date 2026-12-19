@@ -15,8 +15,8 @@ use tokio_tungstenite::{
 use xrtranslate_engine::audio::f32_to_pcm16le;
 use xrtranslate_prompt::{PromptExecutionTrace, TaskContext};
 use xrtranslate_protocol::{
-    CorpusTermMatch, DrainReason, ErrorScope, InferenceWorkload, PromptGraphSet, SegmentBoundary,
-    SegmentTiming, ServerEvent as ProtocolServerEvent,
+    CorpusTermMatch, DrainReason, ErrorEvent, ErrorScope, InferenceWorkload, PromptGraphSet,
+    SegmentBoundary, SegmentTiming, ServerEvent as ProtocolServerEvent,
 };
 
 use crate::client_settings::CaptureSource;
@@ -146,10 +146,7 @@ pub enum SessionEvent {
         source: CaptureSource,
         status: xrtranslate_protocol::VoiceCloneState,
     },
-    BackendError {
-        message: String,
-        scope: ErrorScope,
-    },
+    BackendError(ErrorEvent),
     TransportLost(String),
     Error(String),
 }
@@ -786,10 +783,9 @@ async fn run_session(
                             match tts.play_pcm(&audio) {
                                 Err(error) if playback_error.as_ref() != Some(&error) => {
                                     log::error!("TTS playback failed: {error}");
-                                    let _ = event_tx.send(SessionEvent::BackendError {
-                                        message: format!("TTS playback failed: {error}"),
-                                        scope: ErrorScope::Request,
-                                    });
+                                    let _ = event_tx.send(SessionEvent::BackendError(
+                                        ErrorEvent::actionable(format!("TTS playback failed: {error}")),
+                                    ));
                                     playback_error = Some(error);
                                 }
                                 Ok(()) => playback_error = None,
@@ -1101,16 +1097,22 @@ mod tests {
             session_coordinator::{TranslationEvent, TranslationSessionOwner},
             translation_service::ChannelScope,
         };
-        for error_scope in [ErrorScope::Request, ErrorScope::Session] {
-            let scope = ChannelScope::new(TranslationSessionOwner::Host {
-                capture_source: CaptureSource::Microphone,
-            });
+        for (error, notify) in [
+            (ErrorEvent::request("inference request timed out"), false),
+            (ErrorEvent::actionable("Sign in again"), true),
+            (ErrorEvent::session("Session ended"), true),
+        ] {
+            let error_scope = error.scope;
+            let scope = ChannelScope::live(
+                TranslationSessionOwner::Host {
+                    capture_source: CaptureSource::Microphone,
+                },
+                true,
+            );
             scope.stream_id.store(1, Ordering::Release);
             let (sender, receiver) = crossbeam_channel::bounded(2);
-            let error = ProtocolServerEvent::Error(xrtranslate_protocol::ErrorEvent {
-                message: "inference request timed out".into(),
-                scope: error_scope,
-            });
+            scope.ready.store(true, Ordering::Release);
+            let error = ProtocolServerEvent::Error(error);
             forward_server_event(
                 &sender,
                 &serde_json::to_string(&error).unwrap(),
@@ -1119,7 +1121,15 @@ mod tests {
                 true,
                 CaptureSource::Microphone,
             );
-            let result = scope.publish(&receiver.try_recv().unwrap(), &[]);
+            let event = receiver.try_recv().unwrap();
+            let result = scope.publish(&event, &[]);
+            let SessionEvent::BackendError(error) = event else {
+                panic!("expected backend error")
+            };
+            let mut state = crate::SharedSessionState::default();
+            state.handle_backend_error(&scope, error);
+            assert_eq!(state.last_error.is_some(), notify);
+            assert_eq!(state.pending_companion_errors.len(), usize::from(notify));
             assert_eq!(scope.accepts_events(), error_scope == ErrorScope::Request);
             assert_eq!(result.is_empty(), error_scope == ErrorScope::Request);
 
@@ -1146,6 +1156,26 @@ mod tests {
                 assert!(result.is_empty());
                 assert!(scope.failed.load(Ordering::Acquire));
             }
+        }
+    }
+
+    #[test]
+    fn startup_and_finite_task_failures_still_reach_notifications() {
+        use crate::{session_coordinator::TranslationSessionOwner, translation_service::ChannelScope};
+
+        let owner = TranslationSessionOwner::Host {
+            capture_source: CaptureSource::Microphone,
+        };
+        let startup = ChannelScope::live(owner.clone(), true);
+        let file = ChannelScope::imported_audio(owner.clone(), true);
+        file.ready.store(true, Ordering::Release);
+        let text = ChannelScope::text(owner, true);
+        text.ready.store(true, Ordering::Release);
+        for channel in [startup, file, text] {
+            let mut state = crate::SharedSessionState::default();
+            state.handle_backend_error(&channel, ErrorEvent::request("timeout"));
+            assert_eq!(state.last_error.as_deref(), Some("timeout"));
+            assert_eq!(state.pending_companion_errors.len(), 1);
         }
     }
 
@@ -1589,11 +1619,17 @@ fn forward_server_event(
                 .and_then(|d| d.get("message"))
                 .and_then(Value::as_str)
                 .unwrap_or("Unknown backend error");
-            log::error!("Translation session {stream_id}: {message}");
-            let _ = event_tx.send(SessionEvent::BackendError {
+            let error = ErrorEvent {
                 message: message.into(),
                 scope: event_metadata(data, "scope"),
-            });
+                requires_action: event_metadata(data, "requires_action"),
+            };
+            if error.scope == ErrorScope::Session {
+                log::error!("Translation session {stream_id}: {message}");
+            } else {
+                log::warn!("Translation request on stream {stream_id}: {message}");
+            }
+            let _ = event_tx.send(SessionEvent::BackendError(error));
         }
         _ => {}
     }

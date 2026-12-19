@@ -42,7 +42,9 @@ use xrtranslate_inference::{
 use xrtranslate_prompt::{
     AsrPromptContext, PromptExecutionTrace, PromptNodeGraph, TranslationPromptContext,
 };
-use xrtranslate_protocol::{AudioPreprocessing, AudioSource, InferenceWorkload, SpeakerSeparation};
+use xrtranslate_protocol::{
+    AudioPreprocessing, AudioSource, ErrorEvent, InferenceWorkload, SpeakerSeparation,
+};
 use xrtranslate_speaker::{
     OnlineSpeakerDiarizer, StreamingDiarizerConfig, StreamingSpeakerEvent,
     StreamingSpeakerSegmenter, TrackerConfig,
@@ -98,24 +100,19 @@ fn apply_responsive_endpoint_timings(
 
 const SILERO_VAD_MODEL: &str = "models/silero-vad/src/silero_vad/data/silero_vad.onnx";
 
-#[derive(Debug)]
-pub(crate) struct InferenceFailure {
-    pub(crate) message: String,
-}
-
-impl InferenceFailure {
-    fn request(context: &str, error: InferenceError) -> Self {
-        Self {
-            message: format!("{context}: {error}"),
-        }
-    }
-
-    fn runtime(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
+/// Preserve actionable provider failures before converting them to diagnostic text.
+pub(crate) fn inference_error(context: &str, error: InferenceError) -> ErrorEvent {
+    let message = format!("{context}: {error}");
+    match error {
+        InferenceError::AccountLoginRequired { .. }
+        | InferenceError::InvalidConfiguration { .. }
+        | InferenceError::HttpStatus {
+            status: 401..=404, ..
+        } => ErrorEvent::actionable(message),
+        _ => ErrorEvent::request(message),
     }
 }
+
 /// Largest binary WebSocket message accepted from a microphone client.
 ///
 /// At 16 kHz mono PCM16 this is eight seconds.  Longer audio must arrive in
@@ -1429,7 +1426,7 @@ impl NativeInference {
         prompt_graph: &PromptNodeGraph,
         context: &AsrPromptContext,
         on_update: F,
-    ) -> Result<AsrTranscript, InferenceFailure>
+    ) -> Result<AsrTranscript, ErrorEvent>
     where
         F: FnMut(String) -> Fut + Send,
         Fut: Future<Output = ()> + Send,
@@ -1452,7 +1449,7 @@ impl NativeInference {
                 on_update,
             )
             .await
-            .map_err(|error| InferenceFailure::request("Streaming ASR failed", error))
+            .map_err(|error| inference_error("Streaming ASR failed", error))
     }
 
     /// Accepts a live result or recognizes a completed window, then applies
@@ -1468,7 +1465,7 @@ impl NativeInference {
         mut prompt_context: AsrPromptContext,
         echo_candidates: &[String],
         streamed: Option<(AsrTranscript, Duration)>,
-    ) -> Result<Option<RecognizedOutput>, InferenceFailure> {
+    ) -> Result<Option<RecognizedOutput>, ErrorEvent> {
         let pcm = samples
             .iter()
             .flat_map(|sample| sample.to_le_bytes())
@@ -1478,7 +1475,7 @@ impl NativeInference {
         let selection = self
             .languages
             .select_with_options(source_language, target_language, None, asr_only)
-            .map_err(InferenceFailure::runtime)?;
+            .map_err(ErrorEvent::actionable)?;
         adaptive_route.configure(source_language, target_language);
         adaptive_route.constrain(self.languages.sources());
         let active_targets = adaptive_route.active_targets(target_language);
@@ -1526,7 +1523,7 @@ impl NativeInference {
                 if let Some(source) = source {
                     self.languages
                         .select(source.code(), target.code())
-                        .map_err(InferenceFailure::runtime)?;
+                        .map_err(ErrorEvent::actionable)?;
                 }
                 Some((source, target))
             }
@@ -1541,7 +1538,7 @@ impl NativeInference {
                 let target = source
                     .or_else(|| self.languages.recognition_sources().iter().next())
                     .ok_or_else(|| {
-                        InferenceFailure::runtime("No recognition language is available")
+                        ErrorEvent::actionable("No recognition language is available")
                     })?;
                 Some((source, target))
             }
@@ -1680,7 +1677,7 @@ impl NativeInference {
         hotwords: &[String],
         mut max_tokens: u32,
         mut completed: Option<AsrTranscript>,
-    ) -> Result<Option<AsrAttemptResult>, InferenceFailure> {
+    ) -> Result<Option<AsrAttemptResult>, ErrorEvent> {
         let asr = self
             .asr
             .as_ref()
@@ -1723,7 +1720,7 @@ impl NativeInference {
                     continue;
                 }
                 Err(error) => {
-                    return Err(InferenceFailure::request(
+                    return Err(inference_error(
                         if retried {
                             "ASR context-free retry failed"
                         } else {
@@ -1785,7 +1782,7 @@ impl NativeInference {
         target_language: &str,
         prompt_graph: PromptNodeGraph,
         prompt_context: TranslationPromptContext,
-    ) -> Result<TranslationOutput, InferenceFailure> {
+    ) -> Result<TranslationOutput, ErrorEvent> {
         self.translate_segment_streaming(
             segment,
             source_language,
@@ -1807,7 +1804,7 @@ impl NativeInference {
         prompt_context: TranslationPromptContext,
         mut on_update: F,
         on_trace: T,
-    ) -> Result<TranslationOutput, InferenceFailure>
+    ) -> Result<TranslationOutput, ErrorEvent>
     where
         F: FnMut(String) -> Fut + Send,
         Fut: Future<Output = ()> + Send,
@@ -1816,7 +1813,7 @@ impl NativeInference {
         self.languages
             .for_text()
             .select(source_language, target_language)
-            .map_err(InferenceFailure::runtime)?;
+            .map_err(ErrorEvent::actionable)?;
         let route = translation_route(source_language, target_language);
         if route.source_code == "zh" && is_traditional_chinese(&route.target_code) {
             let mt_started = Instant::now();
@@ -1885,11 +1882,10 @@ impl NativeInference {
                         "translation exceeded its limits or failed validation; regenerating current segment once"
                     );
                     output_retried = true;
-                    // Rejected output has already reduced the adapter's history
-                    // allowance. Keep the other references and the full prompt/style.
-                    if !error.is_rejected_output() {
-                        options.prompt_context = options.prompt_context.without_reference_context();
-                    }
+                    // The adapter's history limit does not cover surrounding source,
+                    // terminology or previous revisions. Retry only the current input
+                    // with the same graph, style and recognition mode.
+                    options.prompt_context = options.prompt_context.without_reference_context();
                     on_update(String::new()).await;
                 }
                 Err(error) if error.is_rejected_output() => {
@@ -1898,9 +1894,10 @@ impl NativeInference {
                         %error,
                         "suppressing translation after regenerated output failed prompt-aware quality checks"
                     );
-                    return Err(InferenceFailure::runtime(format!(
-                        "translation output remained invalid after one regeneration: {error}"
-                    )));
+                    return Err(inference_error(
+                        "translation output remained invalid after one regeneration",
+                        error,
+                    ));
                 }
                 Err(error) => {
                     on_update(String::new()).await;
@@ -1909,7 +1906,7 @@ impl NativeInference {
                     } else {
                         "translation request failed"
                     };
-                    return Err(InferenceFailure::request(context, error));
+                    return Err(inference_error(context, error));
                 }
             }
         };
@@ -2100,11 +2097,30 @@ pub(crate) fn validate_input_chunk_size(bytes: usize) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod translation_budget_tests {
+mod translation_tests {
     use super::*;
 
     #[test]
-    fn short_text_reuses_output_space_for_context_across_window_sizes() {
+    fn failed_utterances_and_account_problems_keep_distinct_notification_policies() {
+        let rejected = InferenceError::RejectedOutput {
+            operation: "translation",
+            reason: "unexpected expansion".into(),
+        };
+        let login = InferenceError::AccountLoginRequired { provider: "test" };
+        let http = |status| InferenceError::HttpStatus {
+            endpoint: "test".into(),
+            status,
+            body_preview: String::new(),
+            retry_after: None,
+        };
+        for (error, notify) in [(rejected, false), (http(504), false), (http(401), true), (login, true)] {
+            let event = inference_error("translation", error);
+            assert_eq!(event.scope, xrtranslate_protocol::ErrorScope::Request);
+            assert_eq!(event.requires_action, notify);
+        }
+    }
+
+    fn text_inference() -> NativeInference {
         let provider = serde_json::json!({
             "provider": "google", "providers": {"google": {"api_key": "test-only"}}
         });
@@ -2114,7 +2130,90 @@ mod translation_budget_tests {
         .unwrap();
         let root = tempfile::tempdir().unwrap();
         let plan = NativeProviderPlan::resolve(&config, root.path()).unwrap();
-        let mut inference = NativeInference::for_text(&plan).unwrap();
+        NativeInference::for_text(&plan).unwrap()
+    }
+
+    #[tokio::test]
+    async fn rejected_translation_retries_without_surrounding_source() {
+        use axum::{Json, Router, routing::post};
+        use serde_json::{Value, json};
+        use xrtranslate_prompt::{SurroundingSource, TranslationPromptProfile};
+
+        let (sender, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/v1/chat/completions",
+            listener.local_addr().unwrap()
+        );
+        let mock = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let prompt = body["messages"][0]["content"].as_str().unwrap().to_owned();
+                let (text, reason) = if prompt.contains("Earlier conversation") {
+                    ("仅翻译当前输入，不要重复上下文。".repeat(12), "length")
+                } else {
+                    ("译文，或者两者都显示。".to_owned(), "stop")
+                };
+                sender.send(prompt).unwrap();
+                async move {
+                    let delta =
+                        json!({"choices":[{"delta":{"content":text},"finish_reason":null}]});
+                    let end = json!({"choices":[{"delta":{},"finish_reason":reason}]});
+                    format!("data: {delta}\n\ndata: {end}\n\ndata: [DONE]\n\n")
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let mut inference = text_inference();
+        inference.translation = TranslationAdapter::new(
+            ReqwestClient::with_default_direct_timeout().unwrap(),
+            url,
+            "fixture",
+            TranslationPromptProfile::Contextual,
+        )
+        .unwrap();
+        inference.translation_supports_reference_context = true;
+        inference.translation_context_window_tokens = 4096;
+        inference.translation_max_output_tokens = 256;
+        let mut graph = PromptNodeGraph::default();
+        let style = "Use natural conversational wording.";
+        assert!(graph.set_style_text(style));
+        let source = "Translated words, or both.";
+        let segment = TranslationSegmentPair {
+            source_text: source.into(),
+            translation_text: source.into(),
+        };
+        let context = TranslationPromptContext {
+            surrounding_source: Some(SurroundingSource {
+                speaker_id: String::new(),
+                source_language: "en".into(),
+                before: "Earlier conversation.\n".repeat(100),
+                after: String::new(),
+            }),
+            ..Default::default()
+        };
+        let output = inference
+            .translate_segment(&segment, "en", "zh", graph, context)
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(output.translated_text, "译文，或者两者都显示。");
+        assert!(
+            requests
+                .try_recv()
+                .unwrap()
+                .contains("Earlier conversation")
+        );
+        let retry = requests.try_recv().unwrap();
+        assert!(!retry.contains("Earlier conversation"));
+        assert!(retry.contains(style));
+        assert!(retry.ends_with(source));
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn short_text_reuses_output_space_for_context_across_window_sizes() {
+        let mut inference = text_inference();
         inference.translation_max_output_tokens = 256;
         let mut graph = PromptNodeGraph::default();
         let style = "Keep the meaning and the speaker's tone. ".repeat(12);

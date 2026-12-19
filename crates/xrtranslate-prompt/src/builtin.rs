@@ -7,6 +7,14 @@ use crate::{
 };
 
 pub(crate) const BUILTIN_ID: &str = "builtin-default";
+// Single-message translation models can translate everything after the directive,
+// including reference rules and even a "Current input:" label.
+const HUNYUAN_WITH_CONTEXT: &str =
+    "{1}\n\n--- BEGIN REFERENCE CONTEXT ---\n{2}\n--- END REFERENCE CONTEXT ---\n\n{0}\n\n{3}";
+const HUNYUAN_WITHOUT_CONTEXT: &str = "{0}\n\n{1}";
+const LEGACY_HUNYUAN_WITH_CONTEXT: &str =
+    "{0}\n\n{1}\n\n--- BEGIN REFERENCE CONTEXT ---\n{2}\n--- END REFERENCE CONTEXT ---\n\nCurrent input:\n{3}";
+
 pub(crate) const EXPLICIT_REFERENCE_CONTEXT_INSTRUCTION: &str = concat!(
     "Use the provided context to translate the current {0} input into {1}.\n\n",
     "First understand the actual meaning of the current {0} input, then use the context to determine references, tone, speaker relationships, and intended meaning.\n\n",
@@ -437,6 +445,44 @@ impl PromptNodeGraph {
 
     pub(crate) fn upgrade_known_translation_input_prompts(&mut self) {
         for node in &mut self.nodes {
+            if matches!(
+                node.id.as_str(),
+                "hunyuan-with-context" | "hunyuan-without-context"
+            ) && node.page == PromptNodePage::TranslationInstruction
+                && let PromptNodeKind::Compose { text } = &mut node.kind
+            {
+                // Only migrate the shipped wrappers with their original input sockets.
+                let from = |input| {
+                    self.links
+                        .iter()
+                        .find(|link| link.to == node.id && link.input == input)
+                        .map(|link| link.from.as_str())
+                };
+                // The style join, when present, takes the instruction on socket zero.
+                if !from(0).is_some_and(|id| {
+                    id == "hunyuan-instruction"
+                        || self.links.iter().any(|link| {
+                            link.to == id && link.input == 0 && link.from == "hunyuan-instruction"
+                        })
+                }) {
+                    continue;
+                }
+                match (node.id.as_str(), text.as_str()) {
+                    ("hunyuan-with-context", LEGACY_HUNYUAN_WITH_CONTEXT)
+                        if from(1) == Some("hunyuan-reference-handling-rules")
+                            && from(2) == Some("reference-context")
+                            && from(3) == Some("hunyuan-current-input") =>
+                    {
+                        *text = HUNYUAN_WITH_CONTEXT.into();
+                    }
+                    ("hunyuan-without-context", "{0}\n\nCurrent input:\n{1}")
+                        if from(1) == Some("hunyuan-current-input") =>
+                    {
+                        *text = HUNYUAN_WITHOUT_CONTEXT.into();
+                    }
+                    _ => {}
+                }
+            }
             if !matches!(
                 node.id.as_str(),
                 "openai-explicit-instruction"
@@ -447,9 +493,10 @@ impl PromptNodeGraph {
                 continue;
             }
             if let PromptNodeKind::Compose { text } = &mut node.kind {
-                if matches!(text.as_str(),
+                if matches!(
+                    text.as_str(),
                     "You are a real-time speech translator. If input is already {0}, output it unchanged. Otherwise translate it into {0}. Output only the translation."
-                    | "You are a real-time speech translator. The input language is one of the following: {0}. Translate it into the OTHER language from that list. Output only the translation."
+                        | "You are a real-time speech translator. The input language is one of the following: {0}. Translate it into the OTHER language from that list. Output only the translation."
                 ) {
                     *text = text.replacen("real-time speech translator", "translator", 1);
                 }
@@ -846,7 +893,7 @@ impl GraphBuilder {
             "hunyuan-with-context",
             page,
             "USER PROMPT WITH CONTEXT",
-            "{0}\n\n{1}\n\n--- BEGIN REFERENCE CONTEXT ---\n{2}\n--- END REFERENCE CONTEXT ---\n\nCurrent input:\n{3}",
+            HUNYUAN_WITH_CONTEXT,
             &[
                 "hunyuan-instruction",
                 "hunyuan-reference-handling-rules",
@@ -858,7 +905,7 @@ impl GraphBuilder {
             "hunyuan-without-context",
             page,
             "USER PROMPT WITHOUT CONTEXT",
-            "{0}\n\nCurrent input:\n{1}",
+            HUNYUAN_WITHOUT_CONTEXT,
             &["hunyuan-instruction", "hunyuan-current-input"],
         );
         self.switch(

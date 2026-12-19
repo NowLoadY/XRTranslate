@@ -14,10 +14,17 @@ use std::sync::{
 };
 use xrtranslate_engine::language::LanguageSelection;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChannelInput {
+    Live,
+    ImportedAudio,
+    Text,
+}
+
 pub(crate) struct ChannelScope {
     pub owner: TranslationSessionOwner,
     /// Transport/input kind; output classification uses `is_typing`.
-    pub is_text: bool,
+    input: ChannelInput,
     pub publish_to_host_outputs: bool,
     pub asr_only: AtomicBool,
     pub active: AtomicBool,
@@ -29,16 +36,24 @@ pub(crate) struct ChannelScope {
 }
 
 impl ChannelScope {
-    pub fn new(owner: TranslationSessionOwner) -> Arc<Self> {
-        Self::audio(owner, true)
+    pub fn live(owner: TranslationSessionOwner, publish_to_host_outputs: bool) -> Arc<Self> {
+        Self::create(owner, ChannelInput::Live, publish_to_host_outputs)
     }
 
-    pub fn audio(owner: TranslationSessionOwner, publish_to_host_outputs: bool) -> Arc<Self> {
-        Self::create(owner, false, publish_to_host_outputs)
+    pub fn imported_audio(owner: TranslationSessionOwner, publish_to_host_outputs: bool) -> Arc<Self> {
+        Self::create(owner, ChannelInput::ImportedAudio, publish_to_host_outputs)
     }
 
     pub fn text(owner: TranslationSessionOwner, publish_to_host_outputs: bool) -> Arc<Self> {
-        Self::create(owner, true, publish_to_host_outputs)
+        Self::create(owner, ChannelInput::Text, publish_to_host_outputs)
+    }
+
+    pub fn is_text(&self) -> bool {
+        self.input == ChannelInput::Text
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.input == ChannelInput::Live
     }
 
     pub fn text_audio_source(&self) -> Option<CaptureSource> {
@@ -46,17 +61,17 @@ impl ChannelScope {
     }
 
     pub fn is_typing(&self) -> bool {
-        self.is_text && self.text_audio_source().is_none()
+        self.is_text() && self.text_audio_source().is_none()
     }
 
     fn create(
         owner: TranslationSessionOwner,
-        is_text: bool,
+        input: ChannelInput,
         publish_to_host_outputs: bool,
     ) -> Arc<Self> {
         Arc::new(Self {
             owner,
-            is_text,
+            input,
             publish_to_host_outputs,
             asr_only: AtomicBool::new(false),
             active: AtomicBool::new(true),
@@ -247,7 +262,7 @@ mod source_tests {
             ),
             true,
         );
-        assert!(audio.is_text);
+        assert!(audio.is_text());
         assert!(!audio.is_typing());
         assert_eq!(audio.text_audio_source(), Some(CaptureSource::SystemAudio));
         let microphone_only = AudioSourceFilter {

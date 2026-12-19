@@ -36,10 +36,11 @@ impl TranslationEventAdapter {
             }),
             SessionEvent::Error(message)
             | SessionEvent::TransportLost(message)
-            | SessionEvent::BackendError {
+            | SessionEvent::BackendError(xrtranslate_protocol::ErrorEvent {
                 message,
                 scope: xrtranslate_protocol::ErrorScope::Session,
-            } => Some(TranslationOutcome::Failed(message.clone())),
+                ..
+            }) => Some(TranslationOutcome::Failed(message.clone())),
             _ => None,
         };
         if let Some(outcome) = outcome {

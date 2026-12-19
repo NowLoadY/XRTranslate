@@ -792,6 +792,25 @@ struct SharedSessionState {
 }
 
 impl SharedSessionState {
+    fn handle_backend_error(
+        &mut self,
+        channel: &translation_service::ChannelScope,
+        error: xrtranslate_protocol::ErrorEvent,
+    ) {
+        let stream = channel.id();
+        self.translation_previews
+            .retain(|entry| entry.stream_id != Some(stream));
+        self.history_timeline.bump();
+
+        // A missed utterance is already logged. Keep startup and explicit task
+        // failures visible even when the backend can accept another request.
+        let live = channel.is_live() && channel.ready.load(Ordering::Acquire);
+        if !live || error.scope == xrtranslate_protocol::ErrorScope::Session || error.requires_action
+        {
+            self.record_error(error.message);
+        }
+    }
+
     fn record_error(&mut self, error: String) {
         // More than one session can fail between UI ticks. Preserve distinct
         // failures for the inbox while keeping the existing latest-error view.
@@ -1120,12 +1139,12 @@ impl Default for XRTranslateApp {
                         }
                     );
                     let results = scope.publish(&event, &result_subscribers);
-                    if scope.owner.is_host() && !scope.is_text && scope.publish_to_host_outputs {
+                    if scope.owner.is_host() && !scope.is_text() && scope.publish_to_host_outputs {
                         for result in &results {
                             state.text_collection.observe(result);
                         }
                     }
-                    if !scope.is_text
+                    if !scope.is_text()
                         && matches!(
                             &event,
                             SessionEvent::SourceSegment {
@@ -1750,15 +1769,11 @@ impl Default for XRTranslateApp {
                             }
                             CaptureSource::SystemAudio | CaptureSource::Both => {}
                         },
-                        SessionEvent::BackendError { message, .. } => {
+                        SessionEvent::BackendError(error) => {
                             if !scope.publish_to_host_outputs {
                                 continue;
                             }
-                            state
-                                .translation_previews
-                                .retain(|entry| entry.stream_id != Some(scoped_stream));
-                            state.history_timeline.bump();
-                            state.record_error(message);
+                            state.handle_backend_error(&scope, error);
                         }
                         SessionEvent::TransportLost(error) => {
                             if !scope.publish_to_host_outputs {
@@ -3229,7 +3244,7 @@ impl XRTranslateApp {
             && options.range_ms.is_none()
             && config.preprocessing
                 == Some(xrtranslate_protocol::AudioPreprocessing::VocalSeparation);
-        let scope = ChannelScope::audio(owner.clone(), plugin.publish_to_host_outputs());
+        let scope = ChannelScope::imported_audio(owner.clone(), plugin.publish_to_host_outputs());
         scope
             .asr_only
             .store(task.languages.asr_only(), Ordering::Release);
@@ -4453,7 +4468,7 @@ impl XRTranslateApp {
             } else {
                 tx
             };
-            let scope = ChannelScope::new(owner.clone());
+            let scope = ChannelScope::live(owner.clone(), config.publish_to_host_outputs);
             scope
                 .asr_only
                 .store(task.languages.asr_only(), Ordering::Release);

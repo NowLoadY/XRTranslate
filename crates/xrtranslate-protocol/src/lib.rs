@@ -806,6 +806,34 @@ pub struct ErrorEvent {
     pub message: String,
     #[serde(default)]
     pub scope: ErrorScope,
+    /// The session can continue, but a setting or account needs attention.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub requires_action: bool,
+}
+
+impl ErrorEvent {
+    pub fn request(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            scope: ErrorScope::Request,
+            requires_action: false,
+        }
+    }
+
+    pub fn actionable(message: impl Into<String>) -> Self {
+        Self {
+            requires_action: true,
+            ..Self::request(message)
+        }
+    }
+
+    pub fn session(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            scope: ErrorScope::Session,
+            requires_action: false,
+        }
+    }
 }
 
 /// Notifies the client that the active language route was dynamically adapted or updated.

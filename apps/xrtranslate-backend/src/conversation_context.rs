@@ -195,7 +195,7 @@ impl ContextBinding {
             ..Default::default()
         };
         for turn in turns.iter().filter(|turn| {
-            !turn.translated_text.is_empty()
+            !turn.translated_text.trim().is_empty()
                 && (turn.target_language == target
                     || (turn.source_language == target && turn.target_language == source))
         }) {
@@ -214,7 +214,10 @@ impl ContextBinding {
         let pending = turns
             .iter()
             .filter(|turn| {
-                turn.turn_id.as_deref() != Some(id)
+                // A completed turn for another language is not pending just
+                // because this request filtered it out of bilingual history.
+                turn.translated_text.trim().is_empty()
+                    && turn.turn_id.as_deref() != Some(id)
                     && !context
                         .recent_turns
                         .iter()
@@ -439,6 +442,25 @@ mod tests {
             "first revised"
         );
     }
+    #[test]
+    fn filtered_translations_do_not_reappear_as_pending_source() {
+        let registry = ContextRegistry::new(8192);
+        let live = registry.bind(TaskContext::conversation("live"));
+        live.observe("done");
+        live.record(turn("done", "old conversation", "fr"), 1);
+        live.observe("pending");
+        let mut pending = turn("pending", "still translating", "zh");
+        pending.translated_text.clear();
+        live.record(pending, 1);
+        let context = live.snapshot("next", "", "en", "zh");
+        assert!(context.recent_turns.is_empty());
+        assert_eq!(
+            context.surrounding_source.unwrap().before,
+            "[speaker en] still translating"
+        );
+        assert_eq!(live.snapshot("next", "", "en", "fr").recent_turns.len(), 1);
+    }
+
     #[test]
     fn snapshots_and_other_scopes_never_inherit_dialogue() {
         let registry = ContextRegistry::new(8192);

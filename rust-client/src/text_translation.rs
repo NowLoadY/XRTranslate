@@ -15,7 +15,7 @@ use std::{
 };
 use xrtranslate_engine::language::{LanguageMode, LanguageSelection};
 use xrtranslate_prompt::TaskContext;
-use xrtranslate_protocol::PromptGraphSet;
+use xrtranslate_protocol::{ErrorEvent, PromptGraphSet};
 
 pub(crate) use xrtranslate_client_core::services::select_text_languages as select_languages_with_options;
 
@@ -288,7 +288,7 @@ impl TextTranslation {
                     SessionEvent::StreamEnded { .. } => task.connection.drained = true,
                     SessionEvent::Error(message)
                     | SessionEvent::TransportLost(message)
-                    | SessionEvent::BackendError { message, .. } => {
+                    | SessionEvent::BackendError(ErrorEvent { message, .. }) => {
                         // Speech can fail after the final text result. Keep its
                         // diagnostic visible even though translation completed.
                         if task.scope.active.load(Ordering::Acquire)
@@ -531,7 +531,7 @@ impl TextTranslation {
                     }
                     SessionEvent::Error(error)
                     | SessionEvent::TransportLost(error)
-                    | SessionEvent::BackendError { message: error, .. } => {
+                    | SessionEvent::BackendError(ErrorEvent { message: error, .. }) => {
                         task.fail(error.clone(), target, &mut self.errors);
                     }
                     SessionEvent::Disconnected(reason) => {
@@ -729,7 +729,7 @@ mod tests {
                     SessionEvent::StreamEnded { .. } => break,
                     SessionEvent::Error(error)
                     | SessionEvent::TransportLost(error)
-                    | SessionEvent::BackendError { message: error, .. } => {
+                    | SessionEvent::BackendError(ErrorEvent { message: error, .. }) => {
                         panic!("{error}")
                     }
                     _ => {}
@@ -815,7 +815,7 @@ mod tests {
                 SessionEvent::StreamEnded { .. } => break,
                 SessionEvent::Error(error)
                 | SessionEvent::TransportLost(error)
-                | SessionEvent::BackendError { message: error, .. } => {
+                | SessionEvent::BackendError(ErrorEvent { message: error, .. }) => {
                     panic!("{error}")
                 }
                 _ => {}
@@ -872,10 +872,9 @@ mod tests {
         task.segments.insert(1, "你好。".into());
         task.connection
             .tx
-            .send(SessionEvent::BackendError {
-                message: "TTS failed: unavailable".into(),
-                scope: xrtranslate_protocol::ErrorScope::Request,
-            })
+            .send(SessionEvent::BackendError(ErrorEvent::request(
+                "TTS failed: unavailable",
+            )))
             .unwrap();
         translator.retire_finished();
         assert_eq!(

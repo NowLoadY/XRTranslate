@@ -61,13 +61,25 @@ fn oversized_style_is_identified_even_with_a_short_input() {
 #[test]
 fn long_input_reports_combined_input_and_output_requirements_without_blaming_the_style() {
     let options = TranslationOptions::new("Chinese", "English");
-    let message = context_error(
-        TranslationPromptProfile::Contextual,
-        &"中".repeat(1928),
-        &options,
-    );
+    let profile = TranslationPromptProfile::Contextual;
+    let text = "中".repeat(1928);
+    let input = options
+        .prompt_graph
+        .render(
+            profile.target(),
+            &text,
+            &options.source_language,
+            &options.target_language,
+            &options.prompt_context,
+        )
+        .unwrap()
+        .estimated_tokens();
+    let message = context_error(profile, &text, &options);
     assert!(message.contains("current input is too long"));
-    assert!(message.contains("2384 input + 256 output = 2640 tokens"));
+    assert!(message.contains(&format!(
+        "{input} input + 256 output = {} tokens",
+        input + 256
+    )));
     assert!(message.contains("configured window is 2048"));
     assert!(message.contains("split or shorten the current input"));
 }
