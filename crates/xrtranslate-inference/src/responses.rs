@@ -31,10 +31,11 @@ impl ChatGptClient {
                 message: "ChatGPT login requires its official Responses endpoint".into(),
             });
         }
-        let http = ReqwestClient::for_account().map_err(|source| InferenceError::Transport {
-            endpoint: RESPONSES_ENDPOINT.into(),
-            source,
-        })?;
+        let http = ReqwestClient::for_account_with_timeout(crate::http::AGENT_REQUEST_TIMEOUT)
+            .map_err(|source| InferenceError::Transport {
+                endpoint: RESPONSES_ENDPOINT.into(),
+                source,
+            })?;
         Ok(Self { accounts, http })
     }
 

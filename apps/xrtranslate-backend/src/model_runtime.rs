@@ -245,6 +245,14 @@ impl NativeProviderPlan {
         }
     }
 
+    pub(crate) fn agent_http_client(&self) -> Result<ReqwestClient, String> {
+        if self.translation_uses_llama_server() {
+            ReqwestClient::with_agent_direct_timeout().map_err(|error| error.to_string())
+        } else {
+            ReqwestClient::with_agent_timeout().map_err(|error| error.to_string())
+        }
+    }
+
     pub(crate) fn llama_server_path(&self) -> &Path {
         &self.route.llama_server_path
     }

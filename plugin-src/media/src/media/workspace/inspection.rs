@@ -4,11 +4,14 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use unicode_segmentation::UnicodeSegmentation;
+use xrtranslate_protocol::SegmentBoundary;
 
 pub(super) const KINDS: &[&str] = &[
     "too_long",
     "untranslated",
     "invalid_timing",
+    "multi_sentence",
+    "mid_sentence_boundary",
     "short_source",
     "short_translation",
     "repeated_source_boundary",
@@ -20,6 +23,7 @@ struct Finding<'a> {
     cue: &'a str,
     index: usize,
     characters: usize,
+    duration_ms: i64,
     problems: Vec<&'static str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     hints: Vec<&'static str>,
@@ -57,6 +61,53 @@ fn words(text: &str) -> Vec<String> {
     text.unicode_words().map(str::to_lowercase).collect()
 }
 
+fn substantial_clause(text: &str) -> bool {
+    text.unicode_words().take(3).count() >= 3
+        || text.chars().filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation()).take(6).count() >= 6
+}
+
+fn ends_sentence(text: &str) -> bool {
+    let trimmed = text
+        .trim()
+        .trim_end_matches(['"', '\'', '”', '’', '」', '』', '）', ')', ']']);
+    trimmed
+        .chars()
+        .last()
+        .is_some_and(|c| matches!(c, '.' | '?' | '!' | '。' | '？' | '！' | '…'))
+}
+
+fn has_substantial_sentence_break(text: &str) -> bool {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    for (idx, &(byte_pos, ch)) in chars.iter().enumerate() {
+        if !matches!(ch, '.' | '?' | '!' | '。' | '？' | '！') {
+            continue;
+        }
+        let prev = idx.checked_sub(1).map(|i| chars[i].1);
+        let next = chars.get(idx + 1).map(|&(_, c)| c);
+        if ch == '.' {
+            if prev == Some('.') || next == Some('.') {
+                continue;
+            }
+            if prev.is_some_and(|c| c.is_ascii_digit()) && next.is_some_and(|c| c.is_ascii_digit())
+            {
+                continue;
+            }
+            if !next.is_some_and(char::is_whitespace) {
+                continue;
+            }
+        }
+        let before = &text[..byte_pos];
+        let after = text[byte_pos + ch.len_utf8()..]
+            .trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | '”' | '’' | '」' | '』' | ')' | '）')
+            });
+        if substantial_clause(before) && substantial_clause(after) {
+            return true;
+        }
+    }
+    false
+}
+
 fn repeated_boundary(previous: &[String], current: &[String]) -> bool {
     // Whole Unicode words avoid matching "he" with "the". Bound work per pair.
     (1..=previous.len().min(current.len()).min(32))
@@ -85,11 +136,32 @@ pub(super) fn report(
     let mut review_count = 0;
     let mut previous_words = [Vec::new(), Vec::new()];
     for (index, cue) in timeline.cues().iter().enumerate() {
+        let end_ms = timeline.effective_end_at(index);
+        let duration_ms = end_ms.saturating_sub(cue.start_ms);
         let current_words = [
             words(&cue.original_text),
             words(cue.translated_text.as_deref().unwrap_or("")),
         ];
         let mut hints = Vec::new();
+        let internal_break = has_substantial_sentence_break(&cue.original_text);
+        if (duration_ms >= 5_500 && internal_break)
+            || (duration_ms >= 8_500
+                && (current_words[0].len() >= 14
+                    || cue.original_text.chars().filter(|c| !c.is_whitespace()).count() >= 32))
+        {
+            hints.push("multi_sentence");
+        }
+        let terminal = ends_sentence(&cue.original_text);
+        let next_close = timeline
+            .cues()
+            .get(index + 1)
+            .is_some_and(|next| next.start_ms.saturating_sub(end_ms) <= 1_000);
+        if !terminal
+            && (timeline.metadata_for(&cue.id).boundary == SegmentBoundary::DurationLimit
+                || (internal_break && next_close))
+        {
+            hints.push("mid_sentence_boundary");
+        }
         for (words, hint) in current_words
             .iter()
             .zip(["short_source", "short_translation"])
@@ -133,6 +205,7 @@ pub(super) fn report(
             cue: &cue.id,
             index,
             characters: cue.character_count(),
+            duration_ms,
             problems,
             hints,
             previous_index,
@@ -192,5 +265,48 @@ mod tests {
         assert_eq!(long["count"], 1);
         assert_eq!(long["matched_count"], 1);
         assert_eq!(long["issues"][0]["index"], 1);
+    }
+
+    #[test]
+    fn flags_multi_sentence_pacing_and_mid_sentence_straddles_as_hints() {
+        use crate::media::subtitles::SubtitleMetadata;
+
+        let mut timeline: SubtitleTimeline = serde_json::from_value(json!({
+            "enabled": true,
+            "cues": [
+                {
+                    "id": "cue-0",
+                    "start_ms": 0,
+                    "end_ms": 7_200,
+                    "original_text": "The joints have no motors inside. Everything moves through tendons in the frame",
+                    "translated_text": "关节内部甚至没有电机。所有动作都通过机身肌腱驱动",
+                },
+                {
+                    "id": "cue-1",
+                    "start_ms": 7_240,
+                    "end_ms": 11_000,
+                    "original_text": "which makes the whole robot completely compliant.",
+                    "translated_text": "这让整台机器人具备完全的柔顺性。",
+                }
+            ]
+        }))
+        .unwrap();
+        let cue = timeline.cues()[0].clone();
+        timeline.add_cue_with_metadata(
+            cue,
+            SubtitleMetadata {
+                boundary: SegmentBoundary::DurationLimit,
+                ..SubtitleMetadata::default()
+            },
+        );
+        let multi = report(&timeline, 200, 1, 0, 12, Some("multi_sentence"));
+        assert_eq!(multi["count"], 0);
+        assert_eq!(multi["matched_count"], 1);
+        assert_eq!(multi["issues"][0]["cue"], "cue-0");
+        assert_eq!(multi["issues"][0]["duration_ms"], 7_200);
+
+        let straddle = report(&timeline, 200, 1, 0, 12, Some("mid_sentence_boundary"));
+        assert_eq!(straddle["matched_count"], 1);
+        assert_eq!(straddle["issues"][0]["cue"], "cue-0");
     }
 }

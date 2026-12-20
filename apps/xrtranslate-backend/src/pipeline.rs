@@ -1186,17 +1186,22 @@ impl NativeInference {
         model_plan: &NativeProviderPlan,
         speaker: Option<SpeakerInferenceConfig>,
     ) -> Result<Self, String> {
-        Self::build(model_plan, speaker, true)
+        Self::build(model_plan, speaker, true, false)
     }
 
     pub(crate) fn for_text(model_plan: &NativeProviderPlan) -> Result<Self, String> {
-        Self::build(model_plan, None, false)
+        Self::build(model_plan, None, false, false)
+    }
+
+    pub(crate) fn for_instruction(model_plan: &NativeProviderPlan) -> Result<Self, String> {
+        Self::build(model_plan, None, false, true)
     }
 
     fn build(
         model_plan: &NativeProviderPlan,
         speaker: Option<SpeakerInferenceConfig>,
         audio: bool,
+        agent_timeout: bool,
     ) -> Result<Self, String> {
         let asr = if audio {
             let asr_http = model_plan.asr_http_client()?;
@@ -1207,7 +1212,11 @@ impl NativeInference {
         } else {
             None
         };
-        let translation_http = model_plan.translation_http_client()?;
+        let translation_http = if agent_timeout {
+            model_plan.agent_http_client()?
+        } else {
+            model_plan.translation_http_client()?
+        };
         let translation = model_plan
             .translation_adapter(translation_http)
             .map_err(|error| error.to_string())?;

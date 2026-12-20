@@ -255,6 +255,28 @@ impl<C: AsyncHttpClient> TranslationAdapter<C> {
         if let Some(schema) = response_schema.filter(|_| self.supports_json_output) {
             payload["response_format"] = serde_json::json!({"type":"json_schema","json_schema":{"name":"response","strict":false,"schema":schema}});
         }
+        let accepts_openai_cache_key = match &self.chat {
+            ChatTransport::OpenAiResponses(_) => true,
+            ChatTransport::Completions(client) => {
+                crate::openai::is_official_openai_endpoint(client.endpoint())
+            }
+            ChatTransport::Responses(_) | ChatTransport::OpenRouterAccount(_) => false,
+        };
+        if accepts_openai_cache_key
+            && crate::openai::openai_cache_policy(&self.model)
+                == crate::openai::OpenAiCachePolicy::LegacyCacheKey
+            && let Some(first) = messages
+                .first()
+                .filter(|m| m.role == xrtranslate_prompt::PromptMessageRole::System)
+        {
+            payload["prompt_cache_key"] = serde_json::json!(
+                crate::openai::stable_prefix_cache_key(
+                    &self.model,
+                    &first.content,
+                    payload.get("response_format"),
+                )
+            );
+        }
         let started = std::time::Instant::now();
         let mut record =
             crate::diagnostics::RequestRecord::start("Instruction", &payload, Vec::new());

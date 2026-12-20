@@ -10,6 +10,8 @@ use serde_json::Value;
 use crate::TransportError;
 
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+pub const AGENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(150);
+const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// An HTTP request made by an inference adapter.
 #[derive(Debug, Clone, PartialEq)]
@@ -90,7 +92,8 @@ pub struct ReqwestClient {
 impl ReqwestClient {
     pub(crate) fn for_responses() -> Result<Self, TransportError> {
         client_builder()
-            .timeout(Duration::from_secs(150))
+            .timeout(AGENT_REQUEST_TIMEOUT)
+            .read_timeout(STREAM_READ_TIMEOUT)
             .connect_timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .tcp_nodelay(true)
@@ -100,6 +103,7 @@ impl ReqwestClient {
     }
 
     /// Account credentials may only be sent to the connector's fixed official endpoint.
+    #[allow(dead_code)]
     pub(crate) fn for_account() -> Result<Self, TransportError> {
         Self::for_account_with_timeout(DEFAULT_REQUEST_TIMEOUT)
     }
@@ -107,6 +111,7 @@ impl ReqwestClient {
     pub(crate) fn for_account_with_timeout(timeout: Duration) -> Result<Self, TransportError> {
         client_builder()
             .timeout(timeout)
+            .read_timeout(timeout.min(STREAM_READ_TIMEOUT))
             .connect_timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("XRTranslate/", env!("CARGO_PKG_VERSION")))
@@ -154,6 +159,34 @@ impl ReqwestClient {
     /// The same request deadline for proxy-bypassing local inference.
     pub fn with_default_direct_timeout() -> Result<Self, TransportError> {
         Self::new_direct(DEFAULT_REQUEST_TIMEOUT)
+    }
+
+    /// Longer deadline for multi-turn Agent / offline instruction requests.
+    pub fn with_agent_timeout() -> Result<Self, TransportError> {
+        client_builder()
+            .timeout(AGENT_REQUEST_TIMEOUT)
+            .read_timeout(STREAM_READ_TIMEOUT)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Duration::from_secs(5))
+            .tcp_nodelay(true)
+            .build()
+            .map(|client| Self { client })
+            .map_err(|error| TransportError::new("client", error.to_string()))
+    }
+
+    /// Longer proxy-bypassing deadline for local llama.cpp Agent / instruction requests.
+    pub fn with_agent_direct_timeout() -> Result<Self, TransportError> {
+        client_builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(AGENT_REQUEST_TIMEOUT)
+            .read_timeout(STREAM_READ_TIMEOUT)
+            .pool_idle_timeout(Duration::from_secs(3))
+            .tcp_keepalive(Duration::from_secs(5))
+            .tcp_nodelay(true)
+            .build()
+            .map(|client| Self { client })
+            .map_err(|error| TransportError::new("client", error.to_string()))
     }
 }
 

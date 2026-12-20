@@ -939,7 +939,16 @@ async fn ask(
     .await;
     match result {
         Ok(text) => Json(xrtranslate_protocol::AskResponse { text }).into_response(),
-        Err(error) => (axum::http::StatusCode::BAD_GATEWAY, Json(error)).into_response(),
+        Err(error) => {
+            tracing::warn!(
+                ?target,
+                retryable = error.retryable,
+                invalid_output = error.invalid_output,
+                error = %error.error,
+                "Instruction request failed"
+            );
+            (axum::http::StatusCode::BAD_GATEWAY, Json(error)).into_response()
+        }
     }
 }
 

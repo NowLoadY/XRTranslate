@@ -28,7 +28,7 @@ impl Context {
         if self.messages.is_empty() {
             self.push(PromptMessageRole::System, instructions);
             self.summarized = 1;
-        } else {
+        } else if self.messages[0].content != instructions {
             self.messages[0].content = instructions;
         }
         self.budget = budget;

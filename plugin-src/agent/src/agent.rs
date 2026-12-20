@@ -234,12 +234,15 @@ impl Run {
 
     fn permits(&self, call: &ToolCall) -> bool {
         catalog::handles(&call.name)
-            || (self.tools.iter().any(|tool| tool.name == call.name)
-                && self.scope.as_object().is_some_and(|scope| {
-                    scope
-                        .iter()
-                        .all(|(key, value)| call.arguments.get(key) == Some(value))
-                }))
+            || self.tools.iter().any(|tool| {
+                tool.name == call.name
+                    && (tool.read_only
+                        || self.scope.as_object().is_some_and(|scope| {
+                            scope
+                                .iter()
+                                .all(|(key, value)| call.arguments.get(key) == Some(value))
+                        }))
+            })
     }
 }
 
@@ -412,6 +415,7 @@ impl AgentPlugin {
         if self.image_generation {
             tools.extend([crate::skills::tool(), crate::imagegen::tool()]);
         }
+        tools.sort_by(|a, b| a.name.cmp(&b.name));
         if !supports_chat && self.active() {
             self.stop("The selected model does not support general chat");
         }
@@ -477,18 +481,25 @@ impl AgentPlugin {
         }
         let fields = scope.as_object().ok_or("Scope must be an object")?;
         let own_tools = self.tools();
+        let mut scope_matched = fields.is_empty();
         let tools: Vec<_> = self
             .available_tools
             .iter()
             .filter(|tool| {
-                !own_tools.iter().any(|own| own.name == tool.name)
-                    && fields
-                        .keys()
-                        .all(|key| tool.input_schema["properties"].get(key).is_some())
+                if own_tools.iter().any(|own| own.name == tool.name) {
+                    return false;
+                }
+                let matches_scope = fields
+                    .keys()
+                    .all(|key| tool.input_schema["properties"].get(key).is_some());
+                scope_matched |= matches_scope;
+                tool.read_only || matches_scope
             })
             .cloned()
             .map(|mut tool| {
-                if let Some(properties) = tool.input_schema["properties"].as_object_mut() {
+                if !tool.read_only
+                    && let Some(properties) = tool.input_schema["properties"].as_object_mut()
+                {
                     properties.retain(|name, _| !fields.contains_key(name));
                 }
                 if let Some(required) = tool.input_schema["required"].as_array_mut() {
@@ -498,7 +509,7 @@ impl AgentPlugin {
                 tool
             })
             .collect();
-        if tools.is_empty() {
+        if tools.is_empty() || !scope_matched {
             return Err("No tools accept this scope".into());
         }
         let instruction = self.instruction("User instruction", &goal);
@@ -516,16 +527,19 @@ impl AgentPlugin {
                 ),
             )
         } else {
+            // Keep static instructions and discovery schemas in the prefix; place
+            // changing language, scope, and namespace counts in the appended user turn.
             (
                 format!(
-                    "{common}\n\n{}\nUI language: {}\nCurrent execution scope: {}\nAvailable namespaces (operation counts): {}\nDiscovery operations (shared with the application CLI): {}",
+                    "{common}\n\n{}\nDiscovery operations (shared with the application CLI): {}",
                     include_str!("text-protocol.md").trim(),
-                    self.language,
-                    scope,
-                    serde_json::to_string(&catalog::namespaces(&tools)).unwrap(),
                     serde_json::to_string(&catalog::tools()).unwrap()
                 ),
-                task,
+                format!(
+                    "UI language: {}\nCurrent execution scope: {scope}\nAvailable namespaces (operation counts): {}\n{task}",
+                    self.language,
+                    serde_json::to_string(&catalog::namespaces(&tools)).unwrap(),
+                ),
             )
         };
         self.context.begin(rules, task, self.input_budget)?;
@@ -536,6 +550,7 @@ impl AgentPlugin {
             self.input_budget,
             self.context.messages.len(),
         );
+        self.document_notices.clear();
         self.last = None;
         self.message = None;
         self.run = Some(Run {
@@ -597,7 +612,14 @@ impl AgentPlugin {
         let run = self.run.take()?;
         self.document_notices.clear();
         run.cancel.store(true, std::sync::atomic::Ordering::Release);
-        log::info!("Agent finished after {} steps: {reason}", run.steps);
+        if completed {
+            log::info!("Agent finished after {} steps: {reason}", run.steps);
+        } else {
+            log::warn!("Agent failed after {} steps: {reason}", run.steps);
+            if reason != "Stopped by user" && !reason.trim().is_empty() && self.message.is_none() {
+                self.message = Some(format_failure_message(reason, &self.language));
+            }
+        }
         let result = json!({"running":false,"completed":completed,"scope":run.scope,"goal":run.goal,"steps":run.steps,"summary":reason,"cancel_requested":run.cleanup});
         self.context.push(
             PromptMessageRole::User,
@@ -795,8 +817,16 @@ impl AgentPlugin {
                                 && let Some(args) = call.arguments.as_object_mut()
                                 && let Some(scope) = run.scope.as_object()
                             {
+                                let declared = self
+                                    .available_tools
+                                    .iter()
+                                    .find(|tool| tool.name == call.name);
                                 for (name, value) in scope {
-                                    args.entry(name).or_insert_with(|| value.clone());
+                                    if declared.is_some_and(|tool| {
+                                        tool.input_schema["properties"].get(name).is_some()
+                                    }) {
+                                        args.entry(name).or_insert_with(|| value.clone());
+                                    }
                                 }
                             }
                             call
@@ -852,7 +882,7 @@ impl AgentPlugin {
                 .into_values()
                 .collect::<Vec<_>>();
             self.context.push(PromptMessageRole::User, format!(
-                "Live user edits (data): {}. Changes already applied. Read only affected targets if relevant; continue other work. Do not undo user changes or restart the task.",
+                "Live user edits (data): {}. Changes already applied (may include timeline timing ripples as well as manual edits). Re-read affected targets for the latest revision; preserve intentional user wording/cuts, while still fixing unedited recognition or translation errors without restarting the task.",
                 serde_json::to_string(&notices).unwrap()));
         }
         let messages = match self.context.prepare() {
@@ -864,6 +894,26 @@ impl AgentPlugin {
         self.checkpoint();
         None
     }
+}
+
+fn format_failure_message(reason: &str, language: &str) -> String {
+    let mut detail = reason.trim();
+    if let Some(rest) = detail.strip_prefix("Ask failed:") {
+        detail = rest.trim();
+    }
+    if let Some(rest) = detail.strip_prefix("inference request to ")
+        && let Some((_, after)) = rest.split_once(" failed:")
+    {
+        detail = after.trim();
+    }
+    let prefix = match language {
+        "中文" | "Chinese" => "出错了：",
+        "日本語" | "Japanese" => "エラー：",
+        "한국어" | "Korean" => "오류: ",
+        "Русский" | "Russian" => "Ошибка: ",
+        _ => "Error: ",
+    };
+    format!("{prefix}{detail}")
 }
 
 #[cfg(test)]
@@ -1473,12 +1523,14 @@ mod tests {
         agent
             .start(json!({"document":"two"}), "Review another project".into())
             .unwrap();
-        assert_eq!(&agent.context.messages[1..stopped.len()], &stopped[1..]);
+        assert_eq!(&agent.context.messages[..stopped.len()], &stopped[..]);
         assert_eq!(agent.run.as_ref().unwrap().steps, 0);
         assert!(!agent.run.as_ref().unwrap().permits(&read));
         agent.poll(|messages| {
             assert!(
-                messages[0]
+                messages
+                    .last()
+                    .unwrap()
                     .content
                     .contains("Current execution scope: {\"document\":\"two\"}")
             );
@@ -1684,5 +1736,34 @@ mod tests {
             name: "test.read".into(),
             arguments: json!({"document":"another"})
         }));
+    }
+
+    #[test]
+    fn failure_speaks_concise_reason_while_user_stop_stays_silent() {
+        let mut agent = AgentPlugin::default();
+        agent.configure(
+            true,
+            8192,
+            vec![Tool::new("ui.read", "Read", json!({}), &[])],
+            "中文",
+        );
+        agent.start(json!({}), "在吗".into()).unwrap();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        agent.poll(|_| rx.clone());
+        tx.send(Err(xrtranslate_protocol::AskError {
+            error: "Ask failed: inference request to https://api.openai.com/v1/responses failed: credit_balance_exhausted: You have no credits remaining.".into(),
+            invalid_output: false,
+            retryable: false,
+        }))
+        .unwrap();
+        assert!(matches!(agent.poll(|_| panic!()), Some(Action::Finished)));
+        assert_eq!(
+            agent.take_message().as_deref(),
+            Some("出错了：credit_balance_exhausted: You have no credits remaining.")
+        );
+
+        agent.start(json!({}), "再试一次".into()).unwrap();
+        agent.stop("Stopped by user");
+        assert!(agent.take_message().is_none());
     }
 }

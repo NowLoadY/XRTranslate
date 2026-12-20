@@ -94,7 +94,7 @@ impl BackendState {
         // Reuse the stateless adapter and its HTTP pool across rounds, without
         // retaining messages or credentials outside their existing owners.
         let inference = inference
-            .get_or_try_init(|| async { crate::NativeInference::for_text(plan) })
+            .get_or_try_init(|| async { crate::NativeInference::for_instruction(plan) })
             .await?;
         Ok(PreparedText {
             inference,

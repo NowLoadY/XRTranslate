@@ -135,6 +135,9 @@ impl Ask {
                         }
                     })
                 })();
+                if let Err(error) = &result {
+                    log::warn!("Inference request failed: {}", error.error);
+                }
                 let _ = request.reply.send(result);
                 let _ = done.send(());
                 ctx.request_repaint();

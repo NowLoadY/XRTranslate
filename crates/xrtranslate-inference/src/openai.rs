@@ -130,6 +130,83 @@ impl<C> OpenAiCompatibleClient<C> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OpenAiCachePolicy {
+    /// GPT-5.6+ / GPT-6+ models supporting `prompt_cache_options` (implicit breakpoints & TTL).
+    CacheOptions,
+    /// Pre-5.6 OpenAI models supporting `prompt_cache_key` routing for shared prefixes.
+    LegacyCacheKey,
+    /// Unknown or third-party models: rely on stable prefix alone without extra parameters.
+    AutomaticOnly,
+}
+
+pub(crate) fn openai_cache_policy(model: &str) -> OpenAiCachePolicy {
+    let id = model.trim().to_ascii_lowercase();
+    if let Some(rest) = id.strip_prefix("gpt-") {
+        let version_part = rest.split('-').next().unwrap_or("");
+        let mut nums = version_part.split('.');
+        if let Some(Ok(major)) = nums.next().map(str::parse::<u32>) {
+            let minor = nums
+                .next()
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0);
+            if major > 5 || (major == 5 && minor >= 6) {
+                return OpenAiCachePolicy::CacheOptions;
+            }
+            if major == 5 || (major == 4 && matches!(minor, 1 | 5)) {
+                return OpenAiCachePolicy::LegacyCacheKey;
+            }
+        }
+        if rest.starts_with("4o") {
+            return OpenAiCachePolicy::LegacyCacheKey;
+        }
+    } else if id.starts_with("chatgpt-4o")
+        || id.starts_with("o1")
+        || id.starts_with("o3")
+        || id.starts_with("o4")
+    {
+        return OpenAiCachePolicy::LegacyCacheKey;
+    }
+    OpenAiCachePolicy::AutomaticOnly
+}
+
+pub(crate) fn is_official_openai_endpoint(endpoint: &str) -> bool {
+    reqwest::Url::parse(endpoint)
+        .ok()
+        .and_then(|url| {
+            url.host_str()
+                .map(|host| host.eq_ignore_ascii_case("api.openai.com"))
+        })
+        .unwrap_or(false)
+}
+
+pub(crate) fn stable_prefix_cache_key(
+    model: &str,
+    static_prefix: &str,
+    schema_or_tools: Option<&Value>,
+) -> String {
+    const FNV_OFFSET: u64 = 0xcbf29ce484222325;
+    const FNV_PRIME: u64 = 0x100000001b3;
+    let mut hash = FNV_OFFSET;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(FNV_PRIME);
+    };
+    feed(model.trim().as_bytes());
+    feed(static_prefix.as_bytes());
+    if let Some(extra) = schema_or_tools
+        && !extra.is_null()
+        && let Ok(encoded) = serde_json::to_vec(extra)
+    {
+        feed(&encoded);
+    }
+    format!("xrt-p-{hash:016x}")
+}
+
 impl<C: AsyncHttpClient> OpenAiCompatibleClient<C> {
     /// Posts a complete, non-streaming chat-completions JSON payload.
     pub async fn chat_completion(&self, payload: Value) -> Result<ChatCompletion, InferenceError> {

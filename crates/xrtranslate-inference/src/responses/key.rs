@@ -132,9 +132,15 @@ impl KeyResponses {
         Fut: Future<Output = ()> + Send,
     {
         let max_tokens = chat["max_tokens"].clone();
+        let cache_key = chat.get("prompt_cache_key").cloned();
         let mut payload = responses_payload(chat)?;
         if max_tokens.is_number() {
             payload["max_output_tokens"] = max_tokens;
+        }
+        if self.api == AgentApi::OpenaiResponses
+            && let Some(key) = cache_key.filter(Value::is_string)
+        {
+            payload["prompt_cache_key"] = key;
         }
         let mut stream = ResponseStream::default();
         self.sse(payload, &mut stream, &mut update).await?;
@@ -220,7 +226,23 @@ impl KeyResponses {
             AgentApi::OpenaiResponses => {
                 payload["reasoning"] = json!({"effort":effort.unwrap_or("medium")});
                 payload["store"] = json!(false);
-                payload["prompt_cache_options"] = json!({"ttl":"30m"});
+                match crate::openai::openai_cache_policy(model) {
+                    crate::openai::OpenAiCachePolicy::CacheOptions => {
+                        payload["prompt_cache_options"] = json!({"ttl":"30m"});
+                    }
+                    crate::openai::OpenAiCachePolicy::LegacyCacheKey => {
+                        if let Some(first) = messages.first() {
+                            payload["prompt_cache_key"] = json!(
+                                crate::openai::stable_prefix_cache_key(
+                                    model,
+                                    &first.content,
+                                    Some(&payload["tools"]),
+                                )
+                            );
+                        }
+                    }
+                    crate::openai::OpenAiCachePolicy::AutomaticOnly => {}
+                }
                 payload["include"] = json!(["reasoning.encrypted_content"]);
                 let threshold = 200_000.min(input_limit.saturating_mul(3) / 4);
                 if threshold >= 1000 {
